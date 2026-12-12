@@ -7,15 +7,16 @@
 mod support;
 
 use fixture_pack_check::{
-    CASE_CURATED_FACT, CASE_MACHINE_EXTRACTED_FACT, CASE_RETRACTED_EDGE, CASE_STALE_EDGE,
-    CASE_THREE_HOP_PATH, FX_ASSERTED_AT, FX_ASSERTED_BY, FX_EXTRACTED_BY, FX_EXTRACTED_FROM,
-    FX_NODE_PREFIX, FX_RETRACTED_AT, FX_VALID_TO, is_sha256_hex, load_pack, pack_dir,
-    read_manifest, sha256_hex,
+    CASE_CURATED_FACT, CASE_EXECUTABLE_NOT_REQUIREMENT_BEARING, CASE_MACHINE_EXTRACTED_FACT,
+    CASE_RETRACTED_EDGE, CASE_STALE_EDGE, CASE_THREE_HOP_PATH, FX_ASSERTED_AT, FX_ASSERTED_BY,
+    FX_EXECUTED, FX_EXTRACTED_BY, FX_EXTRACTED_FROM, FX_NODE_PREFIX, FX_RESULT, FX_RETRACTED_AT,
+    FX_SATISFIES, FX_VALID_TO, FX_VERIFIES, fixture_dir, graph_path, is_sha256_hex, load_pack,
+    pack_dir, read_manifest, sha256_hex,
 };
 use oxigraph::model::NamedNode;
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 // ---------------------------------------------------------------------------
@@ -347,6 +348,121 @@ fn synthetic_graph_seeds_a_machine_extracted_fact() {
         curated,
         "the curated and machine-extracted cases must be different facts"
     );
+}
+
+#[test]
+fn synthetic_graph_seeds_an_executable_but_not_requirement_bearing_test() {
+    let (store, _) = support::loaded();
+    let case = support::case(&store, CASE_EXECUTABLE_NOT_REQUIREMENT_BEARING);
+    let (test, predicate, run) = support::edge(&store, &case);
+
+    assert_eq!(
+        predicate, FX_EXECUTED,
+        "the seeded case must record the executable test's execution edge"
+    );
+    assert!(
+        support::has_quad(&store, &test, FX_EXECUTED, &run),
+        "the test {test} must be executable: expected {FX_EXECUTED} -> {run}"
+    );
+    assert_eq!(
+        support::exactly_one_literal(&store, &run, FX_RESULT),
+        "passed",
+        "{run} must record the execution result"
+    );
+
+    for predicate in [FX_VERIFIES, FX_SATISFIES] {
+        assert!(
+            support::iris(&store, &test, predicate).is_empty(),
+            "executable is not requirement-bearing: {test} must not link to a requirement via {predicate}"
+        );
+    }
+    assert!(
+        support::iris(&store, &case, FX_ASSERTED_BY).is_empty(),
+        "no assertor may claim this executable test bears on a requirement"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AC 3: the synthetic graph is digest-pinned and change-recorded alongside
+// its bytes, so a graph edit cannot silently invalidate the seeded cases.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn synthetic_graph_is_digest_pinned() {
+    let (manifest_path, pin) = graph_pin();
+
+    let version = pin["graphVersion"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{} needs a string graphVersion", manifest_path.display()));
+    assert!(
+        !version.is_empty(),
+        "graphVersion must version the synthetic graph"
+    );
+
+    let pinned = pin["sha256"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{} needs a string sha256", manifest_path.display()));
+    assert!(
+        is_sha256_hex(pinned),
+        "synthetic graph sha256 must be 64 hex characters, got {pinned:?}"
+    );
+
+    let graph = fs::read(graph_path())
+        .unwrap_or_else(|e| panic!("synthetic graph {} is missing: {e}", graph_path().display()));
+    assert_eq!(
+        sha256_hex(&graph),
+        pinned.to_ascii_lowercase(),
+        "fixtures/synthetic-graph/synthetic.ttl changed; update graphVersion and sha256 in {}",
+        manifest_path.display()
+    );
+}
+
+#[test]
+fn synthetic_graph_changes_are_recorded() {
+    let (manifest_path, pin) = graph_pin();
+
+    let version = pin["graphVersion"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{} needs a string graphVersion", manifest_path.display()));
+    let pinned = pin["sha256"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{} needs a string sha256", manifest_path.display()));
+
+    let changelog_path = fixture_dir().join("synthetic-graph").join("CHANGELOG.md");
+    let changelog = fs::read_to_string(&changelog_path).unwrap_or_else(|e| {
+        panic!(
+            "synthetic graph change record {} is missing: {e}",
+            changelog_path.display()
+        )
+    });
+
+    let marker = format!("v{version}");
+    let line = changelog
+        .lines()
+        .find(|line| line.contains(&marker))
+        .unwrap_or_else(|| {
+            panic!(
+                "{} does not record the current synthetic graph version {marker}",
+                changelog_path.display()
+            )
+        });
+    assert!(
+        line.contains(&pinned.to_ascii_lowercase()),
+        "the {marker} record must pin the current synthetic graph digest {pinned}, got {line:?}"
+    );
+}
+
+fn graph_pin() -> (PathBuf, serde_json::Value) {
+    let manifest_path = fixture_dir().join("synthetic-graph").join("manifest.json");
+    let bytes = fs::read(&manifest_path).unwrap_or_else(|e| {
+        panic!(
+            "synthetic graph pin {} is missing: {e}",
+            manifest_path.display()
+        )
+    });
+    let pin = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|e| panic!("{} is not valid JSON: {e}", manifest_path.display()));
+    (manifest_path, pin)
 }
 
 // ---------------------------------------------------------------------------

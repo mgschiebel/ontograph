@@ -30,12 +30,17 @@ pub const FX_RETRACTED_AT: &str = "https://graph-rag.example/t37#retractedAt";
 pub const FX_ASSERTED_BY: &str = "https://graph-rag.example/t37#assertedBy";
 pub const FX_EXTRACTED_FROM: &str = "https://graph-rag.example/t37#extractedFrom";
 pub const FX_EXTRACTED_BY: &str = "https://graph-rag.example/t37#extractedBy";
+pub const FX_EXECUTED: &str = "https://graph-rag.example/t37#executed";
+pub const FX_RESULT: &str = "https://graph-rag.example/t37#result";
+pub const FX_VERIFIES: &str = "https://graph-rag.example/t37#verifies";
+pub const FX_SATISFIES: &str = "https://graph-rag.example/t37#satisfies";
 
 pub const CASE_THREE_HOP_PATH: &str = "three-hop-path";
 pub const CASE_STALE_EDGE: &str = "stale-edge";
 pub const CASE_RETRACTED_EDGE: &str = "retracted-edge";
 pub const CASE_CURATED_FACT: &str = "curated-fact";
 pub const CASE_MACHINE_EXTRACTED_FACT: &str = "machine-extracted-fact";
+pub const CASE_EXECUTABLE_NOT_REQUIREMENT_BEARING: &str = "executable-not-requirement-bearing";
 
 /// `<repo>/fixtures`; the crate lives at `<repo>/testpack`.
 pub fn fixture_dir() -> PathBuf {
