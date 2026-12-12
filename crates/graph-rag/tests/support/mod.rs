@@ -126,13 +126,3 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     }
     hex
 }
-
-/// `<repo>/fixtures/test-pack` (the #37 pack); this crate lives at `<repo>/crates/graph-rag`.
-pub fn fixture_pack_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("crate lives inside the repository")
-        .join("fixtures")
-        .join("test-pack")
-}

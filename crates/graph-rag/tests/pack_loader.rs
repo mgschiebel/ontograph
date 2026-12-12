@@ -3,7 +3,8 @@
 //! Contract under test: `graph_rag::pack::load_pack(dir, &store)` runs
 //! manifest -> path safety -> size/SHA-256 verify of every payload before any
 //! parse -> parse verified bytes -> resolve imports to entries or refusals ->
-//! one commit. No socket or DNS path exists.
+//! topological order with cycle detection -> one commit. No socket or DNS path
+//! exists.
 //!
 //! Error classes are asserted by `PackErrorKind`, never by matching prose; the
 //! prose is only checked where the spec names what the failure must say (the
@@ -18,12 +19,15 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
-use support::{Entry, build_pack, fixture_pack_dir, sha256_hex};
+use support::{Entry, build_pack, sha256_hex};
 
 const NS: &str = "https://pack.example/ns#";
 const ONTOLOGY: &str = "https://pack.example/a.ttl";
 const DEPENDENCY: &str = "https://pack.example/b.ttl";
 const OWL_IMPORTS: &str = "http://www.w3.org/2002/07/owl#imports";
+
+const CYCLE_A: &str = "https://pack.example/cycle-a.ttl";
+const CYCLE_B: &str = "https://pack.example/cycle-b.ttl";
 
 const A_TTL: &str = r#"@prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix fx: <https://pack.example/ns#> .
@@ -98,38 +102,37 @@ fn has_import(store: &MemoryStore, source: &str, target: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// AC: offline load of the #37 fixture pack, in one commit, with its digest.
+// AC: offline load in one commit, with the manifest digest on every graph.
+//
+// The pack is built here, not taken from `fixtures/test-pack`. That fixture
+// carries an unused refusal, so requiring it to load would silently answer
+// #33's open question "is an unused refusal entry an error?". #49 owns refusal
+// semantics; this suite keeps refusals out of the happy path.
 // ---------------------------------------------------------------------------
 
 #[test]
-fn fixture_pack_loads_offline_in_one_commit_and_records_its_digest() {
-    let dir = fixture_pack_dir();
-    let store = memory();
-    let loaded = load_ok(&dir, &store);
+fn pack_loads_offline_in_one_commit_and_records_its_digest() {
+    let pack = build_pack(
+        &[
+            Entry::turtle(ONTOLOGY, "payloads/a.ttl", A_TTL),
+            Entry::turtle(DEPENDENCY, "payloads/b.ttl", B_TTL),
+        ],
+        &[],
+    );
+    let expected = pack.manifest_digest();
 
-    let manifest = fs::read(dir.join("manifest.json")).expect("fixture manifest");
-    let digest = sha256_hex(&manifest);
+    let store = memory();
+    let loaded = load_ok(pack.dir(), &store);
+
     assert_sha256(&loaded.pack_digest);
     assert_eq!(
-        loaded.pack_digest, digest,
+        loaded.pack_digest, expected,
         "the pack digest must be the SHA-256 of the manifest bytes"
-    );
-
-    // The fixture changelog records the same identity as its v1 digest.
-    let changelog = fs::read_to_string(dir.join("CHANGELOG.md")).expect("fixture changelog");
-    assert!(
-        changelog.contains(&loaded.pack_digest),
-        "the loaded pack digest {} is not the fixture's recorded digest",
-        loaded.pack_digest
     );
 
     assert_eq!(loaded.commit.version, 1, "a pack load commits exactly once");
     assert_eq!(store.commit_version().expect("version"), 1);
-    assert_eq!(
-        loaded.graphs.len(),
-        2,
-        "both fixture entries are ingested graphs"
-    );
+    assert_eq!(loaded.graphs.len(), 2, "both entries are ingested graphs");
     for graph in &loaded.graphs {
         assert_eq!(
             graph.pack_digest, loaded.pack_digest,
@@ -138,8 +141,8 @@ fn fixture_pack_loads_offline_in_one_commit_and_records_its_digest() {
     }
 
     assert!(
-        has_subject(&store, "https://graph-rag.example/t37/pack#Requirement"),
-        "the fixture ontology payload was not ingested"
+        has_subject(&store, &format!("{NS}alpha")),
+        "the ontology payload was not ingested"
     );
 }
 
@@ -273,6 +276,54 @@ fx:alpha a fx:Thing .
         has_import(&store, ONTOLOGY, DEPENDENCY),
         "the mapped owl:imports edge must survive in the store"
     );
+}
+
+// ---------------------------------------------------------------------------
+// AC: imports are topologically ordered with cycle detection.
+//
+// A cycle cannot be topologically ordered, so the pack is refused as a whole:
+// the error names every document in the cycle, no commit version is allocated
+// and nothing reaches the store.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn import_cycle_is_refused_naming_the_cycle_with_nothing_committed() {
+    let a = format!(
+        r#"@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix fx: <{NS}> .
+<{CYCLE_A}> a owl:Ontology ; owl:imports <{CYCLE_B}> .
+fx:cycleA a fx:Thing .
+"#
+    );
+    let b = format!(
+        r#"@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix fx: <{NS}> .
+<{CYCLE_B}> a owl:Ontology ; owl:imports <{CYCLE_A}> .
+fx:cycleB a fx:Thing .
+"#
+    );
+    let pack = build_pack(
+        &[
+            Entry::turtle(CYCLE_A, "payloads/cycle-a.ttl", &a),
+            Entry::turtle(CYCLE_B, "payloads/cycle-b.ttl", &b),
+        ],
+        &[],
+    );
+
+    let store = memory();
+    let error = load_err(pack.dir(), &store);
+    assert_eq!(
+        error.kind(),
+        PackErrorKind::ImportCycle,
+        "a cyclic import graph must be a typed refusal: {error}"
+    );
+
+    let message = error.to_string();
+    assert!(
+        message.contains(CYCLE_A) && message.contains(CYCLE_B),
+        "the refusal must name the cycle {CYCLE_A} <-> {CYCLE_B}: {message}"
+    );
+    assert_nothing_committed(&store);
 }
 
 // ---------------------------------------------------------------------------
