@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 oxigraph = { path = "../../vendor/oxigraph", default-features = false, features = ["redb"] }
 oxrdf = "=0.3.6"
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 # Golden and wire-shape tests for the tool-result envelope (ticket #42).
