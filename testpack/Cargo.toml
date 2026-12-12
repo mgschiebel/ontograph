@@ -1,0 +1,19 @@
+[package]
+name = "fixture-pack-check"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone: the test pack must be usable without the service workspace and
+# without the production pack loader (#41).
+[workspace]
+
+[dependencies]
+oxigraph = { version = "=0.5.14", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[[bin]]
+name = "fixture-offline"
+path = "src/bin/fixture-offline.rs"
