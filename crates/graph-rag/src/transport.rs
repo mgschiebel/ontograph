@@ -1,0 +1,365 @@
+//! Stdio JSON-RPC transport (service spec §3.1/§3.5, ticket #39).
+//!
+//! One JSON-RPC 2.0 value per LF-terminated line, in both directions. There is no `initialize`
+//! handshake and no session state: the first call is `server/discover` and every call is
+//! self-contained. A malformed frame gets `-32700` with `id: null` and does not poison the stream.
+//!
+//! `StdioClient` is library code so later slices (#40, #51, #52) reuse it instead of writing
+//! another client.
+
+use crate::discover::{
+    self, CacheScope, DiscoverConfig, DiscoverManifest, DiscoverResult, MANIFEST_KEY, PolicyMode,
+    ResultType, UndeclaredTerms, WritePolicy,
+};
+use crate::response::ENVELOPE_RESERVE_BYTES;
+use crate::store::Store;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, Command, Stdio};
+
+/// The only MCP revision this service speaks (#15).
+pub const PROTOCOL_VERSION: &str = "2026-07-28";
+
+const PARSE_ERROR: i64 = -32700;
+const INVALID_REQUEST: i64 = -32600;
+const METHOD_NOT_FOUND: i64 = -32601;
+const INTERNAL_ERROR: i64 = -32603;
+
+/// Payload budget under a page cap: the cap minus the envelope reserve, saturating at zero.
+pub fn usable_payload_bytes(page_cap: usize) -> usize {
+    page_cap.saturating_sub(ENVELOPE_RESERVE_BYTES)
+}
+
+#[derive(Debug)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+}
+
+#[derive(Debug)]
+pub struct RpcReply {
+    pub jsonrpc: String,
+    pub id: Value,
+    pub result: Option<Value>,
+    pub error: Option<RpcError>,
+}
+
+#[derive(Debug)]
+pub enum ClientError {
+    Io(std::io::Error),
+    Protocol(String),
+    UnsupportedVersion(String),
+}
+
+/// A line-framed JSON-RPC peer: an in-memory stream or a spawned stdio server process.
+pub struct StdioClient {
+    reader: Box<dyn BufRead + Send>,
+    writer: Box<dyn Write + Send>,
+    next_id: u64,
+    // Kept so the spawned process lives as long as the client; dropping the writer closes stdin.
+    _child: Option<Child>,
+}
+
+impl StdioClient {
+    pub fn new(reader: impl BufRead + Send + 'static, writer: impl Write + Send + 'static) -> Self {
+        Self {
+            reader: Box::new(reader),
+            writer: Box::new(writer),
+            next_id: 1,
+            _child: None,
+        }
+    }
+
+    pub fn spawn(command: &mut Command) -> std::io::Result<Self> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| std::io::Error::other("spawned server has no piped stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| std::io::Error::other("spawned server has no piped stdout"))?;
+        Ok(Self {
+            reader: Box::new(BufReader::new(stdout)),
+            writer: Box::new(stdin),
+            next_id: 1,
+            _child: Some(child),
+        })
+    }
+
+    /// Send one request frame and read one reply frame. Every request carries an id (no
+    /// notifications), which is what makes a reply unambiguous on a single stream.
+    pub fn request(&mut self, method: &str, params: Value) -> std::io::Result<RpcReply> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let frame = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        self.exchange(&frame.to_string())
+    }
+
+    /// Send a raw (possibly malformed) frame; used to pin the server's error framing.
+    pub fn send_frame(&mut self, frame: &str) -> std::io::Result<RpcReply> {
+        self.exchange(frame)
+    }
+
+    /// `server/discover` with no handshake; refuses a server that does not offer
+    /// [`PROTOCOL_VERSION`], including one that omits `supportedVersions`.
+    pub fn discover(&mut self) -> Result<Value, ClientError> {
+        let reply = self
+            .request("server/discover", json!({}))
+            .map_err(ClientError::Io)?;
+        if let Some(error) = reply.error {
+            return Err(ClientError::Protocol(format!(
+                "server/discover failed: {} ({})",
+                error.message, error.code
+            )));
+        }
+        let result = reply
+            .result
+            .ok_or_else(|| ClientError::Protocol("server/discover returned no result".into()))?;
+        let offers_version = result["supportedVersions"]
+            .as_array()
+            .is_some_and(|versions| {
+                versions
+                    .iter()
+                    .any(|version| version.as_str() == Some(PROTOCOL_VERSION))
+            });
+        if !offers_version {
+            return Err(ClientError::UnsupportedVersion(format!(
+                "server must offer {PROTOCOL_VERSION} in supportedVersions, got {}",
+                result["supportedVersions"]
+            )));
+        }
+        Ok(result)
+    }
+
+    fn exchange(&mut self, frame: &str) -> std::io::Result<RpcReply> {
+        writeln!(self.writer, "{frame}")?;
+        self.writer.flush()?;
+        let mut line = String::new();
+        if self.reader.read_line(&mut line)? == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the peer closed the stream before replying",
+            ));
+        }
+        parse_reply(line.trim_end())
+            .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))
+    }
+}
+
+fn parse_reply(line: &str) -> Result<RpcReply, String> {
+    let value: Value =
+        serde_json::from_str(line).map_err(|error| format!("malformed reply frame: {error}"))?;
+    let jsonrpc = value["jsonrpc"]
+        .as_str()
+        .ok_or("reply frame carries no jsonrpc version")?
+        .to_owned();
+    Ok(RpcReply {
+        jsonrpc,
+        id: value["id"].clone(),
+        result: value.get("result").cloned(),
+        error: value.get("error").map(|error| RpcError {
+            code: error["code"].as_i64().unwrap_or(0),
+            message: error["message"].as_str().unwrap_or_default().to_owned(),
+        }),
+    })
+}
+
+/// Serve newline-delimited JSON-RPC until the input closes.
+///
+/// Dispatch is discover-only: every other method, including `initialize`, is `-32601` (#40 owns
+/// the rest). Errors are per-frame; a bad line never ends the loop.
+pub fn serve(
+    store: &dyn Store,
+    config: &DiscoverConfig,
+    mut reader: impl BufRead,
+    mut writer: impl Write,
+) -> std::io::Result<()> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let reply = match serde_json::from_str::<Value>(line.trim_end()) {
+            Ok(value) => handle_request(store, config, &value),
+            Err(error) => Some(error_reply(
+                Value::Null,
+                PARSE_ERROR,
+                format!("malformed JSON-RPC frame: {error}"),
+            )),
+        };
+        if let Some(reply) = reply {
+            writeln!(writer, "{reply}")?;
+            writer.flush()?;
+        }
+    }
+}
+
+fn handle_request(store: &dyn Store, config: &DiscoverConfig, value: &Value) -> Option<Value> {
+    let Some(object) = value.as_object() else {
+        // JSON-RPC has no batch frame here: anything but one object is a parse error.
+        return Some(error_reply(
+            Value::Null,
+            PARSE_ERROR,
+            "a frame is exactly one JSON object".to_owned(),
+        ));
+    };
+    let id = object.get("id")?; // no id: a notification, which gets no reply.
+    let Some(method) = object["method"].as_str() else {
+        return Some(error_reply(
+            id.clone(),
+            INVALID_REQUEST,
+            "request has no method".to_owned(),
+        ));
+    };
+    match method {
+        "server/discover" => match discover::discover(store, config) {
+            Ok(result) => Some(result_reply(id.clone(), discover_value(&result))),
+            Err(error) => Some(error_reply(id.clone(), INTERNAL_ERROR, error.to_string())),
+        },
+        unknown => Some(error_reply(
+            id.clone(),
+            METHOD_NOT_FOUND,
+            format!("unknown method: {unknown}"),
+        )),
+    }
+}
+
+fn result_reply(id: Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn error_reply(id: Value, code: i64, message: String) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+/// Typed discover payload to its MCP wire form (service spec §3.1). The typed
+/// `DiscoverCapabilities.tools` is a bool; MCP's `tools` capability is an object.
+fn discover_value(result: &DiscoverResult) -> Value {
+    json!({
+        "supportedVersions": result.supported_versions,
+        "capabilities": {"tools": {}},
+        "ttlMs": result.ttl_ms,
+        "cacheScope": cache_scope(result.cache_scope),
+        "resultType": result_type(result.result_type),
+        "instructions": result.instructions,
+        "_meta": {MANIFEST_KEY: manifest_value(&result.manifest)},
+    })
+}
+
+fn manifest_value(manifest: &DiscoverManifest) -> Value {
+    let tools: Vec<Value> = manifest
+        .tools
+        .iter()
+        .map(|tool| json!({"name": tool.name, "semantics": tool.semantics}))
+        .collect();
+    json!({
+        "pack": {
+            "id": manifest.pack.id,
+            "version": manifest.pack.version,
+            "digest": manifest.pack.digest,
+        },
+        "counts": {
+            "classes": manifest.counts.classes,
+            "properties": manifest.counts.properties,
+            "nodes": manifest.counts.nodes,
+            "edges": manifest.counts.edges,
+        },
+        "tools": tools,
+        "limits": {
+            "max_page_bytes": manifest.limits.max_page_bytes,
+            "state_handle_ttl_seconds": manifest.limits.state_handle_ttl_seconds,
+        },
+        "policies": {
+            "mode": policy_mode(manifest.policies.mode),
+            "writes": write_policy(manifest.policies.writes),
+            "undeclared_terms": undeclared_terms(manifest.policies.undeclared_terms),
+        },
+        "capabilities": {
+            "as_of": manifest.capabilities.as_of,
+            "trace": manifest.capabilities.trace,
+            "transform": manifest.capabilities.transform,
+        },
+    })
+}
+
+fn cache_scope(scope: CacheScope) -> &'static str {
+    match scope {
+        CacheScope::Public => "public",
+        CacheScope::Private => "private",
+    }
+}
+
+fn result_type(result_type: ResultType) -> &'static str {
+    match result_type {
+        ResultType::Complete => "complete",
+        ResultType::Partial => "partial",
+    }
+}
+
+fn policy_mode(mode: PolicyMode) -> &'static str {
+    match mode {
+        PolicyMode::Strict => "strict",
+        PolicyMode::Lenient => "lenient",
+    }
+}
+
+fn write_policy(writes: WritePolicy) -> &'static str {
+    match writes {
+        WritePolicy::Disabled => "disabled",
+        WritePolicy::Enabled => "enabled",
+    }
+}
+
+fn undeclared_terms(terms: UndeclaredTerms) -> &'static str {
+    match terms {
+        UndeclaredTerms::Refused => "refused",
+        UndeclaredTerms::Flagged => "flagged",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::discover::{PackIdentity, PolicyMode, WritePolicy};
+    use crate::store::MemoryStore;
+    use std::path::Path;
+
+    #[test]
+    fn discover_wire_form_uses_mcp_shapes_not_the_typed_bools() {
+        let store = MemoryStore::open(Path::new(".")).unwrap();
+        let config = DiscoverConfig {
+            pack: PackIdentity {
+                id: "urn:ex:pack".into(),
+                version: "v1".into(),
+                digest: "sha256:x".into(),
+            },
+            writes: WritePolicy::Disabled,
+            mode: PolicyMode::Strict,
+        };
+        let wire = discover_value(&discover::discover(&store, &config).unwrap());
+
+        assert_eq!(
+            wire["capabilities"]["tools"],
+            json!({}),
+            "tools is an MCP object"
+        );
+        assert_eq!(wire["cacheScope"], "public");
+        assert_eq!(wire["resultType"], "complete");
+        let manifest = &wire["_meta"][MANIFEST_KEY];
+        assert_eq!(manifest["policies"]["mode"], "strict");
+        assert_eq!(manifest["policies"]["writes"], "disabled");
+        assert_eq!(manifest["policies"]["undeclared_terms"], "refused");
+        assert_eq!(manifest["tools"].as_array().unwrap().len(), 8);
+    }
+}

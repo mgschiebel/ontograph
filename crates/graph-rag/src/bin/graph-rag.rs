@@ -1,7 +1,9 @@
-//! Deliverable binary (ticket #36): opens the store at the given path and reports its version and
-//! head commit. No MCP or service logic yet.
+//! Deliverable binary (ticket #36/#39): opens the store at the given path and serves
+//! newline-delimited JSON-RPC over stdio (service spec §3.1/§3.5).
 
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
 use graph_rag::store::{RedbStore, Store};
+use graph_rag::transport;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -21,11 +23,16 @@ fn main() -> ExitCode {
 
 fn run(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let store = RedbStore::open(path)?;
-    println!(
-        "graph-rag {} store={} head={}",
-        env!("CARGO_PKG_VERSION"),
-        path.display(),
-        store.commit_version()?
-    );
+    // Deployment inputs; the pack loader (#41) supplies the real identity.
+    let config = DiscoverConfig {
+        pack: PackIdentity {
+            id: "urn:graph-rag:store".to_owned(),
+            version: "0".to_owned(),
+            digest: "sha256:unconfigured".to_owned(),
+        },
+        writes: WritePolicy::Disabled,
+        mode: PolicyMode::Strict,
+    };
+    transport::serve(&store, &config, std::io::stdin().lock(), std::io::stdout())?;
     Ok(())
 }
