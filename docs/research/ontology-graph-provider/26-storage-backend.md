@@ -1,5 +1,7 @@
 # 26 — Persistence for a SPARQL-over-RDF service: the minimal contract and the options
 
+> **Measurement note (added after #27 P0).** The 529,160 B (0.50 MiB) in-memory figure above is a store-only build. A memory-only binary that also parses N-Quads and evaluates SPARQL measures **3,910,000 B (3.91 MiB)** stripped, built by hand in P0 with `default-features = false`. Quote 3.91 MiB, not 0.50 MiB, as the achievable floor; the deltas against the 8.32 MiB RocksDB build and the 8 MiB budget should be read against that.
+
 Research report for GitHub issue #26 (`Storage backend: is Oxigraph's RocksDB a removable dependency?`).
 Written 12 December 2026.
 
@@ -44,7 +46,7 @@ increasing work:
    production.
 4. **Bespoke quad store with SPO/POS/OSP indexes over redb/fjall** — no fork, but you own the
    `Store`/update API and the index selection. 1,500–3,000 lines, weeks. Oxiland is a 10,400-line
-   existence proof with five backends.
+   existence proof with five durable backends plus memory.
 5. **Existing Rust RDF stores** — Oxiland 0.13.0 is pure Rust on Fjall and uses Oxigraph 0.5.9 for
    SPARQL; Oxilite 0.10.0 is Oxigraph-compatible on SQLite (C, not pure Rust). Both are young and
    both are real options to evaluate before writing anything.
@@ -57,11 +59,11 @@ binary was 1,307,384 B against an 8 MiB budget. RocksDB alone exceeds that budge
 TLS, or MCP code is added. A redb hello-world is 1,200,824 B (1.15 MiB); the component measurements
 put a redb/Fjall-backed Oxigraph in the 1.5–2.5 MiB range, not the 8 MiB range.
 
-**The owner's "days" hypothesis.** Days is plausible for options 1–3 (a write-through KV, a
-fork-and-backend, or a small bespoke store), because the contract is small and the code is bounded.
-Days is not plausible for a RocksDB port: 199k compiled C++ lines, a test suite the vendored crate
-deletes, and a crash/compaction matrix that has taken other teams years. "Porting RocksDB is
-multi-year" is true; "replacing the persistence layer is multi-year" is false.
+**The owner's "days" hypothesis.** Days is plausible for options 1–3 (dump/load, a write-through
+KV, a fork-and-backend); option 4 (a bespoke store) is weeks, not days. Days is not plausible for a
+RocksDB port: 199k compiled C++ lines, a test suite the vendored crate deletes, and a
+crash/compaction matrix that has taken other teams years. "Porting RocksDB is multi-year" is true;
+"replacing the persistence layer is multi-year" is false.
 
 **One important negative.** Oxigraph exposes **no public storage backend extension point**. Its
 `storage` module is private, `Storage` wraps a closed two-variant enum, and `Store` has no backend
@@ -169,8 +171,10 @@ interface for wasm.
 
 The RocksDB C API surface used by `rocksdb_wrapper.rs` is small and ordinary: open/close with column
 families, point get/put/delete, `WriteBatch`/`WriteBatchWithIndex`, snapshots, iterators with seek,
-prefix scans, `delete_range`, flush/compact, checkpoint backup, and SST ingest. No merge operators, no
-compare-and-swap, no `TransactionDB`, no backup engine, no user-defined timestamps, no BlobDB.
+prefix scans, `delete_range`, flush/compact, checkpoint backup, and SST ingest. The "atomics" that
+matter are batch atomicity and snapshot sequence numbers, not a user-facing atomic counter or CAS. No
+merge operators, no compare-and-swap, no `TransactionDB`, no backup engine, no user-defined
+timestamps, no BlobDB.
 
 The transaction model changed in 0.4.11 (2025-05-21):
 
@@ -257,7 +261,8 @@ README/source at that version.
 Only redb and fjall are serious first choices. Persy's read-committed isolation is the wrong shape
 for a query that scans several indexes. Sanakirja is a B+tree library, not a database. Sled is beta,
 its on-disk format still changes before 1.0, and its last stable release is from 2021. Heed is a good
-LMDB wrapper but compiles C.
+LMDB wrapper but compiles C. For scale, redb is 61,390 lines and fjall + lsm-tree is 42,875 lines;
+you are reusing those engines, not writing them.
 
 **Contract fit:**
 
@@ -307,7 +312,9 @@ quad."
 The durable interface is much smaller than Oxigraph's storage interface:
 
 ```
+backend_id
 ensure_format
+migrate_legacy_to_v1
 load_into(&Store)
 sync
 insert_quad(&Quad)
@@ -317,7 +324,7 @@ replace_all_from_store(&Store)
 capabilities
 ```
 
-That is eight methods, not the ~30 methods of `Storage`/`StorageReader`/`StorageTransaction`/
+That is ten methods, not the ~30 methods of `Storage`/`StorageReader`/`StorageTransaction`/
 `BulkLoader`.
 
 **Contract fit:** ordered KV, atomic single-quad writes, crash recovery, durability modes, and
@@ -337,8 +344,8 @@ compression come from the KV. Snapshot reads come from the in-memory `Store`. Th
   KV; the memory store's bulk loader is not used by this pattern unless you write one.
 
 **Cost:** a one-backend write-through layer is a few hundred lines (Oxiland's full crate is 10,443
-lines with five backends, format migration, C ABI, Python bindings, and tests; a one-backend subset
-is much smaller). Estimate: **2–4 agent-days for a spike; 2–3 weeks for production** including crash
+lines with five durable backends, format migration, C ABI, Python bindings, and tests; a one-backend
+subset is much smaller). Estimate: **2–4 agent-days for a spike; 2–3 weeks for production** including crash
 tests. No fork, no private API, no C++.
 
 **Verdict:** the cheapest pure-Rust persistence path if the corpus fits in memory and O(n) startup is
@@ -368,7 +375,7 @@ durability come from redb/fjall. The gaps are in the query layer and index selec
 **Cost:** a one-backend, three-index store is plausibly 1,500–3,000 lines: term encoding, three index
 tables, the 8-case bound-pattern dispatch, graph set, atomic update path, snapshot reads, bulk load,
 and tests. Estimate: **1–3 weeks for a spike; 4–8 weeks for production**. Oxiland is a 10,443-line
-existence proof with five backends and a C ABI; a one-backend subset is smaller. This is not a
+existence proof with five durable backends and a C ABI; a one-backend subset is smaller. This is not a
 RocksDB port and must not be priced against RocksDB parity: no compaction, WAL, SST format, or
 compaction filters are required, because redb/fjall provide the durable KV.
 
@@ -380,7 +387,7 @@ weeks, not years, but it is more code than Option B or C and its query performan
 | Store | Version (date) | Storage | Pure Rust? | Contract fit | Maturity |
 |---|---|---|---|---|---|
 | **Oxigraph** | 0.5.14 (2026-12-09) | RocksDB + memory | No (RocksDB C++) | All | Maintained; pre-1.0; single-writer |
-| **Oxiland** | 0.13.0 (2026-08-06) | Fjall default; redb, LMDB, RocksDB, SQLite optional | Yes for the primary crate (forbids unsafe); uses Oxigraph 0.5.9 for model/SPARQL | Ordered KV, named graphs, transactions, sync, read-only, N-Quads backup, SPARQL 1.1 | Young; 457 downloads; 10,443 LOC; 5 backends |
+| **Oxiland** | 0.13.0 (2026-08-06) | Fjall default; redb, LMDB, RocksDB, SQLite optional | Yes for the primary crate (forbids unsafe); uses Oxigraph 0.5.9 for model/SPARQL | Ordered KV, named graphs, transactions, sync, read-only, N-Quads backup, SPARQL 1.1 | Young; 457 downloads; 10,443 LOC; 5 durable + memory |
 | **Oxilite** | 0.10.0 (2026-11-03) | SQLite (bundled C, dylib, D1) | No (SQLite C) | Oxigraph-compatible API; Oxigraph store tests and W3C manifest runner pass; named graphs, SPARQL 1.1, updates, RDFS/OWL QL reasoning | Young; 516 downloads; same API as Oxigraph |
 | **Sophia** | 0.10.0 (2026-05-19) | None | Yes | Not a store; RDF API/parsers | Maintained toolkit |
 | **`rdf-store-*`** | 0.5.0 (2026-10-04) | SQLite, Turso, Postgres, Valkey, Neo4j, IDB, Virtuoso | Mixed; external DBs | Adapters, not an embedded pure-Rust store | Maintained |
@@ -389,7 +396,8 @@ weeks, not years, but it is more code than Option B or C and its query performan
 **Oxiland** is the most important find. It already implements the architecture this report would
 otherwise propose: Oxigraph 0.5.9 for RDF/SPARQL, a pluggable durable store with Fjall as the default
 and redb/LMDB/RocksDB/SQLite as alternatives, named graphs, transactions, explicit sync, read-only
-open, and N-Quads backup. Its durable interface is the eight-method write-through contract in §4.3.
+open, and N-Quads backup. Its durable interface is the narrow ten-method write-through contract in
+§4.3.
 It is pure Rust for the primary crate and Apache-2.0/MIT. It is also young (0.13.0, 457 downloads,
 10,443 LOC), its API is its own (`Model`, `Query`, `OpenOptions`), not Oxigraph's `Store`, and its
 performance at scale is not independently demonstrated. For a generic ontology service, adopting
@@ -404,8 +412,8 @@ hard, they do not.
 
 **Sophia** is a toolkit, not a store (20 §5.3). **`rdf-store-*`** are adapters over external
 databases; they do not remove the database. **rudof** is validation-first. None of them changes the
-conclusion: Oxigraph and Oxiland are the only general-purpose embedded stores in this comparison,
-and Oxiland is the only pure-Rust durable one.
+conclusion: Oxigraph, Oxiland, and Oxilite are the only general-purpose embedded stores in this
+comparison; Oxiland is the only pure-Rust durable one, and Oxilite is the C-not-C++ exception.
 
 ### 4.6 Option F — port RocksDB internals (comparison only)
 
@@ -434,6 +442,32 @@ way to do so.
 **Verdict:** one row in the comparison, not the frame. It is not needed for the contract in §2, and
 it is the only option where "days" is clearly false.
 
+### 4.7 Contract-fit matrix
+
+✓ = meets; partial = meets with a documented seam or emulation; ✗ = fails. "A" is Oxigraph + RocksDB,
+"B" is a fork + redb/fjall, "C" is write-through KV over the in-memory store, "D" is a bespoke
+3-index store, "E" is an existing store (Oxiland/Oxilite), "F" is a RocksDB port.
+
+| Contract item | A | B | C | D | E | F |
+|---|---|---|---|---|---|---|
+| Ordered prefix/range iteration | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Atomic multi-key commit | ✓ | ✓ | partial (memory/disk seam) | ✓ | ✓ | ✓ |
+| Snapshot per query | ✓ | ✓ | ✓ (memory) | ✓ | ✓ | ✓ |
+| Read-your-writes | ✓ | ✓ | ✓ (memory) | ✓ | ✓ | ✓ |
+| Crash recovery (process kill) | ✓ | ✓ | ✓ (reload from KV) | ✓ | ✓ | ✓ |
+| Power-cut durability mode | ✓ | ✓ | ✓ (KV sync) | ✓ | ✓ | ✓ |
+| Single writer | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Bulk load | ✓ | ✓ | partial (O(n) memory) | ✓ | ✓ | ✓ |
+| Range delete | ✓ | partial (emulate) | partial (emulate) | partial (emulate) | partial | ✓ |
+| Compression | ✓ | ✓/✗ (fjall/redb) | ✓/✗ | ✓/✗ | ✓/✗ | ✓ |
+| Pure Rust / size goal (project, not contract) | ✗ | ✓ | ✓ | ✓ | Oxiland ✓ / Oxilite ✗ | ✗ |
+
+The matrix is the answer to "which contract items does each fail": A fails only the project's
+pure-Rust/size goal; B fails nothing in the contract but has a fork maintenance tail and a redb
+fsync caveat; C fails atomicity/startup at the edges but is the cheapest; D fails some query-plan
+performance and costs the most code among the pure-Rust options; E fails on maturity (and Oxilite on
+the pure-Rust constraint); F meets the contract at multi-year cost.
+
 ---
 
 ## 5. Pricing the bespoke option against the contract
@@ -457,7 +491,8 @@ The reference points:
 
 - Oxigraph's storage + store is 10,039 lines including tests, with 9 indexes, 12 CFs, a bulk loader,
   backup, and two backends.
-- Oxiland is 10,443 lines with five backends, a C ABI, Python bindings, format migration, and tests.
+- Oxiland is 10,443 lines with five durable backends, a C ABI, Python bindings, format migration,
+  and tests.
 - `fallback.rs` is a 309-line KV-shaped backend with column families and transactions, but no
   consistent snapshot and no durability.
 
@@ -548,6 +583,53 @@ with this project's MIT/Apache-2.0 stance.
 
 ---
 
+## Sources
+
+Read on 12 December 2026.
+
+- Owner framing correction on #26, 12 December 2026:
+  <https://github.com/mgschiebel/graph-rag/issues/26>
+- Oxigraph 0.5.14 crate metadata, features, licence:
+  <https://crates.io/api/v1/crates/oxigraph/0.5.14>
+- Oxigraph 0.5.14 source: <https://github.com/oxigraph/oxigraph/tree/v0.5.14/lib/oxigraph/src>
+  (`lib.rs`, `storage/mod.rs`, `storage/rocksdb.rs`, `storage/rocksdb_wrapper.rs`,
+  `storage/memory.rs`, `store.rs`, `sparql/mod.rs`)
+- Oxigraph CHANGELOG: <https://github.com/oxigraph/oxigraph/blob/main/CHANGELOG.md> (0.3.0,
+  0.4.0-alpha.7, 0.4.0-alpha.8, 0.4.11 entries)
+- Oxigraph issue #143: <https://github.com/oxigraph/oxigraph/issues/143>
+- Oxigraph issue #199: <https://github.com/oxigraph/oxigraph/issues/199>
+- Commit "Moves back from Sled to RocksDB":
+  <https://github.com/oxigraph/oxigraph/commit/063683088d7b37dac0f607d6e92ee26dba8560ac>
+- `spareval` 0.2.10 `QueryableDataset`:
+  <https://docs.rs/spareval/0.2.10/src/spareval/dataset.rs.html>
+- `oxrocksdb-sys` 0.5.13: crate source, `build.rs`, `trim_rocksdb.sh`,
+  `rocksdb/include/rocksdb/version.h`, `rocksdb/src.mk`; <https://crates.io/crates/oxrocksdb-sys>
+- RocksDB licence and README: `rocksdb/README.md` §License; `LICENSE.Apache`; `COPYING`
+- redb 5.0.1: <https://crates.io/crates/redb>, README, `src/db.rs`, `src/transactions.rs`,
+  `src/table.rs`
+- fjall 3.1.13: <https://crates.io/crates/fjall>, README, `src/snapshot.rs`, `src/tx/`
+- persy 1.8.1: <https://crates.io/crates/persy>, `src/lib.rs`, `src/transaction/locks.rs`
+- sanakirja 2.0.0-beta.3: <https://crates.io/crates/sanakirja>, `src/lib.rs`,
+  `src/environment/muttxn.rs`
+- sled 0.34.7 / 1.0.0-alpha.124: <https://crates.io/crates/sled>, README
+- heed 0.23.1: <https://crates.io/crates/heed>, README; LMDB licence:
+  <https://raw.githubusercontent.com/LMDB/lmdb/mdb.master/libraries/liblmdb/LICENSE>
+- Oxiland 0.13.0: <https://crates.io/crates/oxiland>, README, `Cargo.toml`, `src/storage/`
+  (10,443 Rust lines; Oxigraph `=0.5.9`, Fjall 2.11 default, optional redb 2/heed 0.21/RocksDB
+  0.22/rusqlite 0.32; Apache-2.0 OR MIT)
+- Oxilite 0.10.0: <https://crates.io/crates/oxilite>, README (Oxigraph-compatible API on SQLite;
+  Oxigraph store tests and W3C manifest runner pass; MIT OR Apache-2.0)
+- Pebble: <https://github.com/cockroachdb/pebble>, README, current `master` tree (264,018 Go lines,
+  90,026 test lines)
+- `rusty-leveldb` 4.0.2: <https://crates.io/crates/rusty-leveldb>, README, 14,203 Rust lines,
+  149 tests
+- LevelDB: <https://github.com/google/leveldb>, current `main` tree (28,587 C++ lines)
+- `rust-rocksdb` 0.25.0: <https://crates.io/crates/rust-rocksdb> (bindings, not a port)
+- Measurements: local probes in `/tmp/opencode/oxi-inspect` (`size-probe`, `mem-probe`,
+  `redb-probe`), built 12 Dec 2026 with rustc 1.100.1 and the #16 musl-cross GCC 11.2.1
+
+---
+
 ## 7. Decision inputs for #27
 
 ### 7.1 What the ticket should test, in the new frame
@@ -569,6 +651,8 @@ preference.
 
 - Keep `Store::new()`; add a fjall (or redb) keyspace; on insert/remove write the quad to the KV;
   on open, iterate the KV and insert into the `Store`.
+- This requires the service to own the write path (a thin wrapper around `Store`); it cannot be
+  added behind Oxigraph's API. That is the price of avoiding the private `Storage` enum.
 - This is Oxiland's architecture without adopting Oxiland's API. It avoids the private `Storage`
   abstraction entirely.
 - Measure: startup time for a 100k/1M-quad fixture, memory, `kill -9` recovery, transaction commit
@@ -585,7 +669,7 @@ preference.
 - Fail fast if the adapter escapes `storage/`, if redb iterators cannot be backed without collecting
   (`range_owned` is the specific test), or if per-insert fsync is >10x slower.
 
-**P3 — bespoke 3-index store over redb/fjall (no fork, 1–2 weeks).**
+**P3 — bespoke 3-index store over redb/fjall (no fork, 1–3 weeks).**
 
 - Implement SPO/POS/OSP with the graph term in the key; use `oxrdf` terms and `spareval` for query
   evaluation; own the update path.
@@ -609,7 +693,7 @@ preference.
 | Gate | Test | Pass |
 |---|---|---|
 | Build | `cargo build --release --target x86_64-unknown-linux-musl` with `CXX`/`CXX_*` unset or a sentinel that fails if invoked | Builds; no C++ compiler invoked; record size |
-| Correctness | `cargo test` for `tests/store.rs` (687 lines), `tests/update_load.rs` (83 lines), plus a named SPARQL subset; `testsuite/` W3C harness where it applies | Same results as the RocksDB build |
+| Correctness | `cargo test` for `tests/store.rs` (687 lines), `tests/update_load.rs` (83 lines), plus a named SPARQL subset; `testsuite/` W3C harness where it applies | Same results as the RocksDB build. For P1/P3, substitute the service's persistence tests; `tests/store.rs` applies to P2 (the fork). |
 | Durability | Write a quad, `kill -9`, reopen, read; then `sync`/`persist` and simulate a power cut | Process-kill passes; power-cut mode is recorded, not assumed |
 | Performance | Fixed fixture; p95 for the BGP/path mix and bulk load | State the multiple vs RocksDB; proposed pass ≤3x queries, ≤5x ingest, or the multiple recorded as a finding |
 | Size | Stripped service binary | Record; target <4 MiB without service, <8 MiB with service |
@@ -659,53 +743,6 @@ performance multiple is unknown until #27 runs it).
 
 ### 7.5 The one-sentence answer for the owner
 
-**The persistence contract is small enough that a pure-Rust KV, a write-through layer, or a
-three-index store can meet it in days-to-weeks; porting RocksDB is a multi-year project and is not
-required by the contract.**
-
----
-
-## Sources
-
-Read on 12 December 2026.
-
-- Owner framing correction on #26, 12 December 2026:
-  <https://github.com/mgschiebel/graph-rag/issues/26>
-- Oxigraph 0.5.14 crate metadata, features, licence:
-  <https://crates.io/api/v1/crates/oxigraph/0.5.14>
-- Oxigraph 0.5.14 source: <https://github.com/oxigraph/oxigraph/tree/v0.5.14/lib/oxigraph/src>
-  (`lib.rs`, `storage/mod.rs`, `storage/rocksdb.rs`, `storage/rocksdb_wrapper.rs`,
-  `storage/memory.rs`, `store.rs`, `sparql/mod.rs`)
-- Oxigraph CHANGELOG: <https://github.com/oxigraph/oxigraph/blob/main/CHANGELOG.md> (0.3.0,
-  0.4.0-alpha.7, 0.4.0-alpha.8, 0.4.11 entries)
-- Oxigraph issue #143: <https://github.com/oxigraph/oxigraph/issues/143>
-- Oxigraph issue #199: <https://github.com/oxigraph/oxigraph/issues/199>
-- Commit "Moves back from Sled to RocksDB":
-  <https://github.com/oxigraph/oxigraph/commit/063683088d7b37dac0f607d6e92ee26dba8560ac>
-- `spareval` 0.2.10 `QueryableDataset`:
-  <https://docs.rs/spareval/0.2.10/src/spareval/dataset.rs.html>
-- `oxrocksdb-sys` 0.5.13: crate source, `build.rs`, `trim_rocksdb.sh`,
-  `rocksdb/include/rocksdb/version.h`, `rocksdb/src.mk`; <https://crates.io/crates/oxrocksdb-sys>
-- RocksDB licence and README: `rocksdb/README.md` §License; `LICENSE.Apache`; `COPYING`
-- redb 5.0.1: <https://crates.io/crates/redb>, README, `src/db.rs`, `src/transactions.rs`,
-  `src/table.rs`
-- fjall 3.1.13: <https://crates.io/crates/fjall>, README, `src/snapshot.rs`, `src/tx/`
-- persy 1.8.1: <https://crates.io/crates/persy>, `src/lib.rs`, `src/transaction/locks.rs`
-- sanakirja 2.0.0-beta.3: <https://crates.io/crates/sanakirja>, `src/lib.rs`,
-  `src/environment/muttxn.rs`
-- sled 0.34.7 / 1.0.0-alpha.124: <https://crates.io/crates/sled>, README
-- heed 0.23.1: <https://crates.io/crates/heed>, README; LMDB licence:
-  <https://raw.githubusercontent.com/LMDB/lmdb/mdb.master/libraries/liblmdb/LICENSE>
-- Oxiland 0.13.0: <https://crates.io/crates/oxiland>, README, `Cargo.toml`, `src/storage/`
-  (10,443 Rust lines; Oxigraph `=0.5.9`, Fjall 2.11 default, optional redb 2/heed 0.21/RocksDB
-  0.22/rusqlite 0.32; Apache-2.0 OR MIT)
-- Oxilite 0.10.0: <https://crates.io/crates/oxilite>, README (Oxigraph-compatible API on SQLite;
-  Oxigraph store tests and W3C manifest runner pass; MIT OR Apache-2.0)
-- Pebble: <https://github.com/cockroachdb/pebble>, README, current `master` tree (264,018 Go lines,
-  90,026 test lines)
-- `rusty-leveldb` 4.0.2: <https://crates.io/crates/rusty-leveldb>, README, 14,203 Rust lines,
-  149 tests
-- LevelDB: <https://github.com/google/leveldb>, current `main` tree (28,587 C++ lines)
-- `rust-rocksdb` 0.25.0: <https://crates.io/crates/rust-rocksdb> (bindings, not a port)
-- Measurements: local probes in `/tmp/opencode/oxi-inspect` (`size-probe`, `mem-probe`,
-  `redb-probe`), built 12 Dec 2026 with rustc 1.100.1 and the #16 musl-cross GCC 11.2.1
+**The persistence contract is small enough that a pure-Rust KV, a write-through layer, an existing
+pure-Rust store, or a three-index store can meet it in days-to-weeks; porting RocksDB is a multi-year
+project and is not required by the contract.**
