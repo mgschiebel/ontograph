@@ -2,11 +2,8 @@
 //!
 //! Foundation slice: the module seams later slices fill. No service logic here yet.
 
-/// RDF model types, re-exported so callers do not depend on a backend crate directly.
-pub mod model {
-    pub use oxrdf::{GraphName, Literal, NamedNode, Quad, Term};
-}
-
+pub mod model;
+pub mod pack;
 pub mod policy;
 pub mod response;
 pub mod store;

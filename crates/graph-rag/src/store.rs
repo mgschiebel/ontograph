@@ -186,13 +186,10 @@ impl Store for RedbStore {
     }
 
     fn commit_transform(&self, request: &TransformRequest<'_>) -> Result<Commit, StoreError> {
+        let add: Vec<oxrdf::Quad> = request.add.iter().cloned().map(Into::into).collect();
+        let retract: Vec<oxrdf::Quad> = request.retract.iter().cloned().map(Into::into).collect();
         self.inner
-            .commit_transform(
-                request.add,
-                request.retract,
-                request.expected_head,
-                request.transform_id,
-            )
+            .commit_transform(&add, &retract, request.expected_head, request.transform_id)
             .map(|version| Commit { version })
             .map_err(map_storage_error)
     }
@@ -203,7 +200,12 @@ impl Store for RedbStore {
         let mut quads = Vec::new();
         for encoded in reader.quads() {
             let encoded = encoded.map_err(map_storage_error)?;
-            quads.push(reader.decode_quad(&encoded).map_err(map_storage_error)?);
+            quads.push(
+                reader
+                    .decode_quad(&encoded)
+                    .map_err(map_storage_error)?
+                    .into(),
+            );
         }
         Ok(Snapshot::new(version, quads))
     }
