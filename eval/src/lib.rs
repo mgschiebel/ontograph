@@ -15,6 +15,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 /// The only MCP spec version this client accepts (#15).
 pub const MCP_VERSION: &str = "2026-07-28";
@@ -215,17 +216,358 @@ pub fn fixture_dir() -> PathBuf {
 
 /// Reads and validates the versioned fixture file.
 pub fn load_fixture(path: &Path) -> Result<Fixture, String> {
-    let _ = path;
-    unimplemented!("#45: load and validate the versioned evaluation fixture")
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let fixture: Fixture = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("{} is not a valid evaluation fixture: {error}", path.display()))?;
+    validate_fixture(&fixture)
+        .map_err(|error| format!("{} is invalid: {error}", path.display()))?;
+    Ok(fixture)
 }
 
-/// Replays the fixture against the server seam and scores it.
-///
-/// Strict per question: every gold answer node is returned, every gold path
-/// triple is returned in a row or path entry, and a well-formed citation is
-/// present. A call error or a call count beyond the job's T3 budget fails the
-/// question; both stay in the denominator and are never demoted to diagnostics.
+/// Reads and replays the scripted calls against the server seam, then scores
+/// every question. Call counts and latency are measured here; only the
+/// scorecard is deterministic.
 pub fn evaluate(server: &mut dyn McpServer, fixture: &Fixture) -> Result<Report, McpError> {
-    let _ = (server, fixture);
-    unimplemented!("#45: scripted MCP client and gold-path/citation scorer")
+    server.discover()?;
+
+    let mut results = Vec::with_capacity(fixture.questions.len());
+    let mut latencies = Vec::new();
+    let mut total_calls = 0;
+
+    for question in &fixture.questions {
+        let mut evidence = Vec::new();
+        let mut failures = Vec::new();
+        let mut calls = 0;
+
+        for scripted in &question.calls {
+            calls += 1;
+            let started = Instant::now();
+            let outcome = server.call_tool(&scripted.tool, &scripted.arguments);
+            latencies.push(started.elapsed().as_secs_f64() * 1_000.0);
+            match outcome {
+                Ok(response) => evidence.push(response),
+                Err(error) => failures.push(Failure {
+                    kind: FailureKind::CallError,
+                    reason: format!(
+                        "{} call failed on the gold path: {} (code {})",
+                        scripted.tool, error.message, error.code
+                    ),
+                }),
+            }
+        }
+
+        total_calls += calls;
+        let tiers = question.job.call_tiers();
+        let tier = if calls <= tiers[0] {
+            Tier::T1
+        } else if calls <= tiers[1] {
+            Tier::T2
+        } else if calls <= tiers[2] {
+            Tier::T3
+        } else {
+            Tier::BeyondT3
+        };
+        if tier == Tier::BeyondT3 {
+            failures.push(Failure {
+                kind: FailureKind::T3CallBudget,
+                reason: format!(
+                    "{calls} calls exceed the {} T3 budget of {}",
+                    job_name(question.job),
+                    tiers[2]
+                ),
+            });
+        }
+
+        let triples: Vec<Triple> = evidence.iter().flat_map(extract_triples).collect();
+        let cited_triples: Vec<Triple> = evidence
+            .iter()
+            .filter(|response| has_well_formed_citation(response))
+            .flat_map(extract_triples)
+            .collect();
+
+        for node in &question.gold.answer_nodes {
+            if !triples
+                .iter()
+                .any(|triple| &triple.subject == node || &triple.object == node)
+            {
+                failures.push(Failure {
+                    kind: FailureKind::MissingAnswer,
+                    reason: format!("gold answer node {node} was not returned"),
+                });
+            }
+        }
+
+        for gold in &question.gold.triples {
+            if cited_triples.contains(gold) {
+                continue;
+            }
+            let reason = if triples.contains(gold) {
+                format!(
+                    "gold path triple {} {} {} was returned without a well-formed citation",
+                    gold.subject, gold.predicate, gold.object
+                )
+            } else {
+                format!(
+                    "gold path triple {} {} {} was not returned",
+                    gold.subject, gold.predicate, gold.object
+                )
+            };
+            failures.push(Failure {
+                kind: FailureKind::MissingCitation,
+                reason,
+            });
+        }
+
+        results.push(QuestionResult {
+            id: question.id.clone(),
+            job: question.job,
+            strict: failures.is_empty(),
+            failures,
+            calls,
+            tier,
+            baseline_strict: question.baseline.strict,
+        });
+    }
+
+    let total = results.len();
+    let passed = results.iter().filter(|result| result.strict).count();
+    let scorecard = Scorecard {
+        fixture_version: fixture.fixture_version.clone(),
+        aggregate: Aggregate {
+            total,
+            passed,
+            strict_accuracy: if total == 0 {
+                0.0
+            } else {
+                passed as f64 / total as f64
+            },
+            t3_budget_failures: results
+                .iter()
+                .filter(|result| {
+                    result
+                        .failures
+                        .iter()
+                        .any(|failure| failure.kind == FailureKind::T3CallBudget)
+                })
+                .count(),
+            call_errors: results
+                .iter()
+                .filter(|result| {
+                    result
+                        .failures
+                        .iter()
+                        .any(|failure| failure.kind == FailureKind::CallError)
+                })
+                .count(),
+        },
+        discordant_wins: results
+            .iter()
+            .filter(|result| result.strict && !result.baseline_strict)
+            .map(|result| Discordant {
+                question: result.id.clone(),
+                candidate_strict: result.strict,
+                baseline_strict: result.baseline_strict,
+            })
+            .collect(),
+        discordant_losses: results
+            .iter()
+            .filter(|result| !result.strict && result.baseline_strict)
+            .map(|result| Discordant {
+                question: result.id.clone(),
+                candidate_strict: result.strict,
+                baseline_strict: result.baseline_strict,
+            })
+            .collect(),
+        questions: results,
+    };
+
+    let mut sorted = latencies.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let diagnostics = Diagnostics {
+        calls: total_calls,
+        latency_ms: latencies,
+        p50_ms: percentile(&sorted, 0.50),
+        p95_ms: percentile(&sorted, 0.95),
+    };
+
+    Ok(Report {
+        scorecard,
+        diagnostics,
+    })
+}
+
+fn job_name(job: JobClass) -> &'static str {
+    match job {
+        JobClass::Lookup => "lookup",
+        JobClass::MultiHop => "multi-hop",
+    }
+}
+
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let rank = ((p * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len());
+    sorted[rank - 1]
+}
+
+fn extract_triples(response: &Value) -> Vec<Triple> {
+    let mut triples = Vec::new();
+    for key in ["rows", "path"] {
+        let Some(entries) = response.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        for entry in entries {
+            let (Some(subject), Some(predicate), Some(object)) = (
+                entry.get("subject").and_then(Value::as_str),
+                entry.get("predicate").and_then(Value::as_str),
+                entry.get("object").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            triples.push(Triple {
+                subject: subject.to_owned(),
+                predicate: predicate.to_owned(),
+                object: object.to_owned(),
+            });
+        }
+    }
+    triples
+}
+
+/// §3.3: a citation is well-formed only with graph, assertor, validity and pack
+/// digest; anything less is not a citation.
+fn has_well_formed_citation(response: &Value) -> bool {
+    response
+        .get("citations")
+        .and_then(Value::as_array)
+        .is_some_and(|citations| citations.iter().any(is_well_formed_citation))
+}
+
+fn is_well_formed_citation(citation: &Value) -> bool {
+    let Some(citation) = citation.as_object() else {
+        return false;
+    };
+    let non_empty = |key: &str| {
+        citation
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.is_empty())
+    };
+    if !(non_empty("graph") && non_empty("assertor") && non_empty("packDigest")) {
+        return false;
+    }
+    let Some(validity) = citation.get("validity").and_then(Value::as_object) else {
+        return false;
+    };
+    validity
+        .get("from")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.is_empty())
+        && validity
+            .get("to")
+            .is_some_and(|value| value.is_null() || value.as_str().is_some_and(|s| !s.is_empty()))
+}
+
+fn is_iri(value: &str) -> bool {
+    value.starts_with("urn:") || value.contains("://")
+}
+
+fn validate_fixture(fixture: &Fixture) -> Result<(), String> {
+    if fixture.fixture.is_empty() {
+        return Err("the fixture must name itself".into());
+    }
+    if fixture.fixture_version.is_empty() {
+        return Err("the fixture must carry a version".into());
+    }
+    if !is_utc_timestamp(&fixture.created) {
+        return Err(format!("created {:?} is not a UTC timestamp", fixture.created));
+    }
+    if fixture.pack.id.is_empty() || fixture.pack.version.is_empty() {
+        return Err("the fixture must pin the pack id and version".into());
+    }
+    if fixture.graph.version.is_empty() {
+        return Err("the fixture must pin the graph version".into());
+    }
+    if fixture.graph.sha256.len() != 64
+        || !fixture.graph.sha256.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err(format!("graph sha256 {:?} is not a digest", fixture.graph.sha256));
+    }
+    if fixture.questions.is_empty() {
+        return Err("the fixture must carry at least one question".into());
+    }
+
+    let mut ids = std::collections::HashSet::new();
+    for question in &fixture.questions {
+        if !ids.insert(&question.id) {
+            return Err(format!("duplicate question id {}", question.id));
+        }
+        if question.question.is_empty() {
+            return Err(format!("{}: the question text is required", question.id));
+        }
+        if question.calls.is_empty() {
+            return Err(format!("{}: at least one scripted call is required", question.id));
+        }
+        for call in &question.calls {
+            if call.tool.is_empty() {
+                return Err(format!("{}: every scripted call names its tool", question.id));
+            }
+            if !call.arguments.is_object() {
+                return Err(format!("{}: scripted arguments must be a JSON object", question.id));
+            }
+            if call.response.is_some() == call.error.is_some() {
+                return Err(format!(
+                    "{}: every scripted call needs exactly one of response/error",
+                    question.id
+                ));
+            }
+            if let Some(response) = &call.response {
+                if response.get("status").and_then(Value::as_str).is_none() {
+                    return Err(format!("{}: a scripted response needs a status", question.id));
+                }
+                if !response.get("rows").is_some_and(Value::is_array)
+                    || !response.get("citations").is_some_and(Value::is_array)
+                {
+                    return Err(format!(
+                        "{}: a scripted response needs rows and citations arrays",
+                        question.id
+                    ));
+                }
+            }
+        }
+        if question.gold.answer_nodes.is_empty() {
+            return Err(format!("{}: the gold answer needs at least one node", question.id));
+        }
+        for node in &question.gold.answer_nodes {
+            if !is_iri(node) {
+                return Err(format!("{}: {node:?} is not an absolute IRI", question.id));
+            }
+        }
+        if question.gold.triples.is_empty() {
+            return Err(format!("{}: the gold path needs at least one triple", question.id));
+        }
+        for triple in &question.gold.triples {
+            if !is_iri(&triple.subject) || !is_iri(&triple.predicate) || !is_iri(&triple.object) {
+                return Err(format!("{}: gold triple is not made of absolute IRIs", question.id));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_utc_timestamp(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 20
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b'T'
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+        && bytes[19] == b'Z'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 4 | 7 | 10 | 13 | 16 | 19) || byte.is_ascii_digit())
 }
