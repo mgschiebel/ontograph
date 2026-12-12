@@ -19,7 +19,7 @@ pub enum PolicyOutcome {
 impl PolicyOutcome {
     /// Whether the transform may commit: `warn` commits with a recorded violation, `reject` does not.
     pub fn may_commit(&self) -> bool {
-        unimplemented!("Policy contract: PolicyOutcome::may_commit")
+        matches!(self, Self::Allow | Self::Warn(_))
     }
 }
 

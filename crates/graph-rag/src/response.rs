@@ -49,7 +49,7 @@ pub struct Completeness {
 impl Completeness {
     /// True when anything was left out; a partial result is never presented as complete.
     pub fn is_partial(&self) -> bool {
-        unimplemented!("Response contract: Completeness::is_partial")
+        !self.complete || self.remaining > 0
     }
 }
 

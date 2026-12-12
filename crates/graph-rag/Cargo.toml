@@ -6,4 +6,5 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+oxigraph = { path = "../../vendor/oxigraph", default-features = false, features = ["redb"] }
 oxrdf = "=0.3.6"
