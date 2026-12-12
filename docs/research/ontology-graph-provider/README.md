@@ -25,6 +25,7 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 | [26-storage-backend.md](26-storage-backend.md) | #26 (closed) | 748 | Whether Oxigraph's storage backend can be replaced without a fork; RocksDB's load-bearing use; artefact sizes; pure-Rust options (redb, fjall, Oxiland, Oxilite); the bespoke-store cost | **#27** backend |
 | [28-vocabulary-sourcing.md](28-vocabulary-sourcing.md) | #28 (closed) | 798 | What vocabularies exist and under what licences; frozen versus living; runtime resolution mechanics and failures; OWL 2 import redirection; the pack/manifest shape; what agentic-web resources supply | **#6**, **#29** |
 | [27-storage-backend-p1.md](27-storage-backend-p1.md) | #27 (closed) | 245 | P1 measurement of Oxiland 0.13.0 and Oxilite 0.10.0 against the #27 gates; kill -9 durability; the no-fork verdict | **#11** backend |
+| [29-pack-validation.md](29-pack-validation.md) | #29 (closed) | 401 | Pack model validated offline: pre-parse digest/size checks, tamper/missing-payload/unpinned-import refusal, and the finding that Oxigraph does not follow `owl:imports` | **#11** pack loader |
 
 ## The load-bearing findings
 
@@ -58,6 +59,8 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 
 **27 — P1 storage.** Oxilite 0.10.0 passes the P1 gates, so no fork: 6.63 MiB stripped static-musl, 73–81 ms to load 12,499 quads (3.3× P0), 24 MiB peak RSS, clean kill -9 recovery at all three points, BGP p95 1.3–1.8 ms. Oxiland 0.13.0 is rejected on the write path — every batch rewrites the whole durable key set (`replace_all_from_store`) and fsyncs per quad — and has no version pinning. Oxilite gives R6 natively (`Versioning::Log` + `as_of`: 2,499 live, 2,000 as of an earlier tick), leaving only R11 (validity and retraction) in service code. Risks: 1.38 MiB of headroom inside the 8 MiB budget, and every fsync timing is tmpfs-optimistic.
 
+**29 — pack validation.** All six checks pass: four payloads (two ontologies, SHACL shapes, schema.org 30.1), 17,534 quads, loaded inside `unshare -rn` with only `lo` down and the host resolver socket masked; an `LD_PRELOAD` shim logged zero socket/DNS calls. A one-byte tamper fails with the file and both SHA-256 values at `parse_calls=0`; a missing payload leaves the store empty; an unpinned import is refused by IRI. The material finding: **Oxigraph 0.5.14 does not follow `owl:imports`** — even a `file:///` rewrite is stored as a plain triple — so import redirection is service loader code (manifest → IRI map → verify → parse in topological order → one transaction). That is where pack logic lives, and it removes parse-time SSRF. RSS is ~1.0 KiB/quad vs P0's ~0.78 because parsed quads are held before commit; a streaming two-pass loader recovers it.
+
 ## Decision → evidence
 
 | Open question | Evidence to read first |
@@ -72,6 +75,7 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 | #27 backend choice | [26 §4](26-storage-backend.md) (options; Oxiland/Oxilite), §6 (sizes), §7 (decision inputs); the P0 measurement on #27 |
 | #29 pack load | [28 §7](28-vocabulary-sourcing.md) (pack format), §3 (resolution mechanics), §4 (security), and the #6 answer |
 | #11 backend choice | [27 P1 report](27-storage-backend-p1.md); [26 §4](26-storage-backend.md) (rejected options) |
+| #11 pack loader | [29](29-pack-validation.md), [28 §7](28-vocabulary-sourcing.md) |
 
 ## Where my earlier recommendations were wrong
 
