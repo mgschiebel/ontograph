@@ -90,6 +90,11 @@ A stored RDF statement together with its graph, provenance and **validity interv
 of content.
 _Avoid_: fact, triple, claim
 
+**Transform**:
+A single write request carrying its assertions and retractions together with their provenance and
+validity, applied as one commit and recorded in the graph.
+_Avoid_: transaction, batch, mutation, patch
+
 **Validity interval**:
 The interval during which an **assertion** is claimed true (`valid_from`/`valid_to`), distinct from
 record lifetime.
