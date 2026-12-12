@@ -1,0 +1,613 @@
+# Service specification — generic ontology MCP service
+
+Ticket: #11. Status: synthesis of resolved decisions; this document makes no new decisions.
+Citations are ticket numbers (`#n`) and reports under `docs/research/ontology-graph-provider/`.
+`UNRESOLVED` marks a fact the resolved record does not contain; it is not a decision.
+
+A build effort can start from §§2–6. §8 is the list it must not silently decide for itself.
+§9 names contradictions instead of choosing between them.
+
+---
+
+## 1. Problem statement and jobs
+
+### 1.1 Product
+
+The product is a **generic ontology MCP service**: a server that owns an RDF graph, serves it to
+agents over MCP, and accepts agent writes only through an accountable Transform primitive (#1, #8,
+#25). It is not a consumer agent, a hosted product, or a document system (#1, #25).
+
+The **reference implementation** is an **agentic software factory** whose requirements, decisions,
+stories, examples, scenarios and tests live as one traceable graph. It is the only concrete thing to
+test against, and deliberately not the only schema the product must carry (#1, #19, #25). Its proving
+sentence:
+
+> "For any line of code, why does it exist?" is answered as a citable graph path —
+> idea → requirement → story → example → scenario → test → code → commit — with an assertor and
+> validity on every edge; "what breaks if this idea changes?" is the same path backwards. (#19)
+
+The BDD/DDD spine is a **deployment input and fixture**, never the service's fixed schema (#1, #19,
+#25). BDD-specific decisions are labelled as such.
+
+### 1.2 Consumers and deployment inputs
+
+Consumers are unknown until runtime (#13). The deliverable is the server itself, installed by third
+parties locally or remotely (#1, #17). The installer supplies the ontology, shapes, corpus and pack;
+nothing about them ships (#1, #13, #18). The service must therefore **describe itself at runtime**
+(tools, ontology, capabilities, limits, policies) to an agent that has never seen the installation
+(#2, #8, #13).
+
+### 1.3 Jobs hired
+
+| Job | In / out | Source |
+|---|---|---|
+| Identity and type lookup ("what is X?") | in | #2 |
+| Multi-hop traversal ("how does X reach Y?") | in | #2 |
+| Comparison across sources | in | #2 |
+| Provenance-seeking ("why does this exist / what supports it?") | in | #2 |
+| Conformance checking against supplied shapes/policy | in | #2 |
+| As-of and staleness ("was this true then / is this still current?") | in | #2 |
+| Capability and schema discovery | in | #2 |
+| General chat; domain judgement ("is this requirement good?"); uncited summarisation | out — refused or routed elsewhere | #2 |
+| Arbitrary web fetch/dereference outside the pinned pack | out | #2, #6, #28 |
+| File, document, rendering or projection management | out — client code | #2, #25 |
+| Writes without an actor and approval | out | #2, #8, #25 |
+| Multi-tenant hosting | out | #2, #17 |
+
+### 1.4 Generic invariant and call budget
+
+> An agent that has never seen this corpus reaches a citable answer using only `server/discover` and
+> the ontology, and can say why the answer holds. (#2)
+
+The budget is a tiered cost axis, not part of the invariant (#2):
+
+| Question class | T1 | T2 | T3 |
+|---|---:|---:|---:|
+| Lookup | ≤2 calls | ≤4 | ≤6 |
+| Multi-hop / trace | ≤5 | ≤8 | ≤12 |
+
+Beyond T3 is an interaction failure even if the answer is citable (#2). A T3 call failure on a gold
+path is a **failure** of the evaluation, not a diagnostic (#9). The deterministic scripted client is
+the measurer; #9 finalises the tiers against the #8 surface (#2).
+
+**Fixed:** tool grammar and provenance contract. **Configurable:** ontology, shapes/policy, tool-surface
+selection and write policy (#2, #8). The BDD ontology remains a deployment input (#2).
+
+---
+
+## 2. Settled meaning of ontology and graph-rag
+
+### 2.1 Substrate
+
+`graph-rag` here means **ontology-first RDF retrieval** — the TrustGraph/OntoRAG lineage — not
+Microsoft GraphRAG, emergent extraction or a vendor-hosted graph (#3, #7). The retrieval mechanism is
+typed traversal over an RDF graph; vector RAG is the evaluation baseline, not the product (#9, #14).
+
+| Decision | Settled position | Source |
+|---|---|---|
+| RDF version | **RDF 1.1** (2014 RECs); RDF 1.2 and SPARQL 1.2 are drafts and not the substrate | #7, #20 |
+| Ingest syntax | Turtle and SHACL accepted | #7 |
+| Inference | RDFS closure only; no OWL reasoner | #4, #7 |
+| Named graphs | The multi-schema mechanism, but carry no semantics by design; isolation, schema binding and cross-graph validation are service code | #20 |
+| Query | Bounded **read-only** SPARQL subset; **no SPARQL Update for agents** | #7, #8 |
+| Writes | Typed Transform carrying an actor; no generic triple mutation | #7, #8 |
+| Blank nodes | Skolemised before agents see them | #20 |
+| IRIs | Absolute, string-compared, no normalisation, permanent once minted; `sameAs` is not a merge tool | #20, #22 |
+| Caller identity | OAuth `client_id`; neither MCP nor A2A reads DIDs or WebIDs | #22 |
+
+### 2.2 Vocabulary, pack and trust
+
+The rule is **ship the frozen, pin the living, mint only the gap** (#6, #28).
+
+| Class | Handling | Source |
+|---|---|---|
+| Frozen vocabulary — RDFS, OWL 2, SKOS, SHACL, PROV-O, DCMI | Embedded as a label table of roughly 60 IRIs and labels; unchanged since 2009–2017 | #6, #28 |
+| Living vocabulary — e.g. schema.org | Pinned reference with digest, size, origin, licence and publisher version; never fetched at query time | #6, #28 |
+| Service-minted terms | Exactly three: **approval** (who approved what, when), **validity** (truth interval, distinct from record lifetime), **extraction trust** (machine-extracted vs curated) | #6, #28 |
+| Provenance base | PROV-O supplies actor, derivation and time; it has no approval and no business validity (`prov:invalidatedAtTime` is record lifetime) | #28 |
+
+**Pack** — a manifest of pinned references plus byte-verbatim payloads, not a directory of Turtle
+(#6, #28, #29). Entry fields as validated in #29: `iri`, `path`, `sha256`, `size`, `origin`,
+`license {id,url}`, `publisherVersion`, `mediaType`, `role`; plus a top-level `refusals` list naming
+entries the service must refuse, with the reason (#6, #29). Payload licences must permit verbatim
+redistribution; open artefacts only; no ISO/CIS material (#1, #19, #28).
+
+**Loader** — OWL 2 §3.4 sanctions import redirection, but Oxigraph 0.5.14 does not follow
+`owl:imports` even to `file:///…`; import resolution is therefore **service loader code**, not parser
+behaviour (#29). The validated pipeline is: manifest → path safety → size/SHA-256 verify of every
+payload before any parse → parse verified bytes → collect imports → map each to an entry or refusal
+(else fail naming the IRI) → topological order with cycle detection → **one commit** → post-store
+import check (#29). No network path exists in the loader; `SERVICE`, remote `@context` and unpinned
+`owl:imports` are refused (#6, #28, #29). Every ingested graph records the pack digest (#28); the
+discover manifest reports pack identity, version and digest (#8, #15).
+
+**First pin is trust-on-first-use.** Digests catch later tampering and moving targets, not a malicious
+first fetch; origin and digest are stored so later pins can be diffed (#6, #29).
+
+### 2.3 Assertion model
+
+An **assertion** is a stored RDF statement together with its graph, provenance and validity interval
+— the graph's unit of content (#GLOSSARY, #6, #18). Required semantics:
+
+| Concept | Meaning | Source |
+|---|---|---|
+| Validity interval | `valid_from` / `valid_to` claimed true; distinct from record lifetime | #6, #18 |
+| Retraction | Ends validity without deleting the record | #6, #18 |
+| Commit version | Immutable snapshot id; a read pins one and cannot observe half a commit | #18, #27 |
+| Approval | A dated assertion by an actor that something is accepted; distinct from a test passing | #6, #8, #24 |
+| Assertor | The actor responsible for an assertion; required on every edge claiming validation | #24, GLOSSARY |
+| Extraction trust | Machine-extracted vs curated; uncertainty is carried by this and validity, not a confidence score | #6, #8 |
+| Stale edge | An edge whose support lapsed or was retracted; reported as stale, never current | #8, #23 |
+| Provenance | Who asserted or derived it, from what, and when (PROV-O shapes this) | #6, #28 |
+
+The spine is idea → requirement → story → example → scenario → test → code → commit → verified, with
+an assertor and validity on every edge; **executable ≠ requirement-bearing**, so a test validates a
+requirement only when an assertor says so (#1, #19, #24). No interchange format carries link
+staleness, so staleness is structural in this service, not a file convention (#23, #24).
+
+Exact IRIs and shapes for the three minted terms (including approval) are not settled by #6; #30
+implements `urn:tg:validFrom`, `urn:tg:validTo`, `urn:tg:policy`, `urn:tg:clientId`,
+`urn:tg:baseVersion` and `urn:tg:headVersion` on the Transform record. The service vocabulary
+namespace/version and the approval shape are `UNRESOLVED` (see §8).
+
+### 2.4 The graph is the artefact
+
+The graph is authoritative **for the service**; flat PRDs, ADRs, specs, story files and `.feature`
+files are client-rendered projections, not sources of truth (#1, #25). The product boundary is the
+MCP interface: files, editors, renderers, review surfaces and document stores belong to clients (#1,
+#25). The graph is the harness backbone for contextual reasoning about work in progress, not a human
+interface (#1, #25). A decision that quietly re-establishes a file as canonical is wrong unless #25
+says so (#1).
+
+`UNRESOLVED`: whether the service performs **extraction** from supplied documents, and in what input
+format. #18 says extraction is the untrusted path and every extracted fact is marked machine-extracted;
+#14 isolates retrieval and does not implement extraction; no ticket specifies an extractor. The
+service must at minimum accept caller-supplied assertions marked curated or extracted; whether a v1
+extractor exists is a build decision.
+
+---
+
+## 3. Consumption contract
+
+### 3.1 Discovery
+
+MCP spec `2026-07-28`: no sessions, no `initialize` handshake; `server/discover` is mandatory and is
+the first call (#5, #8, #15). The discover result carries:
+
+| Field | Content | Source |
+|---|---|---|
+| `supportedVersions` | `["2026-07-28"]` | #15 |
+| `capabilities` | tools | #15 |
+| `ttlMs`, `cacheScope`, `resultType` | Sent explicitly; the SDK defaults missing MUST-fields, so the server cannot rely on client validation | #15 |
+| `_meta["graph-rag/manifest"]` | pack id/version/digest, class/property/node/edge counts, eight-tool list with semantics, limits (max page bytes, state-handle TTL), policies (strict/lenient, writes on/off, undeclared-term behaviour), capabilities (`as_of`, `trace`, `transform`) | #8, #15 |
+| `instructions` | Two-step schema guidance, completeness marker, no Update, no sessions | #15 |
+
+The manifest is compact, not a full ontology dump (#8). `describe` returns a class or predicate's
+details on demand, including property counts and usage (#8, #15).
+
+### 3.2 Tools
+
+Eight tools (#8). The spike in #15 exercised `ask`, `query`, `describe`, `trace` and the refusal paths;
+`explain`, `as_of` and `validate` were present but shallow (#15).
+
+| Tool | Semantics |
+|---|---|
+| `ask` | Natural-language question → ranked facts, citations, path/explanation. English→plan is `UNRESOLVED` (#14). |
+| `query` | Bounded, read-only SPARQL subset; no Update. Undeclared terms refused under strict, answered-and-flagged under lenient, naming the term (#8). |
+| `describe` | Class/predicate details, counts, properties, usage on demand (#8, #15). |
+| `trace` | Path from/to an entity; reports stale edges explicitly rather than leaving validity to the consumer (#8). Presentation shape is §8 fog. |
+| `explain` | Provenance/derivation for a node, assertion or path (#8). |
+| `as_of` | State at a pinned commit version or validity time (#8, #18). |
+| `validate` | Conformance against supplied shapes/policy; reports violations under the configured policy (#8, #18). |
+| `transform` | Opt-in write: assertions + retractions + actor + validity + policy; approval is a separate dated assertion (#8). |
+
+No general assistant, no domain judgement, no Update, no crawl, no file/rendering (#2, #8). The exact
+SPARQL grammar (which operators and property paths are exposed) is `UNRESOLVED`; the settled
+constraints are read-only, bounded, no `SERVICE`, no Update, and refusal of unpinned/federated access
+(#7, #8, #28).
+
+### 3.3 Response contract
+
+Every tool result carries the following (#8, #15):
+
+```
+status: ok | no_results | no_path | refused | error
+facts/rows: [...]
+citations: [{ graph, assertor, validity:{from,to}, packDigest }]
+path/explanation: [...]
+ontology_terms: [...]
+completeness: { returned, offset, total_matches, remaining, complete,
+                handle?, next_cursor?, full_result_bytes?, note? }
+extractionTrust: per fact (curated | machine-extracted)
+```
+
+Rules:
+
+- **Ranked deterministically** by validity, then recency, then specificity. No invented confidence
+  score; extraction trust and validity carry the uncertainty (#8).
+- **No path vs no results** are distinct answers. "No path from the installed ontology" names the
+  missing type or predicate and points at `describe`; "no results" means the graph has nothing on a
+  sanctioned path (#8, #15).
+- **Partial results are always marked.** Never silently truncate (#8, #15).
+- **Envelope headroom.** A declared page cap must reserve bytes for the JSON-RPC envelope; #15's
+  first implementation exceeded its declared 32 KiB cap because it counted rows only. Reserve ≥4 KiB
+  under any page cap (#15).
+- The SDK accepted `structuredContent` with no `outputSchema`; the envelope, not a tool output schema,
+  carries the contract (#15).
+
+### 3.4 Size discipline, pagination, refusal
+
+Output is bounded server-side; MCP has no protocol result-size limit, so this is the server's job
+(#5, #8). A request over the cap returns a **refusal with a narrowing hint**, not a partial answer
+(#8). Large legal results page through an explicit server-minted state handle plus opaque cursor; no
+session and no implicit state (#8, #15).
+
+#15's validated baseline values (evidence, not a product decision): 32,768-byte page cap with 4 KiB
+envelope reserve, `ask` 20 rows, `query` `LIMIT ≤ 100`, traversal depth ≤ 4, state-handle TTL 900 s.
+A 779,431-byte result paged in 28 frames, max 29,461 bytes per page, every frame parsed, no truncated
+JSON (#15).
+
+### 3.5 Read/write split and transport
+
+Read-only by default. Writes only through `transform`, opt-in per installation, carrying an actor,
+validated against shapes/policy before commit; approval is a separate dated assertion (#8). Write
+mode is reported in `server/discover` (#8, #17).
+
+Transports and auth follow #17: local `stdio` with no MCP auth; remote Streamable HTTP with OAuth 2.1
++ static bearer. mTLS is outside the MCP auth model (#5, #17). Details in §6.
+
+---
+
+## 4. Write model and store
+
+### 4.1 Transform semantics
+
+A **Transform** is one write request carrying its assertions and retractions together with
+provenance and validity, applied as one commit and recorded in the graph (#GLOSSARY, #8).
+
+| Property | Requirement | Source |
+|---|---|---|
+| Atomicity | Transform record and effects both present or both absent; `kill -9` before/during/after leaves no partial state | #30 |
+| One commit | One redb write transaction allocates `head+1`, CAS-checks `expected_head`, rejects a duplicate transform id, writes N quads + record, commits | #27, #30 |
+| Commit version | Monotonic; every commit bumps `head_version`; a pinned reader at an old version cannot see a later commit | #27, #30 |
+| CAS | Two transforms on the same base: one conflicts cleanly, nothing lost; retry at the new head | #30 |
+| Idempotency | Client-supplied transform id is the idempotency key; the unique check is in the same transaction; replay rejects without duplicate effects or activity | #30 |
+| Provenance | A PROV-O Activity in `urn:graph:provenance`: actor, start time, client id, base/head version, policy, assert/retract counts, validity, generated/invalidated links | #30 |
+| Validation | Shapes/policy checked before commit; `fail` rejects the whole transform (zero state); `warn` commits and records a violation; `quarantine` is policy fog | #8, #18, #30 |
+| Approval | Separate dated assertion by an actor; not part of the Transform record in #30 | #8, #6 |
+| Store-agnostic | Service uses only `open`, `commit_version`, `commit_transform`, `snapshot`; no store-specific transform logic | #30 |
+
+Validated record shape (#30):
+
+```
+<t>  a prov:Activity ;
+     prov:wasAssociatedWith <actor> ;
+     prov:startedAtTime "2026-12-12T22:08:58.515Z"^^xsd:dateTime ;
+     urn:tg:clientId "req-1" ; urn:tg:baseVersion 0 ; urn:tg:headVersion 1 ;
+     urn:tg:policy "fail" ; urn:tg:assertCount 4 ; urn:tg:retractCount 0 ;
+     urn:tg:validFrom "…"^^xsd:dateTime ;
+     urn:tg:validTo "…"^^xsd:dateTime ;
+     prov:generated << <s> <p> <o> >>      # one per asserted quad
+     prov:invalidated << <s> <p> <o> >>    # one per retracted quad
+```
+
+The activity IRI is a 26-character ULID minted before the commit. `oxrdf 0.3.6` allows a triple term
+only in object position, so the link is written as `prov:generated <<s p o>>`, the inverse of
+`prov:wasGeneratedBy` (#30).
+
+**Caveat, not a settled shape.** The record above encodes assertion identity as **RDF 1.2 triple
+terms**, while #7 chose RDF 1.1. `trace` reads use the indexed quad API, not SPARQL, because a constant
+triple term in SPARQL object position returns zero rows on this build (#30). The encoding is an open
+decision (§8, §9); the Transform must not be frozen until it closes.
+
+Overhead measured in #30 (no threshold): one extra quad per assertion plus nine fixed record quads
+(+2 validity, +1 per violation). A one-quad transform is 5× a plain write and 11× the quads; 12,500
+quads is one transform at 120.3 ms, 3.84× plain latency, 2.00× quads (#30).
+
+### 4.2 Store contract and ADR-0001
+
+**Store: a fork of Oxigraph 0.5.14 with redb 5.0.1**, confined to `storage/` plus feature wiring
+(ADR-0001, #27). The fork is 1,584 added / 10 removed source lines for the full P2 adapter; the
+Transform primitive is a further +135/−10 in `storage/` + `store.rs` (#27, #30).
+
+| Measurement | Value | Tier / source |
+|---|---|---|
+| Binary, stripped static-musl | 4.86 MiB | T1 (≤8 MiB); 3.14 MiB headroom | #27, ADR-0001 |
+| Install-time load | 6.7–7.0× in-memory P0 (150–157 ms) | T2 | #27, ADR-0001 |
+| Query p95 | BGP 1.4×, property path 2.4×, graph ~1× | T1 | #27 |
+| RSS | 31.0 MiB, 3.4× P0 | recorded | #27 |
+| On-disk | 8.6 MiB per 12.5k quads | recorded, not gated | #27 |
+| Durability | `Durability::Immediate`; 7 kill-9 points; `validate()` clean | invariant | #27, #30 |
+
+`/tmp` is tmpfs, so fsync timings are optimistic and `kill -9` cannot distinguish `Immediate` from
+`None`; only power loss would (#27, #30).
+
+**R6 vs R11.** R6 (commit-version pinning) lives in the adapter: every commit increments
+`head_version` in the same transaction and a read transaction sees a pinned version (#27). R11
+(validity ranges, retraction) stays **service code**: the adapter stores no per-commit change log and
+no validity columns (#27). redb retains MVCC history only while a read transaction holds the old
+pages; "as of an arbitrary old version" after restart needs an explicit history table in service code
+(#27, #30). The adapter methods were private in #27; #30 adds `Store::commit_version`,
+`Store::commit_transform` and `Store::snapshot()` (#27, #30).
+
+The service-facing contract is:
+
+```text
+Store::open(path)
+Store::commit_version() -> u64
+Store::commit_transform(add_quads, retract_quads, expected_head, transform_id)
+    -> Commit { version, ... }        # CAS + unique id in one transaction
+Store::snapshot() -> Snapshot         # version, len, contains(quad), quads()
+```
+
+Memory and RocksDB backends refuse `commit_transform`; the Transform path requires a versioned store
+(#30). The store error is currently classified by message text (`StorageError::Other`); a typed error
+is a build improvement, not a decision (#30).
+
+### 4.3 Data model
+
+- **Quads**, with named graphs (#20, #30).
+- **Provenance graph** `urn:graph:provenance` holds Transform activities; view data is the default
+  graph in #30, and named-graph views are not yet implemented (#30).
+- **Service-minted terms**: approval, validity, extraction trust (#6). Their IRIs and shapes are
+  `UNRESOLVED`; #30 fixes only the `urn:tg:` Transform fields above.
+- **Pack digest** recorded on every ingested graph (#28).
+- **Skolemised blank nodes**; permanent, string-compared IRIs (#20, #22).
+
+### 4.4 SHACL and ingestion
+
+SHACL is an **optional** deployment input; an installer with a plain graph must still run. With no
+shapes, the service runs **unvalidated and says so** in the install report and `server/discover`
+(#18). The violation policy is configurable: fail batch / quarantine / warn (#6, #18). #30 validated
+`fail` and `warn` with a one-`sh:minCount` stand-in, not a SHACL engine; quarantine and full SHACL are
+open (#30). Malformed RDF is always refused; undeclared predicates are accepted-and-flagged in
+lenient mode and refused in strict mode (#6). Unpinned remote fetch is refused unless explicitly
+enabled (#6).
+
+---
+
+## 5. Success criteria and evaluation
+
+### 5.1 Fixture
+
+The corpus is the #19 reference fixture, not a broad external corpus (#9):
+
+- 60–100 paired questions with mechanical gold graph paths (#9, #19). 25 questions is a smoke test,
+  not a gate (#19, #14).
+- Seeded traces: stale, executable-but-not-requirement-bearing, and retracted (#9, #19).
+- A second, non-BDD domain: the Matt Pocock skills project as candidate (a small open schema for
+  skills, triggers, capabilities and dependencies), or a hand-built skills ontology if its licence or
+  content does not fit. It proves genericity, not a second product (#2, #19).
+- Authored and curated by the owner; agents propose; open artefacts only; no ISO/CIS material (#9).
+- The source format is agent-native; `.feature` and industry formats are human **projections**
+  generated from the graph (#19, #25). The exact format is fog (§8).
+- The deterministic scripted MCP client is the evaluator; the sister factory is a later end-to-end
+  integration, out of the gate while mid-build (#19).
+
+### 5.2 Baseline
+
+Primary baseline: the **markdown-scan + model** workflow on the same corpus and questions, with
+install/ingest amortised over the query set (#9). Diagnostics only: vector-only RAG on the same
+corpus, and a human-expert spot check for calibration (#9). No named graph-RAG product is a gate
+(#9). The comparison is relative, not an absolute time budget (#18).
+
+### 5.3 Metric and threshold
+
+- **Primary metric:** gold-path and citation accuracy per question. Strict means all gold answer nodes
+  are returned **and** all gold path triples are cited; an answer without the intermediate citation is
+  a loss (#9, #14).
+- **Diagnostics:** call count against the #2 tiers, latency, ingest cost, ontology conformance, and an
+  LLM judge. These inform; they do not pass the gate (#9).
+- **T3 rule:** a T3 call failure on a gold path is a failure, not a diagnostic (#9).
+- **Shippable:** at least **5 discordant wins, p < 0.05**, over the baseline on the primary metric;
+  **no T3 call failures** on gold paths; the reference factory passes the two-direction trace test
+  (#9).
+- **Small delta is inconclusive**, never rounded up (#9, #14).
+- Report the discordant wins, not only an aggregate (#9, #19).
+
+### 5.4 Regression discipline
+
+Version the fixture, questions and gold paths. Re-run on any ontology/pack/schema change and any
+tool-contract change. Drift is a lost or wrong path/citation, not changed wording. Accept a changed
+answer only with a recorded schema version and a re-baselined gold set (#9).
+
+### 5.5 What #14 and #15 establish — and do not
+
+#14 is a **diagnostic only** (#9, #14):
+
+- 25 supplied-plan questions over a 60-document synthetic stand-in corpus, vector-only top-5.
+- Strict 1.000 vs 0.640, +0.360; 9 wins / 0 losses / 16 ties (p = 0.002 by construction).
+- Budget-inflated: four multi-answer questions exceed top-5; on the 21 that fit, +0.238 with 5 wins /
+  0 losses (p = 0.031).
+- Effect is depth-driven: vector is competitive at 1–2 hops and fails 6 of 7 at 3+.
+- The typed plan was supplied, so **English→plan is unsolved**; there is no T3 model call, no
+  stale/retracted trace, no second domain.
+- It does **not** satisfy #9's gate (#9, #14).
+
+#15 is a **protocol-layer** pass (#15):
+
+- Official MCP SDK 2.3.0, discover-first, spec `2026-07-28`; all eight tools listed; writes and Update
+  refused.
+- A 779 KB result paged in 28 bounded frames; every frame parsed; no truncated JSON; the SDK defaults
+  missing discover MUST-fields and surfaces a truncated frame as an opaque timeout.
+- It is a protocol client, **not an LLM host**; model behaviour and host context caps (e.g. Claude
+  Code's 25k-token output cap) are untested (#15).
+
+---
+
+## 6. Constraint assessment and verdict
+
+### 6.1 Method
+
+Invariants are binary: atomic commit, crash recovery, RDF semantics, no silent fetch, no data loss.
+Other axes are tiered and ordered **purity → performance → size → maturity → maintenance** (#1).
+
+Purity tiers: **pure Rust** (no C/C++ source compiled; the musl link through the C driver is not a
+compile) → **implement the missing capability in Rust** (fork, adapter or bespoke) → **accept an
+impure C dependency only to avoid blocking the project** (#1). SQLite, RocksDB and `ring` are
+last-tier, not forbidden; size, atomicity, durability and transform remain hard gates (#1). A
+pure-Rust TLS provider is preferred; `ring` is the last-tier fallback (#1).
+
+Size tiers: **T1 ≤8 MiB, T2 ≤16 MiB, T3 ≤32 MiB**, with waivers recorded against the axis (#1, ADR-0001).
+
+### 6.2 Verdict table
+
+| Constraint | Settled position | Verdict | Residual risk |
+|---|---|---|---|
+| **Pure Rust** | Fork + redb compiles with no `cc`/`bindgen`/`-sys`/C object; only the musl linker | **PASS at T1** for the store (#27, ADR-0001) | TLS `rustls`/`ring` needs a musl-targeted C cross-compiler at build time; this is T3 purity and must be recorded, not hidden (#16) |
+| **Size** | Store artifact 4.86 MiB, 3.14 MiB inside T1 for TLS, MCP and pack loader; 8 MiB is now a tier boundary, not an absolute ceiling (ADR-0001) | **PASS / T1** for the store | Assembled service binary not yet measured; RocksDB 8.32 MiB is T2, not a hard fail under the tier method (#26, #27) |
+| **Performance** | Query p95 T1 (BGP 1.4×, path 2.4×, graph ~1×); install load 6.7–7.0× is T2 (ADR-0001) | **PASS: query T1, load T2** | Load is 150–157 ms vs 22.3 ms P0; revisit if bulk ingest stops being an install-time cost (#27, ADR-0001) |
+| **Store / maintenance** | Oxigraph 0.5.14 fork + redb 5.0.1; 1,584-line diff; Transform +135/−10; R6 adapter, R11 service | **PASS, maintenance T3 accepted by ADR-0001** | Fork tracks upstream with no public backend seam; tier-3 Oxilite+rusqlite is the known unblocker (#26, #27, ADR-0001) |
+| **Transform** | One redb transaction; version, CAS, unique id, quads + PROV-O activity; 8/8 gates (#30) | **PASS** | Record uses RDF 1.2 triple terms against #7; SHACL was a stand-in; named-graph identity and durable whole-dataset as-of open (#30) |
+| **Pack** | Digest-pinned manifest + payloads; offline, fail-closed; loader code, not parser | **PASS 6/6** (#29) | Refusal semantics, duplicate entry IRIs, media types and parser RSS are open (#29) |
+| **Base-image-less microVM** | Static-pie Rust binary as sole PID 1; 1.25 MiB; 256 MiB/2 vCPU; ext4 virtio-blk survives restart; TLS 1.3 via in-guest `rustls`; serial only; boot ~734 ms (#16) | **PASS for the shape** | The app is not only a request server: PID 1 must mount `devtmpfs` and mount the volume (#16); kernel is a prebuilt Kata `vmlinux`, not reproducible from this repo (#16); transport tested was newline JSON-RPC, not Streamable HTTP (#16) |
+| **Distribution** | One runtime artefact: static-musl binary; OCI image default; bare binary and Firecracker/microVM targets; build-from-source; no npm-first (#17) | **PASS posture** | OCI packaging, image build and microVM profile are not prototyped; container is the stated trust boundary (#17, #18) |
+| **Auth** | Local `stdio` no MCP auth; remote Streamable HTTP OAuth 2.1 resource server with protected-resource metadata (DCR/CIMD where advertised) + static bearer fallback (#17) | **PASS posture** | Token validation, DCR/CIMD, WIF and agentic auth proxies are fog; mTLS is outside the MCP model (#5, #17) |
+| **Install** | One command + env/volume; state outside install; build-validate-swap; previous snapshot; never in place; non-interactive/idempotent/machine-readable (#17) | **PASS posture** | Install-profile matrix and migration/upgrade prototype are open (§8); one tenant per installation (#17) |
+
+### 6.3 Constraint verdicts, plainly
+
+- The **Rust purity** constraint is satisfied by the chosen store, but not by the validated TLS path;
+  the service must ship with an explicit purity record for TLS (default `ring` accepted at last tier
+  until a pure-Rust provider is chosen) (#1, #16).
+- The **size** constraint is satisfied with 3.14 MiB headroom in the store binary; the build must
+  measure the assembled binary before claiming the T1 tier for the product (ADR-0001, #27).
+- The **performance** constraint is satisfied for queries; install-time load is T2 and accepted by
+  ADR-0001 (#27).
+- The **microVM/base-image-less** constraint is satisfied in shape, with PID 1 kernel-facing duties
+  and non-reproducible kernel provenance as named build costs (#16).
+- **Auth** and **install profiles** are postures, not validated implementations; treat them as
+  unblocked but unfinished (#17, §8).
+- The **store** and **pack** constraints are validated; the **Transform** constraint is validated with
+  two material caveats (RDF 1.1 vs 1.2, SHACL stand-in) that must close before the record shape is
+  frozen (#30).
+
+---
+
+## 7. Non-goals
+
+These are exclusions, not preferences to revisit in the build (#1, #2, #17, #25):
+
+- No hosted SaaS and no multi-tenancy; one tenant per installation.
+- No registry-hosted code; the public repo offers build-from-source.
+- No npm-first distribution channel.
+- No general assistant: no chat, domain judgement, uncited summarisation or arbitrary web crawl.
+- No file, document, projection, rendering or editor service; those are client code.
+- No write without an actor and approval; no generic triple mutation or SPARQL Update for agents.
+- No paywalled standards as a normative basis: ISO/IEC, CIS and equivalents are excluded on
+  principle, even where realistic.
+- No single fixed ontology and no tuning to one consumer's model; the BDD ontology is the reference
+  use, not the schema.
+- No building a consumer agent as a deliverable.
+- No LLM-assisted ontology bootstrapping; a sister project fronts this service for that.
+- No proprietary BDD/requirements tool dialects, copied implementation, schema or text.
+
+A literal "no base image" is also not a hard goal; the useful reading is "no distro userland in the
+production artefact" (#1, #10, #16).
+
+---
+
+## 8. Open build decisions
+
+Every item is a build decision, not a settled requirement. The trigger column is the event that
+forces it; none blocks §§1–3.
+
+| # | Open decision | Source | Trigger to settle |
+|---|---|---|---|
+| 1 | **Assertion-identity encoding:** RDF 1.1 reification (stable, extra triples) vs RDF 1.2 triple terms (draft, compact, quad-API only) | #30 caveat; map fog; #7 vs #30 | Before implementing the Transform record or `trace`. Must support the trace query shape and, if SPARQL is exposed, not depend on the quoted-triple gap. |
+| 2 | **SPARQL quoted-triple gap:** constant triple term returns zero rows in SPARQL object position on this build; resolve it or make `trace` bypass SPARQL | #30 | If `query` exposes SPARQL over provenance, or `trace` is built on SPARQL. |
+| 3 | **Service vocabulary IRIs/shapes:** namespace/version, and the exact predicates/shapes for approval, validity and extraction trust | #6 names the terms; #30 fixes only `urn:tg:` Transform fields | Before the first Transform/approval write. `UNRESOLVED` today. |
+| 4 | **Named-graph assertion identity and whole-dataset as-of** after restart: one graph term per assertion in the record; replay/history table vs in-process snapshot | #30 limits; #27 R6 limits | When the fixture uses named graphs, or `as_of` must survive a restart. |
+| 5 | **Full SHACL / quarantine semantics:** a real SHACL engine or a documented subset; what `quarantine` commits; policy selection per installation | #18, #30 | Before `validate`/`transform` ships to an installer with shapes. |
+| 6 | **Pack refusal semantics:** a listed refusal is "loadable with a caveat" vs "incomplete"; is an unused refusal entry an error? | #29 surprise; #6 | Before the pack loader is declared production-ready. |
+| 7 | **Pack loader productionisation:** streaming two-pass to recover RSS; reject duplicate entry IRIs; supported media types; behaviour on unknown media type | #29 limits/surprise | When guest memory binds, or before a multi-document third-party pack ships. |
+| 8 | **Fixture source format and projections:** the agent-native representation, which human projections (`.feature` or other industry formats) are generated, and the second skills schema | #19, #9, #14 | At fixture authoring, before the #9 gate. |
+| 9 | **English→plan resolution:** `ask` must turn a question into a typed traversal plan; #14 supplied the plan | #14, #9 | Before `ask` is scored; belongs to the #19 fixture/resolver. |
+| 10 | **T3 call behaviour and stale/retracted traces:** how the scripted client behaves beyond T3, and how `trace` marks a stale edge explicitly | #2, #8, #9, #14 | At the evaluation harness; stale-edge presentation is a `trace` implementation detail. |
+| 11 | **LLM-host context caps and model behaviour:** #15 used a protocol SDK; Claude Code's 25k-token output cap and host behaviour are untested | #15, #5 | At the first real LLM-host integration. |
+| 12 | **Ranking quality:** #15's synthetic store returned deterministic traversal order; validity/recency/specificity ranking was not exercised | #15 limit | On the #19 fixture, before claiming answer quality. |
+| 13 | **Failure sentence:** what makes the service not worth shipping beyond an inconclusive result | #19, #9 | After #14/#15; before declaring shippable or inconclusive. |
+| 14 | **Pure-Rust TLS provider and whether the guest terminates TLS:** `rustls`/`ring` is the last-tier fallback; a pure-Rust provider is preferred; the microVM spike terminated TLS in-guest | #1, #16, #17 | At packaging; if the build must remain pure Rust end-to-end. |
+| 15 | **Size audit / tier-3 fallback:** Oxilite+rusqlite is 6.63 MiB + #16's 1.25 MiB = 7.88 MiB, leaving little headroom; audit before switching | #27, ADR-0001 | If the fork's maintenance surface is rejected or the assembled binary breaches T1. |
+| 16 | **Install-profile matrix:** supported isolation levels (container / bare / microVM), storage backends (redb / memory / other), defaults, and how switching migrates or rolls back | #17 | Before release packaging; redb and container are the defaults. |
+| 17 | **Migration/upgrade prototype:** build-to-temp, validate, swap; previous snapshot for rollback; schema/store version bump procedure | #17 | At the first schema or store-version bump. |
+| 18 | **OAuth resource-server details:** token validation, DCR/CIMD where the IdP advertises it, static-bearer fallback, WIF and agentic-auth-proxy future-proofing | #17, #8 | At the first remote deployment with an IdP; WIF is future-proofing, not v1. |
+| 19 | **Remote Streamable HTTP validation:** #16 tested newline JSON-RPC over TLS, #15 tested stdio; MCP Streamable HTTP framing/sessions/streaming are untested | #15, #16, #17 | Before remote transport ships. |
+| 20 | **Store façade exposing R6:** adapter methods were private in #27; `as_of` plumbing through `Store`/query and a durable history table for arbitrary old versions | #27, #30 | Before `as_of` or pinned trace reads ship. |
+| 21 | **Base-image-less operations:** in-guest init/supervision beyond serving, upgrades, rollback, telemetry, incident response, and reproducible kernel provenance (the spike used a prebuilt Kata `vmlinux`) | #16, #17 | Before a production microVM target. |
+| 22 | **Installation support and diagnostics:** telemetry, diagnostics and failure reports when the operator's data is invisible to the project | #17, map fog | At the first external install. |
+| 23 | **Build sequencing and repository layout:** once the spec exists, the order of store, pack loader, tools, auth, packaging, evaluation | #1, map fog | Immediately after this spec; it is build planning, not a product decision. |
+| 24 | **Testability escape clause:** which decisions are prototype-testable and which are preferences no test can settle (#12's rule otherwise stalls every HITL ticket) | #1, #12, map fog | At the next HITL ticket with no AFK test. |
+| 25 | **Multiple MCP surfaces:** whether more than one MCP interface is a plausible product shape; deferred to fog | #25 | If a second consumer needs a different surface. |
+| 26 | **Sister-project integration:** the agentic factory is mid-build; end-to-end use is out of the #19 gate until stable | #19 | When the factory is stable enough to run the two-direction trace. |
+| 27 | **Extraction:** whether/how the service extracts assertions from supplied documents, and the input format | #18 says extraction is the untrusted path; #14 excludes it; no ticket specifies it | Before any installer supplies prose rather than curated statements. `UNRESOLVED`. |
+
+---
+
+## 9. Contradictions
+
+These are not resolved here. Where a later correction or ADR supersedes an earlier line, that is
+stated; otherwise the decision is left open.
+
+1. **RDF 1.1 vs RDF 1.2 triple terms.** #7 selects RDF 1.1 as the only stable substrate. #30's
+   Transform record encodes assertion identity as RDF 1.2 triple terms (`prov:generated <<s p o>>`)
+   and calls the dependency a CR draft. The map records it as fog. **Open.** The record shape is not
+   frozen; see §8 items 1–2.
+2. **#7's store default vs ADR-0001's fork.** #7's original answer said Oxigraph "behind a trait of
+   our own", assuming a seam; its own correction after #26 says no seam exists and replaceability
+   means **forking**. ADR-0001 selects the Oxigraph 0.5.14 fork + redb. The correction and ADR agree;
+   the map's "Oxigraph is the default unless #27 finds a cheaper C++-free path" is the stale line.
+   **Resolved by #7's correction + ADR-0001; cite the ADR, not the map line.**
+3. **0.50 MiB vs 3.91 MiB in-memory.** #26 measures in-memory Oxigraph at 0.50 MiB and compares it to
+   RocksDB's 8.32 MiB. #27's P0 measures 3.91 MiB once N-Quads and SPARQL are actually linked.
+   These are different builds, not the same measurement. **Open which figure a size claim uses**;
+   the ADR uses 3.91 MiB. A spec or tier claim must name the build.
+4. **8 MiB absolute budget vs 8/16/32 tiers.** #16 fixed an 8 MiB guest binary budget; #26 treats
+   RocksDB's 8.32 MiB as over budget; the decision method and ADR-0001 restate 8 MiB as the T1 tier
+   boundary, with T2 at 16 MiB and T3 at 32 MiB. **Open interpretation**: under the tier method 8.32
+   is T2, not a hard fail; under #16's frozen criterion it fails. The spec must say which reading a
+   size verdict uses.
+5. **Call-budget authority.** #2 gives the lookup/multi-hop tier edges and says #9 finalises the
+   tiers against #8's tool surface. #9 lists call count as a diagnostic and does not restate the tier
+   edges; it does make a T3 failure on a gold path a gate. **Open**: #2's numbers are the only concrete
+   edges, but #9 did not formally adopt them. Do not claim #9 finalised them.
+6. **Service vocabulary size.** #28's decision inputs describe the service shipping its "own ~12–20
+   terms" plus the frozen label table. #6 resolves to exactly three minted terms (approval, validity,
+   extraction trust) and no more. **#6 supersedes**; the discrepancy is recorded so a build does not
+   re-expand the vocabulary from #28.
+7. **MicroVM protocol coverage.** #16's guest returned an MCP `initialize` result for protocol
+   `2025-06-18` over newline JSON-RPC. #5/#8/#15 settle `2026-07-28` with mandatory
+   `server/discover`. #16 is an explicit transport simplification, not a contradiction of the
+   contract, but its PASS **does not validate** the current MCP transport or discover handshake.
+   **Coverage gap**, see §8 item 19.
+8. **Trust boundary per profile.** #18 says the container is the natural trust boundary; #17 repeats
+   it; #16's microVM guest is also a boundary, with the host and network outside. **Open** which
+   boundary the spec names when the microVM profile is selected: guest, container, or both per
+   profile.
+9. **Approval in the Transform record.** #8 requires approval to be a separate dated assertion; #30's
+   Transform record has no approval field and its gates do not test approval. This is incomplete
+   coverage, not a contradiction; the approval shape is `UNRESOLVED` (§8 item 3).
+10. **Containerised artefact vs static-musl binary.** #18 says the release artefact is a containerised
+    MCP server and flags the collision with #16's static-musl microVM. #17 resolves it: one static-musl
+    binary, shipped in an OCI image by default, with bare/microVM as targets. **Resolved by #17.**
+
+---
+
+## Appendix — source map
+
+| Topic | Primary sources |
+|---|---|
+| Destination, method, fog, non-goals | #1 |
+| Jobs, invariant, call tiers | #2 |
+| Lineage, RDF substrate | #3, #7, #20 |
+| Ontology form, frozen/living/mint | #4, #6, #28 |
+| MCP contract, discover, size discipline | #5, #8, #15 |
+| Pack and loader | #6, #28, #29 |
+| Assertions, validity, retraction, approval | #6, #8, #18, #24, #30 |
+| Graph as artefact, projections | #1, #25 |
+| Store, R6/R11, ADR | #26, #27, ADR-0001 |
+| Transform write model | #30 |
+| Distribution, auth, install | #17 |
+| Evaluation, fixture, baseline, threshold | #9, #14, #19 |
+| MicroVM and base-image-less | #10, #16 |
+| Open decisions, contradictions | #1 (fog/surprises), #7, #26, #27, #30, #29 |
