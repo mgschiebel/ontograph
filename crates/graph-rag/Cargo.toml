@@ -1,0 +1,9 @@
+[package]
+name = "graph-rag"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+oxrdf = "=0.3.6"
