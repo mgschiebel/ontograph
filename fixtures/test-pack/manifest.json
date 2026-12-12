@@ -1,0 +1,41 @@
+{
+  "pack": "graph-rag-t37",
+  "packVersion": "1",
+  "created": "2026-12-12T22:00:00Z",
+  "entries": [
+    {
+      "iri": "https://graph-rag.example/t37/pack/ontology.ttl",
+      "path": "payloads/ontology.ttl",
+      "sha256": "c06ccbaca34435a01cc28c38f994c323540f404d16fbff26831bb499929d845f",
+      "size": 904,
+      "origin": "local fixture authored for graph-rag #37 (2026-12-12)",
+      "license": {
+        "id": "CC0-1.0",
+        "url": "https://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "publisherVersion": "1",
+      "mediaType": "text/turtle",
+      "role": "ontology"
+    },
+    {
+      "iri": "https://graph-rag.example/t37/pack/facts.ttl",
+      "path": "payloads/facts.ttl",
+      "sha256": "5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31",
+      "size": 433,
+      "origin": "local fixture authored for graph-rag #37 (2026-12-12)",
+      "license": {
+        "id": "CC0-1.0",
+        "url": "https://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "publisherVersion": "1",
+      "mediaType": "text/turtle",
+      "role": "facts"
+    }
+  ],
+  "refusals": [
+    {
+      "iri": "https://schema.org/version/30.1/schemaorg-current-https.ttl",
+      "reason": "living vocabulary not pinned in this test pack; the loader must refuse it rather than fetch it"
+    }
+  ]
+}
