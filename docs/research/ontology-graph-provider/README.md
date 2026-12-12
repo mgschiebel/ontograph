@@ -1,0 +1,50 @@
+# Research index — ontology graph provider
+
+Read this page first. Every claim I put in a grilling question is traceable to one of these files; the "decision → evidence" table at the bottom says which.
+
+Everything here is dated 12 December 2026. Links and publication dates are in each report.
+
+## The reports
+
+| File | Ticket | Lines | Answers | Read before deciding |
+|---|---|---|---|---|
+| [02-graphrag-landscape.md](02-graphrag-landscape.md) | #3 (closed) | 369 | What the named graph-RAG systems are; whether a real provider seam exists; documented failure modes and costs; ontology-first vs emergent graphs | **#7** lineage |
+| [03-ontology-in-practice.md](03-ontology-in-practice.md) | #4 (closed) | 705 | OWL/RDFS/SHACL/SKOS/schema.org/property-graph schemas and what each buys; schema-constrained extraction; versioning; validation and trust; who retreated from ontology-first and why | **#6** ontology form, **#18** deploy-time authoring |
+| [04-mcp-agent-consumption.md](04-mcp-agent-consumption.md) | #5 (closed) | 368 | MCP spec `2026-07-28`; transports; tools/resources/prompts; the authorization model; result-size hygiene; comparable graph servers; how clients choose tools | **#8** consumption contract, **#17** auth |
+| [09-microvm-no-base-image.md](09-microvm-no-base-image.md) | #10 (closed) | 202 | What "no base image" can mean; TCP/TLS per shape; toolchain and storage; build/forensics costs; prior art | **#17** packaging |
+| [16-microvm-spike.md](16-microvm-spike.md) | #16 (closed) | 214 | The AFK spike that validated #10: Firecracker boot, TLS 1.3, volume durability across restart; the failures before the pass | **#17** install story, spec |
+| [17-distribution-install.md](17-distribution-install.md) | #17 (open) | 417 | How MCP servers are distributed and installed in practice; the registry; install failure modes; auth as shipped; versioning; stated non-goals | **#17**, **#8** transport |
+| [19-ssdlc-corpus.md](19-ssdlc-corpus.md) | #19 (open) | 928 | What an SSDLC consumer reasons over; candidate corpora; machine-readability; licensing; prior art; what a defensible evaluation set is | **#19**, **#14**, **#9** |
+
+## The load-bearing findings
+
+**02 — lineage.** No cross-language "ontology graph provider" interface exists; inside each Python framework the provider seam is real, but a Rust service cannot plug into it. Closest prior art is ontology-first RDF retrieval (TrustGraph/`ontorag`, Cognee OWL grounding, OG-RAG), not Microsoft GraphRAG (maintenance mode, buggy incremental update). Comparative quality evidence is weak: headline numbers are system-authored and LLM-judged.
+
+**03 — ontology.** The cost ladder is steep: level 1 (typed vocabulary, SKOS-shaped) and level 2 (closed-world ingest shapes, SHACL) are where every system that could afford level 4 actually stopped. SHACL, not OWL, is the standard being extended for agents now. Authorship is a staffed role with three distinct people (domain owner, vocabulary maintainer, curators); LLMs may propose, humans accept.
+
+**04 — MCP.** Spec `2026-07-28` removed sessions and the `initialize` handshake, added mandatory `server/discover`. No protocol result-size limit: bounding output is the server's job. mTLS is outside the auth model. 3–8 tools is the mature range; 42 is the sprawl case. No standard schema-discovery pattern exists.
+
+**09 — microVM.** "No base image" taken literally is unsatisfiable; the useful reading is "no distro userland in the artifact". Static-musl Rust as sole Firecracker guest process is the cheap shape; a unikernel costs a Tier-3 target and a weaker filesystem for benefits this effort has not established.
+
+**16 — spike.** PASS, with the failures preserved: three attempts failed before the fourth passed. PID 1 owes kernel-facing setup (`devtmpfs`), and `rustls` on musl needs a C cross-compiler.
+
+**17 — distribution.** The official registry exists but is preview-grade and metadata-only. Install failures are environmental (NVM/GUI `npx` spawn, Windows shims, cache clears). No migration primitive: state must live outside the install directory. Multi-tenancy has no protocol primitive, and vendors advise against exposing a shared server to your customers.
+
+**19 — corpus.** An SSDLC consumer reasons over **two layers**: the normative (standards) and the evidence (what a product actually did — policies, SBOMs, attestations, findings). Corpus that matters is the evidence layer; standards alone risk testing recall of public text. Licensing splits sharply: NIST/SLSA/ASVS/CWE committable, **ISO 27001/27002 and CIS not**. And: 25 questions is a smoke test, not a gate — a gate needs 60–100.
+
+## Decision → evidence
+
+| Open question | Evidence to read first |
+|---|---|
+| #19 Q1 harness scope | #13's answer; [19 §7.2](19-ssdlc-corpus.md) (who assembles the fixture) |
+| #19 Q2 test corpus | [19 §0](19-ssdlc-corpus.md) (two layers), §2 (candidates), §4 (licensing), §7.1 (concrete fixture) |
+| #19 Q3 scoring | [19 §0](19-ssdlc-corpus.md) (the sign-test arithmetic), §6 (what a defensible set looks like); [02 §7](02-graphrag-landscape.md) (why LLM-judged headline numbers are weak) |
+| #19 Q4 failure sentence | nothing yet — solution-time fog, recorded on #19 |
+| #17 install shape | [04 §8](04-mcp-agent-consumption.md), [17 §2–§6](17-distribution-install.md), [16](16-microvm-spike.md) |
+| #7 lineage | [02 §7](02-graphrag-landscape.md) |
+| #6 ontology form | [03 §6](03-ontology-in-practice.md), #18 once decided |
+
+## Where my earlier recommendations were wrong
+
+- **"25 gold paths, half a day."** #19's research says 25 paired questions cannot resolve the effect #14 is looking for — five discordant wins is the minimum for p < 0.05. The gate needs 60–100 questions, or #14 must be declared inconclusive when the delta is small.
+- **Fold structural corpora into the SSDLC corpus.** #19 argues standards-only ingestion mostly tests what the model already memorised, and that the evidence layer is what the consumer actually joins against.
