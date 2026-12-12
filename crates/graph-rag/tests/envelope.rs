@@ -10,7 +10,7 @@
 //! - `ExtractionTrust::MachineExtracted` on the wire as `machine-extracted` (§3.3, GLOSSARY).
 //! - `Completeness::is_partial()` decides truncation from the counts, not the `complete` flag,
 //!   and the serialized `complete` agrees with it.
-//! `handle`/`next_cursor`/`full_result_bytes`/`note` belong to the pagination slice (#53) and
+//! `handle`/`next_cursor`/`full_result_bytes`/`note` belong to the pagination slice (#48) and
 //! are intentionally not required here.
 
 use graph_rag::response::{
