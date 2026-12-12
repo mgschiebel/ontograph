@@ -22,6 +22,8 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 | [24c-intent-based-development.md](24c-intent-based-development.md) | #24 (closed) | 1 video | Why specs must be executable for agents; prose spec as long prompt; four-layer test stack; keep the spec out of the agent's reach | **#8** read/write split, **#6** |
 | [20-rdf-stack.md](20-rdf-stack.md) | #20 (closed) | 1038 | Spec status (RDF 1.1/1.2, SHACL 1.1/1.2, SPARQL 1.1/1.2); named graphs as the multi-schema mechanism; IRI and blank-node rules; Rust stores and their limits; where RDF loses | **#6** subset, **#7** substrate |
 | [21-ontology-product-category.md](21-ontology-product-category.md) | #21 (closed) | 408 | Palantir, Fabric, Databricks, Snowflake, SAP: what their ontologies are and how they reach agents; open-source comparables and their missing layer; the checkable gap; vendor vocabulary mapped to data models | **#7** what we are not building |
+| [26-storage-backend.md](26-storage-backend.md) | #26 (closed) | 748 | Whether Oxigraph's storage backend can be replaced without a fork; RocksDB's load-bearing use; artefact sizes; pure-Rust options (redb, fjall, Oxiland, Oxilite); the bespoke-store cost | **#27** backend |
+| [28-vocabulary-sourcing.md](28-vocabulary-sourcing.md) | #28 (closed) | 798 | What vocabularies exist and under what licences; frozen versus living; runtime resolution mechanics and failures; OWL 2 import redirection; the pack/manifest shape; what agentic-web resources supply | **#6**, **#29** |
 
 ## The load-bearing findings
 
@@ -49,6 +51,10 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 
 **21 — the product category.** Palantir's ontology is dataset-backed objects/links/actions, not RDF, with a proprietary JSON export and two MCP servers (builder vs consumer, SQL over object types, user-scoped OAuth). Fabric's ontologies are Fabric IQ items bound to OneLake, explicitly "not a query engine", with lossy RDF/OWL import (OWL restrictions dropped) and two MCP tools. Databricks/Snowflake/SAP sit closer to governed glossaries than knowledge graphs; SAP is the only RDF-at-rest incumbent, with no public MCP. The falsifiable gap: **no OSI-licensed single artefact serves a user-supplied RDFS/OWL/SHACL bundle over authenticated remote MCP with ontology-aware tools.**
 
+**26 — storage backend.** Oxigraph 0.5.14 exposes no backend seam: `Storage` is private over a closed `StorageKind{RocksDb, Memory}`, so replaceability means **forking**. RocksDB's load-bearing use is narrow (12 ordered column families as index tables, snapshots, atomic write batches) but it costs **8.32 MiB** static-musl against #16's 8 MiB guest budget; in-memory measures 0.50 MiB in #26, and 3.91 MiB once N-Quads and SPARQL are actually linked (#27 P0). Two no-fork stores exist: **Oxiland 0.13.0** (Oxigraph 0.5.9 over Fjall write-through) and **Oxilite 0.10.0** (Oxigraph-compatible on SQLite, so C). redb/fjall is the cheapest fork; a bespoke store is weeks for a spike, months for production.
+
+**28 — vocabulary sourcing.** The distinction that matters is frozen versus living. The frozen W3C family — RDFS, OWL, SKOS, SHACL, PROV-O, DCMI — is unchanged since 2009–2017 and can be embedded as a ~60-term label table; the living half (schema.org) must be pinned. PROV-O supplies actor and derivation but has **no approval or business validity** (`prov:invalidatedAtTime` is record lifetime), so the service mints exactly approval, validity and extraction trust. Runtime resolution is mostly unusable (schema.org ignores RDF negotiation and reuses ETags across releases; `purl.org/dc/terms/` ends at HTML; OBO redirects to GitHub as `text/plain`), while OWL 2 §3.4 explicitly sanctions redirecting an import IRI to `file:///…` without changing the document. That is the pack: an OCI-shaped manifest of digest, size, origin, licence and version plus verbatim payloads, first pin on trust-on-first-use.
+
 ## Decision → evidence
 
 | Open question | Evidence to read first |
@@ -60,6 +66,8 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 | #17 install shape | [04 §8](04-mcp-agent-consumption.md), [17 §2–§6](17-distribution-install.md), [16](16-microvm-spike.md) |
 | #7 lineage | [02 §7](02-graphrag-landscape.md) |
 | #6 ontology form | [03 §6](03-ontology-in-practice.md), #18 once decided |
+| #27 backend choice | [26 §4](26-storage-backend.md) (options; Oxiland/Oxilite), §6 (sizes), §7 (decision inputs); the P0 measurement on #27 |
+| #29 pack load | [28 §7](28-vocabulary-sourcing.md) (pack format), §3 (resolution mechanics), §4 (security), and the #6 answer |
 
 ## Where my earlier recommendations were wrong
 

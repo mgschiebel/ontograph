@@ -1,0 +1,150 @@
+# graph-rag
+
+An ontology MCP service through which agents query a traceable RDF graph. This glossary fixes the
+vocabulary the decisions use. Terms enter it only when a ticket settles them.
+
+## The product
+
+**Service**:
+The MCP server this repo specifies; it owns the graph and its tools.
+_Avoid_: provider, database, knowledge base
+
+**Graph**:
+The RDF dataset the **service** owns; authoritative for the service, and an artefact in its own right.
+_Avoid_: index, store, knowledge graph
+
+**MCP interface**:
+The product boundary. Everything beyond it — files, projections, editors, renderers — is client code.
+_Avoid_: API surface, protocol layer
+
+**Client**:
+Software that talks to the **service** over the **MCP interface** and owns whatever files or views it
+produces.
+_Avoid_: consumer, frontend
+
+**Agent**:
+A runtime caller of the **service** over MCP, identified by its OAuth `client_id`.
+_Avoid_: app, bot
+
+**Projection**:
+A client-rendered document (PRD, ADR, spec, story file) derived from the **graph**.
+_Avoid_: document, view, source of truth
+
+**Deployment input**:
+An **ontology**, shapes, **corpus** or **pack** supplied by an installer; nothing about them ships
+with the service.
+_Avoid_: config, seed data
+
+**Corpus**:
+The third-party statements a deployment ingests.
+_Avoid_: dataset, content
+
+**Extraction**:
+Statements the **service** derives from supplied data rather than receiving curated; always marked as
+such.
+_Avoid_: enrichment, inference
+
+**Trust boundary**:
+The container or guest. Deployment inputs and **extraction** are inside it; the network is outside.
+_Avoid_: perimeter, sandbox
+
+## Ontology and vocabulary
+
+**Ontology**:
+The classes, properties and shapes that describe a domain, expressed in RDFS/OWL/SHACL and supplied
+per installation.
+_Avoid_: schema, model, metamodel
+
+**Vocabulary**:
+The term set — IRIs and labels — an **ontology** is written from.
+_Avoid_: terminology, dictionary
+
+**Frozen vocabulary**:
+A **vocabulary** unchanged since 2009–2017 (RDFS, OWL, SKOS, SHACL, PROV-O, DCMI), safe to embed as a
+label table.
+_Avoid_: standard, core ontology
+
+**Living vocabulary**:
+A **vocabulary** that still changes (schema.org is the case in point); referenced only as a **pinned
+reference**.
+_Avoid_: external schema, remote ontology
+
+**Pack**:
+A manifest of **pinned references** plus byte-verbatim payloads, loaded offline; resolution is by OWL 2
+§3.4 `file:///…` import redirection, not by fetching.
+_Avoid_: bundle, package, directory of Turtle
+
+**Pinned reference**:
+A **pack** entry fixing digest, size, origin, licence and publisher version. The first pin is
+trust-on-first-use; later pins are diffed against it.
+_Avoid_: lockfile, snapshot
+
+**Refusals list**:
+The **pack** field naming entries the **service** must refuse, with the reason.
+_Avoid_: blocklist, denylist
+
+## Assertions, time and trust
+
+**Assertion**:
+A stored RDF statement together with its graph, provenance and **validity interval**; the graph's unit
+of content.
+_Avoid_: fact, triple, claim
+
+**Validity interval**:
+The interval during which an **assertion** is claimed true (`valid_from`/`valid_to`), distinct from
+record lifetime.
+_Avoid_: TTL, expiry, timestamp
+
+**Retraction**:
+Ending an **assertion**'s validity without deleting its record.
+_Avoid_: deletion, mutation
+
+**Commit version**:
+An immutable snapshot identifier; a read may pin one, so it cannot observe half a commit.
+_Avoid_: revision, savepoint
+
+**Provenance**:
+Who asserted or derived an **assertion**, from what, and when (PROV-O shapes this).
+_Avoid_: metadata, audit log
+
+**Assertor**:
+The actor responsible for an **assertion**; required on every edge that claims validation.
+_Avoid_: author, source
+
+**Approval**:
+A dated **assertion** by an actor that something is accepted, distinct from a test passing.
+_Avoid_: sign-off, review
+
+**Extraction trust**:
+Whether an **assertion** was machine-extracted or curated.
+_Avoid_: confidence, score
+
+**Stale edge**:
+An edge whose supporting **assertion** has lapsed or been retracted; reported as stale, never as
+current.
+_Avoid_: dead link, broken reference
+
+## Reference-use artefacts (BDD)
+
+**Requirement**:
+A statement of what the work must satisfy. Gherkin has no such construct, so it exists only as an
+**assertion** with an **assertor**.
+_Avoid_: acceptance criterion
+
+**Story**:
+A conversation placeholder for a user need; not a Gherkin construct.
+_Avoid_: requirement, ticket
+
+**Example**:
+A concrete instance of acceptance on the back of a **story** — the point where the translation ladder
+joins. Distinct from Gherkin's `Example`, which means **scenario**.
+_Avoid_: test case, criterion
+
+**Scenario**:
+A Gherkin `Feature → Rule → Scenario` narrative that can be run.
+_Avoid_: test, spec
+
+**Test**:
+Executable code that asserts. It validates a **requirement** only when an **assertor** says so;
+running is not evidence of requirement-bearing.
+_Avoid_: scenario, verification
