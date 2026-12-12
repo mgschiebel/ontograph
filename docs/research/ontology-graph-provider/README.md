@@ -15,6 +15,7 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 | [16-microvm-spike.md](16-microvm-spike.md) | #16 (closed) | 214 | The AFK spike that validated #10: Firecracker boot, TLS 1.3, volume durability across restart; the failures before the pass | **#17** install story, spec |
 | [17-distribution-install.md](17-distribution-install.md) | #17 (open) | 417 | How MCP servers are distributed and installed in practice; the registry; install failure modes; auth as shipped; versioning; stated non-goals | **#17**, **#8** transport |
 | [19-ssdlc-corpus.md](19-ssdlc-corpus.md) | #19 (open) | 928 | What an SSDLC consumer reasons over; candidate corpora; machine-readability; licensing; prior art; what a defensible evaluation set is | **#19**, **#14**, **#9** |
+| [23-ddd-bdd-ontology.md](23-ddd-bdd-ontology.md) | #23 (closed) | 1027 | Gherkin's normative artefacts and licences; requirements traceability formats; DDD constructs that survive modelling; open vocabularies for requirements and tests; the edges people need; what stays human | **#19** fixture, **#6** metamodel |
 
 ## The load-bearing findings
 
@@ -32,6 +33,8 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 
 **19 — corpus.** An SSDLC consumer reasons over **two layers**: the normative (standards) and the evidence (what a product actually did — policies, SBOMs, attestations, findings). Corpus that matters is the evidence layer; standards alone risk testing recall of public text. Licensing splits sharply: NIST/SLSA/ASVS/CWE committable, **ISO 27001/27002 and CIS not**. And: 25 questions is a smoke test, not a gate — a gate needs 60–100.
 
+**23 — DDD/BDD.** Gherkin has no specification document: its normative definition is a 1.7 KB grammar file, a keyword JSON, a conformance corpus and a user guide, all MIT. There is no story and no requirement construct — the grammar is `Feature → Rule → Scenario`, and the scenario→code edge exists only at runtime in Cucumber Messages. The **edges** are standardised (OSLC RM/QM + EARL in RDF, Apache-2.0/CC BY), the **nodes** largely are not. The DDD paywall resolves: the 2015 DDD Reference is CC BY 4.0, so the pattern definitions are citable and committable. Aggregate is a transactional consistency boundary and does not map to an ontology construct; Bounded Context maps only as a naming convention and is contradicted by RDF's global IRIs. Most load-bearing of all: no interchange format carries link *staleness*, so a bare `A validates B` reports stale coverage as current.
+
 ## Decision → evidence
 
 | Open question | Evidence to read first |
@@ -48,3 +51,5 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 
 - **"25 gold paths, half a day."** #19's research says 25 paired questions cannot resolve the effect #14 is looking for — five discordant wins is the minimum for p < 0.05. The gate needs 60–100 questions, or #14 must be declared inconclusive when the delta is small.
 - **Fold structural corpora into the SSDLC corpus.** #19 argues standards-only ingestion mostly tests what the model already memorised, and that the evidence layer is what the consumer actually joins against.
+- **"Feature → requirement → story → scenario" as the model.** #23 shows one link too long: Gherkin has `Feature → Rule → Scenario`, no story and no requirement construct, and the scenario→code edge exists only at runtime.
+- **DDD/BDD as unquotable paywalled methodology.** The DDD Reference is CC BY 4.0, so the concepts are citable and committable; the open-standards rule bites on ISO/CIS, not on DDD's definitions.
