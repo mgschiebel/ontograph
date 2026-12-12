@@ -1,6 +1,6 @@
 # 02 — The graph-RAG landscape: systems, seams, data models, and failure modes
 
-Research ticket: `.scratch/ontology-graph-provider/issues/02-research-graphrag-landscape.md`
+Research ticket: GitHub issue #3
 Written: 12 December 2026. All web sources accessed 12 December 2026 unless a publication/revision date is given.
 
 ## What this report answers
