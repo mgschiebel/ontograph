@@ -31,7 +31,7 @@ set. Built with the same poison-CXX environment as P1 (`poison-bin/`, `fail-cxx.
 | G1 pure Rust | **FAIL** | `cc` is in the build graph (`cargo tree -i cc`: build-dep of `simsimd` and `aegis`; `bindgen` is a build-dep of `turso_sdk_kit`). C really compiled: `target/.../build/simsimd/*/out/722728aa2236e4a5-lib.o` from `c/lib.c`, `libsimsimd.a`, and `flag_check.c` → `flag_check` object. This is not the linker: the musl gcc compiled C. |
 | G2 compatibility | **PASS** | 12,499; g1/g2 7,499/5,000; CRUD survives reopen; BGP 5,000, path 2,499, graph 2,500; dump byte-identical to the fixture (md5 `295b5b24…` on both); reload 12,499 with identical results. |
 | G3 durability (`kill -9` ×3) | **PASS** | 2,500 / 5,000 / 7,500; nothing of the 200,000-quad in-flight batch survived; reopen + `validate()` (quick_check) clean; no repair step. |
-| G4 size ≤ 8 MiB | **FAIL** | 16,616,688 B = **15.85 MiB** (2.39× the 6.63 MiB rusqlite Oxilite, 4.05× the 3.91 MiB P0). Over by 7.85 MiB. |
+| G4 size ≤ 8 MiB | **FAIL** | 16,616,688 B = **15.85 MiB** (2.39× the 6.63 MiB rusqlite Oxilite, 4.05× the 3.91 MiB P0). Over by 7.85 MiB. Measured on the **release, stripped, static-musl** binary: `file` reports static-pie/stripped, `readelf -S` has zero `.debug` sections. |
 | G5 performance vs P0 | **FAIL** | load 7.7×; path p95 **318×**; BGP and graph-scoped pass. RSS 4.5×. Table below. |
 | G6 R6 on Turso | **PASS** | `Versioning::Log` + `as_of` work: 2,499 live, 2,000 as of the earlier tick, `history()` 5 records, `changes()` 2,501, `diff()` 499. `as_of` query 1.29 ms. Write cost ~13.6× the unversioned batch. |
 | G7 API/contract | see below | R6 native; R11 service code; atomic per request; no `Store::start_transaction`. |
