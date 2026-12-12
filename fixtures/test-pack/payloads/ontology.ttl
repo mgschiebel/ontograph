@@ -1,0 +1,35 @@
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix fx: <https://graph-rag.example/t37/pack#> .
+
+<https://graph-rag.example/t37/pack>
+    a owl:Ontology ;
+    rdfs:label "graph-rag #37 test ontology" ;
+    rdfs:comment "A handful of fixture terms, not the service vocabulary." .
+
+fx:Requirement
+    a owl:Class ;
+    rdfs:label "Requirement" ;
+    rdfs:comment "A desired outcome a story may satisfy." .
+
+fx:Story
+    a owl:Class ;
+    rdfs:label "Story" ;
+    rdfs:comment "A unit of planned work." .
+
+fx:Test
+    a owl:Class ;
+    rdfs:label "Test" ;
+    rdfs:comment "An executable check." .
+
+fx:satisfies
+    a owl:ObjectProperty ;
+    rdfs:domain fx:Story ;
+    rdfs:range fx:Requirement ;
+    rdfs:label "satisfies" .
+
+fx:verifies
+    a owl:ObjectProperty ;
+    rdfs:domain fx:Test ;
+    rdfs:range fx:Story ;
+    rdfs:label "verifies" .
