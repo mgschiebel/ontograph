@@ -27,6 +27,7 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 | [27-storage-backend-p1.md](27-storage-backend-p1.md) | #27 (P1, reopened) | 245 | P1 measurement of Oxiland 0.13.0 and Oxilite 0.10.0 against the #27 gates; kill -9 durability; the no-fork verdict (invalidated by the pure-Rust rule) | **#27** backend |
 | [27-storage-backend-p1b-turso.md](27-storage-backend-p1b-turso.md) | #27 (P1b, failed) | 198 | Oxilite on its Turso backend: compatibility, durability and R6 pass; pure Rust, size and property-path performance fail | **#27** backend |
 | [27-p2-redb-fork.md](27-p2-redb-fork.md) + [diff](27-p2-redb-fork.diff) | #27 (P2, T2 load) | 151 + 2191 | Oxigraph fork + redb: pure Rust, 4.86 MiB, transform axes proven; load 6.7–7.0× is the only frozen-gate fail | **#27** backend |
+| [30-transform-spike.md](30-transform-spike.md) | #30 (closed) | 147 | Atomic Transform on fork+redb: 8/8 gates pass, overhead, the RDF 1.2 triple-term dependency and the SPARQL quoted-triple gap | **#11** write model |
 | [29-pack-validation.md](29-pack-validation.md) | #29 (closed) | 401 | Pack model validated offline: pre-parse digest/size checks, tamper/missing-payload/unpinned-import refusal, and the finding that Oxigraph does not follow `owl:imports` | **#11** pack loader |
 
 ## The load-bearing findings
@@ -63,6 +64,8 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 
 **29 — pack validation.** All six checks pass: four payloads (two ontologies, SHACL shapes, schema.org 30.1), 17,534 quads, loaded inside `unshare -rn` with only `lo` down and the host resolver socket masked; an `LD_PRELOAD` shim logged zero socket/DNS calls. A one-byte tamper fails with the file and both SHA-256 values at `parse_calls=0`; a missing payload leaves the store empty; an unpinned import is refused by IRI. The material finding: **Oxigraph 0.5.14 does not follow `owl:imports`** — even a `file:///` rewrite is stored as a plain triple — so import redirection is service loader code (manifest → IRI map → verify → parse in topological order → one transaction). That is where pack logic lives, and it removes parse-time SSRF. RSS is ~1.0 KiB/quad vs P0's ~0.78 because parsed quads are held before commit; a streaming two-pass loader recovers it.
 
+**30 — Transform.** The Transform is ordinary RDF in the same commit: one redb transaction allocates the version, CAS-checks the head, rejects a duplicate transform id and commits the quads plus a PROV-O activity. Seven kill -9 points prove no partial state; assertion→transform→effects and as-of work both ways; a stale writer loses cleanly; replay is idempotent; a stand-in policy violation leaves zero state; 12,500 quads is one transform (120 ms, 2× quads). Overhead: one extra quad per assertion plus nine fixed record quads, so a one-quad transform is 5× a plain write. Two caveats: the record encodes assertion identity as **RDF 1.2 triple terms** while #7 chose RDF 1.1 (a draft dependency, now fog), and SPARQL returns no rows for a constant triple term, so trace reads use the indexed quad API.
+
 ## Decision → evidence
 
 | Open question | Evidence to read first |
@@ -78,6 +81,7 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 | #29 pack load | [28 §7](28-vocabulary-sourcing.md) (pack format), §3 (resolution mechanics), §4 (security), and the #6 answer |
 | #11 backend choice | [27 P1](27-storage-backend-p1.md), [P1b](27-storage-backend-p1b-turso.md), [P2 fork](27-p2-redb-fork.md); [26 §4](26-storage-backend.md) (rejected options) |
 | #11 pack loader | [29](29-pack-validation.md), [28 §7](28-vocabulary-sourcing.md) |
+| #11 write model | [30](30-transform-spike.md), [ADR-0001](../adr/0001-oxigraph-fork-redb.md) |
 
 ## Where my earlier recommendations were wrong
 
