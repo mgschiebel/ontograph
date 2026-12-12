@@ -67,3 +67,5 @@ pub struct ToolResponse {
 pub const PAGE_CAP_BYTES: usize = 32_768;
 /// Bytes held back for the JSON-RPC envelope under any page cap (service spec §3.3).
 pub const ENVELOPE_RESERVE_BYTES: usize = 4_096;
+/// Lifetime of a server-minted pagination state handle, in seconds (service spec §3.4).
+pub const STATE_HANDLE_TTL_SECONDS: u64 = 900;
