@@ -1,0 +1,40 @@
+{
+  "status": "ok",
+  "facts": [
+    {
+      "text": "Invoice 7 was posted to Account 42.",
+      "extractionTrust": "curated"
+    },
+    {
+      "text": "Account 42 is held by Example Ltd.",
+      "extractionTrust": "machine-extracted"
+    }
+  ],
+  "citations": [
+    {
+      "graph": "https://example.org/payments",
+      "assertor": "https://example.org/actors/pack-authority",
+      "validity": {
+        "from": "2026-01-01T00:00:00Z",
+        "to": null
+      },
+      "packDigest": "sha256:b46f5adf54e0a14054d38ba1f46f8029aa695af1cb9868cb6a4759d55f6a97bf"
+    }
+  ],
+  "path": [
+    "pack:Invoice",
+    "urn:ex:postedTo",
+    "pack:Account42"
+  ],
+  "ontology_terms": [
+    "urn:ex:postedTo",
+    "urn:ex:heldBy"
+  ],
+  "completeness": {
+    "returned": 2,
+    "offset": 0,
+    "total_matches": 30,
+    "remaining": 28,
+    "complete": false
+  }
+}
