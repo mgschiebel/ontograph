@@ -13,6 +13,15 @@ fn quad() -> Quad {
     )
 }
 
+fn other_quad() -> Quad {
+    Quad::new(
+        NamedNode::new("urn:ex:s").unwrap(),
+        NamedNode::new("urn:ex:p").unwrap(),
+        NamedNode::new("urn:ex:o2").unwrap(),
+        GraphName::DefaultGraph,
+    )
+}
+
 fn temp_dir() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("graph-rag-t36-store-{}", std::process::id()))
 }
@@ -80,7 +89,7 @@ fn snapshot_is_pinned_at_its_commit_version() {
 
     store
         .commit_transform(&TransformRequest {
-            add: &[quad()],
+            add: &[other_quad()],
             retract: &[],
             expected_head: Some(1),
             transform_id: "t2",
