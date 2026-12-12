@@ -24,6 +24,7 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 | [21-ontology-product-category.md](21-ontology-product-category.md) | #21 (closed) | 408 | Palantir, Fabric, Databricks, Snowflake, SAP: what their ontologies are and how they reach agents; open-source comparables and their missing layer; the checkable gap; vendor vocabulary mapped to data models | **#7** what we are not building |
 | [26-storage-backend.md](26-storage-backend.md) | #26 (closed) | 748 | Whether Oxigraph's storage backend can be replaced without a fork; RocksDB's load-bearing use; artefact sizes; pure-Rust options (redb, fjall, Oxiland, Oxilite); the bespoke-store cost | **#27** backend |
 | [28-vocabulary-sourcing.md](28-vocabulary-sourcing.md) | #28 (closed) | 798 | What vocabularies exist and under what licences; frozen versus living; runtime resolution mechanics and failures; OWL 2 import redirection; the pack/manifest shape; what agentic-web resources supply | **#6**, **#29** |
+| [27-storage-backend-p1.md](27-storage-backend-p1.md) | #27 (closed) | 245 | P1 measurement of Oxiland 0.13.0 and Oxilite 0.10.0 against the #27 gates; kill -9 durability; the no-fork verdict | **#11** backend |
 
 ## The load-bearing findings
 
@@ -55,6 +56,8 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 
 **28 — vocabulary sourcing.** The distinction that matters is frozen versus living. The frozen W3C family — RDFS, OWL, SKOS, SHACL, PROV-O, DCMI — is unchanged since 2009–2017 and can be embedded as a ~60-term label table; the living half (schema.org) must be pinned. PROV-O supplies actor and derivation but has **no approval or business validity** (`prov:invalidatedAtTime` is record lifetime), so the service mints exactly approval, validity and extraction trust. Runtime resolution is mostly unusable (schema.org ignores RDF negotiation and reuses ETags across releases; `purl.org/dc/terms/` ends at HTML; OBO redirects to GitHub as `text/plain`), while OWL 2 §3.4 explicitly sanctions redirecting an import IRI to `file:///…` without changing the document. That is the pack: an OCI-shaped manifest of digest, size, origin, licence and version plus verbatim payloads, first pin on trust-on-first-use.
 
+**27 — P1 storage.** Oxilite 0.10.0 passes the P1 gates, so no fork: 6.63 MiB stripped static-musl, 73–81 ms to load 12,499 quads (3.3× P0), 24 MiB peak RSS, clean kill -9 recovery at all three points, BGP p95 1.3–1.8 ms. Oxiland 0.13.0 is rejected on the write path — every batch rewrites the whole durable key set (`replace_all_from_store`) and fsyncs per quad — and has no version pinning. Oxilite gives R6 natively (`Versioning::Log` + `as_of`: 2,499 live, 2,000 as of an earlier tick), leaving only R11 (validity and retraction) in service code. Risks: 1.38 MiB of headroom inside the 8 MiB budget, and every fsync timing is tmpfs-optimistic.
+
 ## Decision → evidence
 
 | Open question | Evidence to read first |
@@ -68,6 +71,7 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 | #6 ontology form | [03 §6](03-ontology-in-practice.md), #18 once decided |
 | #27 backend choice | [26 §4](26-storage-backend.md) (options; Oxiland/Oxilite), §6 (sizes), §7 (decision inputs); the P0 measurement on #27 |
 | #29 pack load | [28 §7](28-vocabulary-sourcing.md) (pack format), §3 (resolution mechanics), §4 (security), and the #6 answer |
+| #11 backend choice | [27 P1 report](27-storage-backend-p1.md); [26 §4](26-storage-backend.md) (rejected options) |
 
 ## Where my earlier recommendations were wrong
 
