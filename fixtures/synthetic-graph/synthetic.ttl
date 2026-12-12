@@ -75,3 +75,18 @@ fx:case-machine-extracted-fact
     fx:assertedAt "2026-04-01T00:00:00Z"^^xsd:dateTime .
 
 fx:code-2 fx:implements fx:requirement-2 .
+
+# ---------------------------------------------------------------------------
+# Case 6: an executable test with no requirement-bearing link. It records one
+# execution, but verifies and satisfies nothing, and no assertor backs it.
+# ---------------------------------------------------------------------------
+fx:case-executable-not-requirement-bearing
+    a fx:Case ;
+    fx:caseKind "executable-not-requirement-bearing" ;
+    fx:subject fx:test-smoke ;
+    fx:predicate fx:executed ;
+    fx:object fx:run-smoke .
+
+fx:test-smoke fx:executed fx:run-smoke .
+
+fx:run-smoke fx:result "passed" .
