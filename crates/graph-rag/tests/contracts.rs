@@ -17,6 +17,10 @@ fn empty_completeness() -> Completeness {
         total_matches: 0,
         remaining: 0,
         complete: true,
+        handle: None,
+        next_cursor: None,
+        full_result_bytes: None,
+        note: None,
     }
 }
 
@@ -111,6 +115,10 @@ fn partial_results_are_marked() {
         total_matches: 30,
         remaining: 10,
         complete: false,
+        handle: None,
+        next_cursor: None,
+        full_result_bytes: None,
+        note: None,
     };
     assert!(partial.is_partial(), "truncated results are marked partial");
 
