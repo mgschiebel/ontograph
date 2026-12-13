@@ -472,6 +472,15 @@ pub fn execute<S: Store>(
     query: &Query,
     config: &QueryConfig,
 ) -> Result<QueryResult, QueryError> {
+    execute_dyn(store, query, config)
+}
+
+/// `execute` over a trait object, for a dispatch table that holds `&dyn Store`.
+pub(crate) fn execute_dyn(
+    store: &dyn Store,
+    query: &Query,
+    config: &QueryConfig,
+) -> Result<QueryResult, QueryError> {
     let snapshot = store.snapshot().map_err(store_error)?;
     let all = snapshot.quads().map_err(store_error)?;
 
