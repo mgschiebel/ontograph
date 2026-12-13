@@ -605,8 +605,8 @@ pub(crate) fn execute_dyn(
     let mut ranked = Vec::new();
     for solution in solutions {
         let specificity = ranking::specificity(&solution.support, &hierarchy);
-        let (citation, citations, asserted_at) =
-            cite(&solution.support, &data, &provenance, &folded)?;
+        let (citation, citations, asserted_at, stale) =
+            cite(&solution.support, &data, &provenance, &folded, &read_time)?;
         let key = ranking::RankKey {
             current: ranking::is_current(&citation.validity, &read_time),
             asserted_at,
@@ -614,9 +614,7 @@ pub(crate) fn execute_dyn(
         };
         ranked.push((
             Row {
-                stale: citations
-                    .iter()
-                    .any(|citation| !ranking::is_current(&citation.validity, &read_time)),
+                stale,
                 bindings: solution.bindings.into_iter().collect(),
                 citation,
                 citations,
@@ -1157,15 +1155,18 @@ fn effective_boolean_value(term: &Term) -> bool {
 /// current.
 pub(crate) type AssertionStatus = HashMap<String, (bool, u64)>;
 
-/// The row's selected citation, every distinct `(graph, extractionTrust)` its support needs, and
-/// the selected assertion's creation time. Selection is the first support quad the store can
-/// cite; the split is the same one `describe` makes (ADR-0005 item 5).
+/// The row's selected citation, every distinct `(graph, extractionTrust)` its support needs, the
+/// selected assertion's creation time, and whether any citable support citation has lapsed.
+/// Selection is the first support quad the store can cite; the split is the same one `describe`
+/// makes (ADR-0005 item 5). The lapsed flag is folded over every citable support citation before
+/// that split, so a current citation sorting first cannot hide a lapsed one behind it.
 fn cite(
     support: &[Quad],
     data: &[Quad],
     provenance: &[Quad],
     assertions: &AssertionStatus,
-) -> Result<(Citation, Vec<Citation>, Option<String>), QueryError> {
+    read_time: &str,
+) -> Result<(Citation, Vec<Citation>, Option<String>, bool), QueryError> {
     let mut support = support.to_vec();
     if support.is_empty() {
         support = data.to_vec();
@@ -1174,9 +1175,11 @@ fn cite(
     let mut first_error = None;
     let mut found: Vec<Citation> = Vec::new();
     let mut asserted_at = None;
+    let mut stale = false;
     for quad in &support {
         match citation_with_time(quad, provenance, assertions) {
             Ok((citation, time)) => {
+                stale |= !ranking::is_current(&citation.validity, read_time);
                 if found.is_empty() {
                     asserted_at = time;
                 }
@@ -1203,7 +1206,7 @@ fn cite(
             )
         }));
     };
-    Ok((primary, found, asserted_at))
+    Ok((primary, found, asserted_at, stale))
 }
 
 pub(crate) fn citation_for(

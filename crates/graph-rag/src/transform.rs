@@ -191,11 +191,12 @@ pub fn commit_with_trust<S: Store + ?Sized>(
     })
 }
 
-/// The state at `at`: for each assertion, its latest applicable entry by `(since, commit order)`.
-/// An entry applies when `since <= at` and (`until` absent or `at < until`); a lapsed entry falls
-/// back to the previous applicable one. `generated` entries are current, `invalidated` entries
-/// stale. A data quad is current if at least one of its assertions is current; provenance quads
-/// are not returned.
+/// The state at `at`: for each assertion, its latest applicable entry by `(since, commit order)`,
+/// where `since` is the activity's record lifetime (`prov:startedAtTime`). An entry applies when
+/// `since <= at` and never lapses on its own: the `urn:tg:validFrom`/`validTo` copy is the
+/// assertion's truth interval, not the entry's applicability (ADR-0005 item 2). `generated` entries
+/// are current, `invalidated` entries stale. A data quad is current if at least one of its
+/// assertions is current; provenance quads are not returned.
 pub fn current_quads<S: Store>(store: &S, at: &str) -> Result<Vec<Quad>, TransformError> {
     let snapshot = store.snapshot().map_err(TransformError::Store)?;
     let quads = snapshot.quads().map_err(TransformError::Store)?;
