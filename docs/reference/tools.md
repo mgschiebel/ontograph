@@ -1,0 +1,162 @@
+# Tools
+
+The service serves five tools today: `query`, `describe`, `trace`, `explain` and `transform`.
+`ask`, `as_of` and `validate` are named in the spec's eight-tool list but are **not served** and
+are not documented here as available. There is no Update tool. Source: `src/tools.rs`
+(`service_registry`); spec §3.2; ticket #80's served-set rule.
+
+<!-- docs-contract:served-tools -->
+query
+describe
+trace
+explain
+transform
+<!-- /docs-contract:served-tools -->
+
+Each call is `tools/call` with `{"name": "<tool>", "arguments": {...}}`. There is no session and
+no `initialize` handshake; the first call is `server/discover`. Arguments are ordinary JSON.
+
+## `query`
+
+Bounded, read-only SPARQL. One of:
+
+| Argument | Type | Meaning |
+|---|---|---|
+| `sparql` | string | A `SELECT` query over the supported subset. |
+| `handle` + `cursor` | string, string | Continue a paged result; neither `sparql` nor the original query is sent. |
+
+The service refuses before reading the store: SPARQL Update, `SERVICE`, `FROM`/`FROM NAMED`
+federation, and constructs outside the bounded subset. `LIMIT` may ask for fewer rows but never
+more than 100. The exact grammar is not frozen (spec §3.2). Undeclared terms are refused under
+strict policy and answered-and-flagged under lenient policy, naming the term.
+
+## `describe`
+
+| Argument | Type | Meaning |
+|---|---|---|
+| `iri` | string | Absolute IRI of one class or predicate. |
+
+Returns its instances/predicate uses and the properties or domain/range it carries, with
+graph-level pack citations. An unknown term is `no_results`.
+
+## `trace`
+
+| Argument | Type | Meaning |
+|---|---|---|
+| `from` | string | Walk an outgoing path from this entity. |
+| `to` | string | Walk a reverse path into this entity. |
+| `handle` + `cursor` | string, string | Continue a paged path. |
+
+Exactly one direction. The walk is bounded at depth 4; an edge beyond the bound is a refusal, not
+a truncation. A stale or retracted edge stays in the path and is marked. No reachable path is
+`no_path`, with a note naming the missing type or predicate and pointing at `describe`.
+
+## `explain`
+
+| Argument | Type | Meaning |
+|---|---|---|
+| `iri` | string | Provenance/derivation for a node or assertion. |
+| `from` | string | A path answer, the same walk as `trace`. |
+
+Pass exactly one. An unknown entity is `no_results`.
+
+## `transform`
+
+Opt-in write. Disabled by default; when disabled the call returns a `refused` result. Approval is
+**not** a field: it is its own dated `urn:tg:approves` assertion (see
+[graph-model.md](graph-model.md#approval)).
+
+| Argument | Type | Meaning |
+|---|---|---|
+| `actor` | string (IRI) | The assertor; required. |
+| `client_id` | string | Client-supplied idempotency key. |
+| `expected_head` | integer, optional | CAS base; omitted means the current head. |
+| `policy` | string | `"fail"` rejects the whole transform; `"warn"` commits and records the violation. |
+| `at` | string (`xsd:dateTime`) | Activity `prov:startedAtTime`. |
+| `valid_from` | string (`xsd:dateTime`) | Truth interval start. |
+| `valid_to` | string (`xsd:dateTime`), optional | Truth interval end; absent means open-ended. |
+| `assert` | array | Assertions to add; each `{subject, predicate, object, graph?}`. |
+| `retract` | array of string | Assertion IRIs to invalidate. |
+| `reinstate` | array of string | Assertion IRIs to reverse. |
+| `trust` | string, optional | `"curated"` (default) or `"machine-extracted"`. |
+
+An assertion `object` is either an IRI string or `{"literal": "...", "datatype"?:
+"<iri>", "language"?: "<tag>"}`. A committed transform is `status: "ok"` with no facts; the
+activity record carries its provenance.
+
+## Response envelope
+
+Every tool result is the same envelope. Source: `src/response.rs`; spec §3.3.
+
+<!-- docs-contract:envelope-keys -->
+status
+facts
+facts[].text
+facts[].extractionTrust
+citations
+citations[].graph
+citations[].assertor
+citations[].validity
+citations[].validity.from
+citations[].validity.to
+citations[].packDigest
+citations[].extractionTrust
+path
+ontology_terms
+completeness
+completeness.returned
+completeness.offset
+completeness.total_matches
+completeness.remaining
+completeness.complete
+completeness.handle
+completeness.next_cursor
+completeness.full_result_bytes
+completeness.note
+<!-- /docs-contract:envelope-keys -->
+
+- `facts` are one per row, each with its own `extractionTrust` (`curated` or
+  `machine-extracted`).
+- `citations` carry graph, assertor, validity `{from,to}`, `packDigest` and `extractionTrust`.
+  The citation array is not always parallel to `facts`: `describe` emits one fact per instance
+  while citations split per distinct trust, and the whole citation array is kept when paged.
+- `path` is `trace`'/`explain`'s ordered path; `ontology_terms` names the declared terms a
+  refusal or answer refers to.
+- `completeness.complete` is computed from the counts; a partial result is never presented as
+  complete.
+
+### Status vocabulary
+
+`status` is one of five tokens. Source: `src/response.rs` `Status`; spec §3.3.
+
+<!-- docs-contract:statuses -->
+ok
+no_results
+no_path
+refused
+error
+<!-- /docs-contract:statuses -->
+
+`error` is part of the envelope vocabulary but no served handler emits it as a result: a genuine
+fault is a JSON-RPC error, never a result with `status: "error"`. See
+[failures.md](failures.md).
+
+## Pagination
+
+Output is bounded server-side. A result that does not fit one page is returned as a marked
+partial page with a server-minted `handle` and an opaque `next_cursor`; the client continues with
+both. `full_result_bytes` publishes the whole unpaged result's serialized size so receipt can be
+verified. Source: `src/page.rs`, `src/response.rs`; spec §§3.3–3.4.
+
+| Field | Meaning |
+|---|---|
+| `handle` | Opaque server-minted state handle; present only on a multi-page result. |
+| `next_cursor` | Opaque continuation cursor, valid only with `handle`; absent on the final page. |
+| `full_result_bytes` | Serialized size of the complete unpaged result, as a string. |
+| `note` | Partial/final-page marker, or a `no_path`/`refused` hint. |
+
+The declared page cap is 32,768 bytes with a 4 KiB envelope reserve (usable body 28,672 bytes);
+a state handle lives 900 seconds. A large multi-entry result pages rather than refuses. A single
+entry larger than the usable body, a page cap that leaves no usable body, an expired or unknown
+handle, or an unknown cursor is a `refused` result with a narrowing hint — never a truncated
+page.
