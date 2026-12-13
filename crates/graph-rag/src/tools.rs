@@ -109,7 +109,10 @@ impl ToolHandler for DescribeTool<'_> {
 
     fn handle(&self, request: &ToolRequest) -> Result<ToolResponse, ToolError> {
         let arguments: DescribeArguments = arguments(request)?;
-        describe::describe(self.store, &arguments.iri).map_err(tool_error)
+        match describe::describe(self.store, &arguments.iri) {
+            Ok(response) => Ok(response),
+            Err(error) => query_failure(error),
+        }
     }
 }
 
@@ -133,21 +136,19 @@ fn query_failure(error: QueryError) -> Result<ToolResponse, ToolError> {
     }
 }
 
+/// Every `QueryErrorKind` is a refusal the agent can correct except `Store`; classify by that
+/// exception rather than a whitelist so a kind added later is a refusal by default and can never
+/// silently become `-32603`. Argument deserialisation faults are separate `ToolError`s.
 fn is_refusal(kind: QueryErrorKind) -> bool {
-    matches!(
-        kind,
-        QueryErrorKind::UndeclaredTerm
-            | QueryErrorKind::OverLimit
-            | QueryErrorKind::Update
-            | QueryErrorKind::Service
-            | QueryErrorKind::Federation
-            | QueryErrorKind::Unsupported
-    )
+    kind != QueryErrorKind::Store
 }
 
-/// A refusal names the offending term as `<iri>` in its message; surface that IRI (§3.2).
+/// A refusal names the offending term or graph as `<iri>` in its message; surface that IRI (§3.2).
 fn named_terms(error: &QueryError) -> Vec<String> {
-    if error.kind() != QueryErrorKind::UndeclaredTerm {
+    if !matches!(
+        error.kind(),
+        QueryErrorKind::UndeclaredTerm | QueryErrorKind::Uncited
+    ) {
         return Vec::new();
     }
     error
