@@ -22,7 +22,7 @@ Published under `_meta["graph-rag/manifest"]`. It is compact, not a full ontolog
 
 | Field | Meaning |
 |---|---|
-| `pack.id`, `pack.version`, `pack.digest` | Deployment-supplied pack identity. |
+| `pack.id`, `pack.version`, `pack.digest` | Installed pack identity, derived at call time (see [Pack identity](#pack-identity)). |
 | `counts.classes` | Distinct `rdf:type` objects in the store. |
 | `counts.properties` | Distinct predicates in the store. |
 | `counts.nodes` | Distinct subjects and objects. |
@@ -42,5 +42,24 @@ Published under `_meta["graph-rag/manifest"]`. It is compact, not a full ontolog
 flag is `true` only when the corresponding tool is served. A tool the service cannot call must not
 be advertised. Source: ticket #80's served-set rule; spec §3.1.
 
-Counts come from a store snapshot at call time, so an empty store still discovers. Pack identity
-comes from the deployment configuration (the pack loader).
+Counts come from a store snapshot at call time, so an empty store still discovers.
+
+## Pack identity
+
+Pack identity is derived at call time, not supplied verbatim by the deployment. Source: `config_for`
+in `src/bin/graph-rag.rs`; #66, #76.
+
+- `pack.digest` is the **#66 binding**: the `urn:graph:pack:<sha256 hex>` the loader recorded for
+  `urn:graph:default`, published as `sha256:<hex>`. This is the digest authority; the sidecar's
+  digest is checked against it, never trusted in its place.
+- `pack.id` and `pack.version` come from the install sidecar (`pack.json` beside the store).
+- A binding and a sidecar whose digests disagree publish `id` = `mismatch`, `version` = `mismatch`
+  and `digest` = `sha256:mismatch`. The disagreement is disclosed, never hidden behind a plausible
+  digest.
+- A store with no pack binding publishes `id` = `unconfigured`, `version` = `unconfigured` and
+  `digest` = `sha256:unconfigured`. A store that has a binding but no sidecar keeps the real
+  `digest` and publishes only `id`/`version` as `unconfigured`.
+
+`unconfigured` and `mismatch` are **reserved identity values, not pack names**. A client must not
+display them as a pack id or version, join on them, or treat either as an installed pack: they mean
+"no pack identity is known" and "the two identity sources disagree" respectively.
