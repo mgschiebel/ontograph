@@ -192,7 +192,7 @@ the first call (#5, #8, #15). The discover result carries:
 | `supportedVersions` | `["2026-07-28"]` | #15 |
 | `capabilities` | tools | #15 |
 | `ttlMs`, `cacheScope`, `resultType` | Sent explicitly; the SDK defaults missing MUST-fields, so the server cannot rely on client validation | #15 |
-| `_meta["graph-rag/manifest"]` | pack id/version/digest, class/property/node/edge counts, eight-tool list with semantics, limits (max page bytes, state-handle TTL), policies (strict/lenient, writes on/off, undeclared-term behaviour), capabilities (`as_of`, `trace`, `transform`) | #8, #15 |
+| `_meta["graph-rag/manifest"]` | pack id/version/digest, class/property/node/edge counts, the served-tool list with semantics (the §3.2 eight are the target taxonomy; the manifest lists what the server serves), limits (max page bytes, state-handle TTL), policies (strict/lenient, writes on/off, undeclared-term behaviour), capabilities (`as_of`, `trace`, `transform`) | #8, #15 |
 | `instructions` | Two-step schema guidance, completeness marker, no Update, no sessions | #15 |
 
 The manifest is compact, not a full ontology dump (#8). `describe` returns a class or predicate's
@@ -370,7 +370,9 @@ is a build improvement, not a decision (#30).
 - **Provenance graph** `urn:graph:provenance` holds Transform activities; view data is the default
   graph in #30, and named-graph views are not yet implemented (#30).
 - **Service-minted terms**: approval, validity, extraction trust (#6); IRIs and shapes settled by
-  #32 (§2.3, ADR-0005).
+  #32 (§2.3, ADR-0005). An approval's `urn:tg:approves` data quad lives in the graph it asserts
+  into (default unless named); its reified `rdf:Statement` lives in `urn:graph:provenance` like every
+  other assertion, and its citation comes from the data graph's binding.
 - **Pack digest** recorded on every ingested graph (#28).
 - **Skolemised blank nodes**; permanent, string-compared IRIs (#20, #22).
 
