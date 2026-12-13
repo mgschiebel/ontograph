@@ -83,6 +83,20 @@ _Avoid_: lockfile, snapshot
 The **pack** field naming entries the **service** must refuse, with the reason.
 _Avoid_: blocklist, denylist
 
+**Pack digest**:
+The `sha256:<lowercase hex>` identity of a loaded **pack**, naming the snapshot an ingested graph was
+loaded under.
+_Avoid_: checksum, hash, version
+
+**Graph binding**:
+The metadata statement recording which **pack digest** an ingested graph was loaded under.
+_Avoid_: association, mapping, source link
+
+**Default graph**:
+The RDF dataset's unnamed graph; the service names it `urn:graph:default` in **graph bindings** and
+citations.
+_Avoid_: main graph, base graph
+
 ## Assertions, time and trust
 
 **Assertion**:
