@@ -15,7 +15,14 @@ use graph_rag::discover::{
 use graph_rag::model::{GraphName, NamedNode, Quad};
 use graph_rag::response::PAGE_CAP_BYTES;
 use graph_rag::store::{MemoryStore, Store, TransformRequest};
-use std::path::Path;
+use graph_rag::transport::StdioClient;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 /// Service spec §3.4 validated baseline: state handles expire after 900 s.
@@ -314,4 +321,387 @@ fn empty_store_still_returns_a_valid_discover_result() {
     );
     assert_eq!(result.supported_versions, vec!["2026-07-28".to_string()]);
     assert!(result.ttl_ms > 0);
+}
+
+// ===========================================================================
+// #76: what the manifest advertises is what the server serves.
+//
+// The settled reconciliation (map comment, 2026-12-13) reads §3.1's "eight-tool list" as the
+// *served-tool* list: the eight-tool taxonomy stays the product target, and each slice adds its
+// tool once it can answer. These tests are process-level: `graph-rag install <store> <pack>` and
+// `graph-rag <store>` over stdio, as `tests/install.rs` drives them.
+// ===========================================================================
+
+const FX: &str = "https://graph-rag.example/t37/pack#";
+/// The fixture's actual graph shape after the loader commits its pack binding: 7 distinct
+/// rdf:type objects, 13 predicates, 32 nodes, 35 stored quads. Pinned here so counts cannot
+/// regress to a constant that agrees with itself.
+const FIXTURE_COUNTS: [u64; 4] = [7, 13, 32, 35];
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "graph-rag-t76-{name}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture_pack() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/test-pack")
+}
+
+fn binary() -> &'static str {
+    env!("CARGO_BIN_EXE_graph-rag")
+}
+
+fn run(args: Vec<OsString>) -> Output {
+    Command::new(binary())
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("graph-rag runs")
+}
+
+fn install(store: &Path, pack: &Path) -> Output {
+    let output = run(vec![
+        "install".into(),
+        store.as_os_str().to_owned(),
+        pack.as_os_str().to_owned(),
+    ]);
+    assert!(
+        output.status.success(),
+        "graph-rag install exited {:?}\nstdout: {}\nstderr: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    output
+}
+
+fn spawn_server(store: &Path) -> StdioClient {
+    let mut command = Command::new(binary());
+    command.arg(store);
+    StdioClient::spawn(&mut command).expect("graph-rag <store-dir> starts a stdio server")
+}
+
+fn discover_manifest(client: &mut StdioClient) -> Value {
+    let discovered = client
+        .discover()
+        .unwrap_or_else(|error| panic!("server/discover over stdio: {error:?}"));
+    discovered["_meta"][MANIFEST_KEY].clone()
+}
+
+fn installed_manifest(temp: &TempDir, name: &str) -> (Value, PathBuf) {
+    let store = temp.path().join(name);
+    install(&store, &fixture_pack());
+    let mut client = spawn_server(&store);
+    (discover_manifest(&mut client), store)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    hex
+}
+
+fn digest_hex(value: &Value) -> String {
+    value
+        .as_str()
+        .unwrap_or_else(|| panic!("digest is not a string: {value}"))
+        .trim_start_matches("sha256:")
+        .to_owned()
+}
+
+fn tool_names(manifest: &Value) -> Vec<String> {
+    manifest["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("manifest has no tool list: {manifest}"))
+        .iter()
+        .map(|tool| {
+            tool["name"]
+                .as_str()
+                .unwrap_or_else(|| panic!("tool entry has no name: {tool}"))
+                .to_owned()
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// #76.1: every advertised tool answers `tools/call`
+// ---------------------------------------------------------------------------
+
+/// A minimal plausible argument per tool. Only `query`/`describe`/`trace`/`explain`/`transform`
+/// shapes are pinned by earlier slices; `ask`/`as_of`/`validate` field shapes are not settled,
+/// and the criterion tested here is narrower: `-32602` is reserved for an unknown tool name, so
+/// an argument fault (`-32603`) or a refusal still proves the tool is served.
+fn minimal_arguments(tool: &str) -> Value {
+    match tool {
+        "query" => json!({
+            "sparql": format!("PREFIX fx: <{FX}>\nSELECT ?s WHERE {{ ?s a fx:Story }}")
+        }),
+        "describe" => json!({"iri": format!("{FX}Story")}),
+        "trace" => json!({"from": format!("{FX}story-1")}),
+        "explain" => json!({"iri": format!("{FX}story-1")}),
+        "transform" => json!({
+            "actor": "urn:actor:probe",
+            "client_id": "urn:client:probe",
+            "policy": "fail",
+            "at": "2026-12-13T00:00:00.000Z",
+            "valid_from": "2026-12-13T00:00:00.000Z",
+            "assert": [],
+            "retract": [],
+            "reinstate": [],
+        }),
+        "ask" => json!({"question": "Which requirements does story-1 satisfy?"}),
+        "as_of" => json!({"at": "2026-12-13T00:00:00.000Z"}),
+        // Supplied-data shape is unpinned: an empty selection is the smallest probe.
+        "validate" => json!({"data": []}),
+        _other => json!({}),
+    }
+}
+
+const INVALID_PARAMS: i64 = -32602;
+
+#[test]
+fn every_advertised_tool_answers() {
+    let temp = TempDir::new("advertised-tools");
+    let store = temp.path().join("store");
+    install(&store, &fixture_pack());
+
+    let mut client = spawn_server(&store);
+    let manifest = discover_manifest(&mut client);
+    let names = tool_names(&manifest);
+    assert!(
+        !names.is_empty(),
+        "the manifest must advertise the tools the server serves: {manifest}"
+    );
+
+    let mut unserved = Vec::new();
+    for name in &names {
+        let reply = client
+            .request(
+                "tools/call",
+                json!({"name": name, "arguments": minimal_arguments(name)}),
+            )
+            .unwrap_or_else(|error| panic!("tools/call {name} over stdio: {error:?}"));
+        if let Some(error) = reply.error
+            && error.code == INVALID_PARAMS
+            && error.message.to_ascii_lowercase().contains("unknown tool")
+        {
+            unserved.push(name.clone());
+        }
+    }
+
+    assert!(
+        unserved.is_empty(),
+        "the manifest advertises tools the server does not serve: {unserved:?}. \
+         The manifest must list the served-tool set only (settled 2026-12-13), so either \
+         register these tools or stop advertising them: advertised {names:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// #76.2: an installed pack's real identity, not the deployment placeholder
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_loaded_pack_reports_its_real_identity() {
+    let temp = TempDir::new("pack-identity");
+    let manifest_bytes = fs::read(fixture_pack().join("manifest.json")).expect("fixture manifest");
+    let fixture: Value = serde_json::from_slice(&manifest_bytes).expect("fixture manifest JSON");
+    let expected_id = fixture["pack"].as_str().expect("fixture pack id");
+    let expected_version = fixture["packVersion"]
+        .as_str()
+        .expect("fixture pack version");
+    let expected_digest = sha256_hex(&manifest_bytes);
+
+    let (manifest, _store) = installed_manifest(&temp, "store");
+    let pack = &manifest["pack"];
+
+    assert_eq!(
+        pack["id"].as_str(),
+        Some(expected_id),
+        "discover reports the installed pack's real id, not a placeholder: {manifest}"
+    );
+    assert_eq!(
+        pack["version"].as_str(),
+        Some(expected_version),
+        "discover reports the installed pack's real version, not a placeholder: {manifest}"
+    );
+    assert_eq!(
+        digest_hex(&pack["digest"]),
+        expected_digest,
+        "the digest is sha256 of the pack manifest bytes (#41), not a constant: {manifest}"
+    );
+    assert_ne!(pack["id"], "urn:graph-rag:store", "no placeholder id: {manifest}");
+    assert_ne!(pack["version"], "0", "no placeholder version: {manifest}");
+    assert_ne!(
+        pack["digest"], "sha256:unconfigured",
+        "no placeholder digest: {manifest}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// #76.3: an empty store says it is unconfigured
+// ---------------------------------------------------------------------------
+
+/// Field shape for `unconfigured` is not pinned by #76, so accept any explicit signal:
+/// no `pack` object (or `pack: null`), a `configured: false` flag, or an `unconfigured`
+/// marker in `pack.status`/`pack.digest`.
+fn unconfigured_signal(manifest: &Value) -> bool {
+    let pack = &manifest["pack"];
+    if pack.is_null() {
+        return true;
+    }
+    let marked = |value: &Value, field: &str| {
+        value[field]
+            .as_str()
+            .is_some_and(|text| text.to_ascii_lowercase().contains("unconfigured"))
+    };
+    manifest["configured"] == Value::Bool(false)
+        || pack["configured"] == Value::Bool(false)
+        || marked(manifest, "status")
+        || marked(pack, "status")
+        || marked(pack, "digest")
+}
+
+#[test]
+fn an_empty_store_says_it_is_unconfigured() {
+    let temp = TempDir::new("empty-store");
+
+    let empty_store = temp.path().join("empty");
+    let mut client = spawn_server(&empty_store);
+    let empty = discover_manifest(&mut client);
+    drop(client);
+
+    let (loaded, _store) = installed_manifest(&temp, "loaded");
+
+    assert!(
+        unconfigured_signal(&empty),
+        "an empty store must say it is unconfigured explicitly (no pack object, `configured: false`, \
+         or an `unconfigured` marker): {empty}"
+    );
+    assert_ne!(
+        empty["pack"], loaded["pack"],
+        "an empty store must be distinguishable from a loaded pack: empty {empty} / loaded {loaded}"
+    );
+
+    // No fake identity: anything the empty store does send as id/version/digest must itself be
+    // null or marked unconfigured. `urn:graph-rag:store` / `0` are still identity claims.
+    let pack = &empty["pack"];
+    for field in ["id", "version", "digest"] {
+        let value = &pack[field];
+        if value.is_null() {
+            continue;
+        }
+        let text = value
+            .as_str()
+            .unwrap_or_else(|| panic!("pack.{field} must be a string or null: {value}"));
+        assert!(
+            text.to_ascii_lowercase().contains("unconfigured") || text.is_empty(),
+            "an empty store claims a fake pack {field} {value} instead of saying it is \
+             unconfigured: {empty}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// #76.4 (guard): the rest of the manifest still describes the store
+// ---------------------------------------------------------------------------
+
+#[test]
+fn manifest_fields_still_match_the_store() {
+    let temp = TempDir::new("manifest-fields");
+    let (loaded, _store) = installed_manifest(&temp, "loaded");
+
+    let counts = &loaded["counts"];
+    let fields = ["classes", "properties", "nodes", "edges"];
+    for (field, expected) in fields.iter().zip(FIXTURE_COUNTS) {
+        assert_eq!(
+            counts[*field].as_u64(),
+            Some(expected),
+            "`counts.{field}` is the fixture pack's actual count after install, \
+             not a constant: {loaded}"
+        );
+    }
+
+    assert_eq!(
+        loaded["limits"]["max_page_bytes"].as_u64(),
+        Some(PAGE_CAP_BYTES as u64),
+        "the page cap is the service baseline: {loaded}"
+    );
+    assert_eq!(
+        loaded["limits"]["state_handle_ttl_seconds"].as_u64(),
+        Some(STATE_HANDLE_TTL_SECONDS),
+        "the state-handle TTL is the validated baseline: {loaded}"
+    );
+    assert_eq!(
+        loaded["policies"]["mode"], "strict",
+        "the server publishes its strict deployment policy: {loaded}"
+    );
+    assert_eq!(
+        loaded["policies"]["writes"], "disabled",
+        "the server publishes read-only-by-default: {loaded}"
+    );
+    assert_eq!(
+        loaded["policies"]["undeclared_terms"], "refused",
+        "strict refuses undeclared terms: {loaded}"
+    );
+
+    // Capabilities cannot advertise a tool the manifest does not also advertise; transform is
+    // the existing exception because it is served but unavailable while writes are disabled.
+    let names = tool_names(&loaded);
+    let capabilities = &loaded["capabilities"];
+    for capability in ["as_of", "trace"] {
+        if capabilities[capability] == Value::Bool(true) {
+            assert!(
+                names.iter().any(|name| name == capability),
+                "`capabilities.{capability}` is true but the manifest does not advertise that \
+                 tool: {loaded}"
+            );
+        }
+    }
+    assert_eq!(
+        capabilities["transform"], Value::Bool(false),
+        "writes are disabled, so transform is not available: {loaded}"
+    );
+
+    // The same server on a fresh directory: every count is zero and differs from the pack.
+    let mut client = spawn_server(&temp.path().join("empty"));
+    let empty = discover_manifest(&mut client);
+    for field in fields {
+        assert_eq!(
+            empty["counts"][field].as_u64(),
+            Some(0),
+            "an empty store has no `{field}`: {empty}"
+        );
+        assert_ne!(
+            empty["counts"][field], loaded["counts"][field],
+            "counts cannot be a constant that contradicts the store: empty {empty} / loaded {loaded}"
+        );
+    }
 }
