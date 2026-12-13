@@ -1,0 +1,27 @@
+{
+  "pack": "graph-rag-minimal-pack",
+  "packVersion": "1",
+  "created": "2026-12-13T00:00:00Z",
+  "entries": [
+    {
+      "iri": "https://example.org/minimal-pack/ontology.ttl",
+      "path": "ontology.ttl",
+      "sha256": "5b0f24761d79e5b52ac5074cb2c04603af5db941898c624f630991cbea55f9a4",
+      "size": 864,
+      "origin": "authored for graph-rag ticket #81 (2026-12-13)",
+      "license": {
+        "id": "CC0-1.0",
+        "url": "https://creativecommons.org/publicdomain/zero/1.0/"
+      },
+      "publisherVersion": "1",
+      "mediaType": "text/turtle",
+      "role": "ontology"
+    }
+  ],
+  "refusals": [
+    {
+      "iri": "https://schema.org/version/30.1/schemaorg-current-https.ttl",
+      "reason": "living vocabulary not pinned by this example; the loader maps the owl:imports edge to this refusal instead of fetching it"
+    }
+  ]
+}
