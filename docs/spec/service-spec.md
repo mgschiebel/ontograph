@@ -238,6 +238,9 @@ Rules:
 
 - **Ranked deterministically** by validity, then recency, then specificity. No invented confidence
   score; extraction trust and validity carry the uncertainty (#8).
+- **Trust aggregation is conservative.** A fact aggregated from several statements is
+  `machine-extracted` if any of them is; a citation covering mixed trusts is split per distinct trust,
+  so a curated citation never stands in for extracted data (#32, ADR-0005).
 - **No path vs no results** are distinct answers. "No path from the installed ontology" names the
   missing type or predicate and points at `describe`; "no results" means the graph has nothing on a
   sanctioned path (#8, #15).

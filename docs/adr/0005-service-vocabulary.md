@@ -32,6 +32,12 @@ the service's own data. The choice is hard to reverse once external graphs carry
    `extractionTrust` beside `graph`/`assertor`/`validity`/`packDigest`, so `trace` — which returns paths and
    citations, not facts — exposes trust per cited edge without a new payload. No confidence score exists (§3.3, #8).
 
+5. **Aggregation is conservative, and citations split on trust.** When one result fact is
+   aggregated from statements with different trusts (`describe` builds a fact per instance), the fact
+   carries `machine-extracted` if **any** constituent statement is — never under-reporting extraction.
+   A citation that would cover statements with different trusts is split into one citation per
+   distinct trust rather than inheriting the first statement's. Decided 2026-12-13 during #62 review.
+
 Validation criterion (fixed here, enforced later): exactly one `urn:tg:validFrom`, at most one
 `urn:tg:validTo` ≥ `validFrom`, exactly one `urn:tg:extractionTrust` from the closed pair, and every
 `urn:tg:approves` object resolves to an existing assertion IRI. Violations are policy violations (#54)
