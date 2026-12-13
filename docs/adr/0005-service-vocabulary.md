@@ -25,9 +25,12 @@ the service's own data. The choice is hard to reverse once external graphs carry
    literally (#8: "a dated assertion by an actor that something is accepted"), stays separable from the
    approved record, and is independently retractable. PROV-O has no approval predicate (#28), which is
    why this term is minted.
-4. **Extraction trust is one literal per assertion.** `urn:tg:extractionTrust` with the closed vocabulary
-   `"curated"` / `"machine-extracted"`; pack data defaults to `curated`; the envelope's per-fact
-   `extractionTrust` carries the same value. No confidence score exists (§3.3, #8).
+4. **Extraction trust is one literal per assertion, and rides on the graph binding for bulk pack data.**
+   `urn:tg:extractionTrust`, closed vocabulary `"curated"` / `"machine-extracted"`. ADR-0004 gives pack
+   data a graph binding and no per-quad assertion, so a pack fact's trust is recorded on that binding and
+   defaults to `curated`; a transform-written assertion carries its own literal. Every citation carries
+   `extractionTrust` beside `graph`/`assertor`/`validity`/`packDigest`, so `trace` — which returns paths and
+   citations, not facts — exposes trust per cited edge without a new payload. No confidence score exists (§3.3, #8).
 
 Validation criterion (fixed here, enforced later): exactly one `urn:tg:validFrom`, at most one
 `urn:tg:validTo` ≥ `validFrom`, exactly one `urn:tg:extractionTrust` from the closed pair, and every
