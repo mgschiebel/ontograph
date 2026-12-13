@@ -114,6 +114,7 @@ dependencies = [
 name = "graph-rag"
 version = "0.1.0"
 dependencies = [
+ "getrandom",
  "oxigraph",
  "oxrdf",
  "oxttl",

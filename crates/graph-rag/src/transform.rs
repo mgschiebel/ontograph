@@ -1,0 +1,589 @@
+//! Transform primitive (ticket #43): atomic, versioned, idempotent writes.
+//!
+//! One `commit_transform` carries the data quads and the provenance record. Assertion identity is
+//! RDF 1.1 `rdf:Statement` reification in `urn:graph:provenance` (ADR-0003): a retraction or a
+//! reverse is a dated `prov:invalidated` / `prov:generated` annotation on a new activity, and a
+//! data quad is never deleted. `current_quads` folds those entries for a read time.
+
+use crate::model::{GraphName, Literal, NamedNode, Quad, Term};
+use crate::policy::{PolicyHook, PolicyOutcome, Violation};
+use crate::store::{Store, StoreError, TransformRequest};
+use oxrdf::{BlankNode, NamedOrBlankNode};
+use std::collections::{HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+const RDF_STATEMENT: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#Statement";
+const RDF_SUBJECT: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#subject";
+const RDF_PREDICATE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#predicate";
+const RDF_OBJECT: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#object";
+
+const DCTERMS_IS_PART_OF: &str = "http://purl.org/dc/terms/isPartOf";
+
+const PROV_ACTIVITY: &str = "http://www.w3.org/ns/prov#Activity";
+const PROV_ASSOCIATED_WITH: &str = "http://www.w3.org/ns/prov#wasAssociatedWith";
+const PROV_ATTRIBUTED_TO: &str = "http://www.w3.org/ns/prov#wasAttributedTo";
+const PROV_GENERATED_BY: &str = "http://www.w3.org/ns/prov#wasGeneratedBy";
+const PROV_GENERATED: &str = "http://www.w3.org/ns/prov#generated";
+const PROV_INVALIDATED: &str = "http://www.w3.org/ns/prov#invalidated";
+const PROV_STARTED: &str = "http://www.w3.org/ns/prov#startedAtTime";
+
+const XSD_DATETIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
+const XSD_INTEGER: &str = "http://www.w3.org/2001/XMLSchema#integer";
+
+// #30's interim `urn:tg:` fields; #32 settles the final vocabulary.
+const TG_CLIENT_ID: &str = "urn:tg:clientId";
+const TG_BASE_VERSION: &str = "urn:tg:baseVersion";
+const TG_HEAD_VERSION: &str = "urn:tg:headVersion";
+const TG_POLICY: &str = "urn:tg:policy";
+const TG_ASSERT_COUNT: &str = "urn:tg:assertCount";
+const TG_RETRACT_COUNT: &str = "urn:tg:retractCount";
+const TG_VALID_FROM: &str = "urn:tg:validFrom";
+const TG_VALID_TO: &str = "urn:tg:validTo";
+const TG_VIOLATION: &str = "urn:tg:violation";
+const TG_VIOLATION_TYPE: &str = "urn:tg:Violation";
+const TG_SHAPE: &str = "urn:tg:shape";
+const TG_DETAIL: &str = "urn:tg:detail";
+
+const PROV_GRAPH: &str = "urn:graph:provenance";
+const DEFAULT_GRAPH: &str = "urn:graph:default";
+
+/// One transform: the new assertions, the assertions to retract, and those to reinstate.
+pub struct Transform<'a> {
+    pub actor: &'a str,
+    pub client_id: &'a str,
+    pub expected_head: Option<u64>,
+    pub policy: &'a str,
+    /// `prov:startedAtTime`; creation entries use it as `since`; modification entries use
+    /// `valid_from`/`valid_to` as their entry interval.
+    pub at: &'a str,
+    pub valid_from: &'a str,
+    pub valid_to: Option<&'a str>,
+    /// One new assertion identity per quad.
+    pub assert: &'a [Quad],
+    /// Assertion IRIs; adds `prov:invalidated`, never deletes.
+    pub retract: &'a [&'a str],
+    /// Assertion IRIs; adds `prov:generated` (a reverse).
+    pub reinstate: &'a [&'a str],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Committed {
+    pub version: u64,
+    pub activity: String,
+    /// Assertion IRIs in `assert` order.
+    pub assertions: Vec<String>,
+}
+
+#[derive(Debug)]
+pub enum TransformError {
+    Store(StoreError),
+    Rejected(Vec<Violation>),
+}
+
+impl std::fmt::Display for TransformError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Store(error) => error.fmt(f),
+            Self::Rejected(violations) => write!(f, "rejected by policy: {violations:?}"),
+        }
+    }
+}
+
+impl std::error::Error for TransformError {}
+
+/// Commits one transform: policy, CAS, duplicate-id check, data quads and provenance in a single
+/// store transaction. Returns `Rejected` before touching the store when the policy refuses.
+pub fn commit<S: Store>(
+    store: &S,
+    policy: &dyn PolicyHook,
+    transform: &Transform<'_>,
+) -> Result<Committed, TransformError> {
+    let checked = TransformRequest {
+        add: transform.assert,
+        retract: &[],
+        expected_head: transform.expected_head,
+        transform_id: transform.client_id,
+    };
+    let violations = match policy.check(&checked) {
+        PolicyOutcome::Reject(violations) => return Err(TransformError::Rejected(violations)),
+        PolicyOutcome::Allow => Vec::new(),
+        PolicyOutcome::Warn(violations) => violations,
+    };
+
+    // Resolve `None` to the current head so the produced version is known when the activity is
+    // built; the store still CASes either way.
+    let head = store.commit_version().map_err(TransformError::Store)?;
+    let base = transform.expected_head.unwrap_or(head);
+    let version = base.saturating_add(1);
+    let activity = format!("urn:activity:{}", mint_ulid());
+
+    let mut add = Vec::with_capacity(1 + transform.assert.len() * 8);
+    add.extend_from_slice(transform.assert);
+
+    let mut assertions = Vec::with_capacity(transform.assert.len());
+    for quad in transform.assert {
+        let assertion = format!("urn:assertion:{}", mint_ulid());
+        push_statement(&mut add, &assertion, quad, transform.actor, &activity);
+        add.push(prov_quad(
+            &activity,
+            PROV_GENERATED,
+            Term::NamedNode(nn(&assertion)),
+        ));
+        assertions.push(assertion);
+    }
+
+    for iri in transform.retract {
+        add.push(prov_quad(
+            &activity,
+            PROV_INVALIDATED,
+            Term::NamedNode(nn(iri)),
+        ));
+    }
+    for iri in transform.reinstate {
+        add.push(prov_quad(
+            &activity,
+            PROV_GENERATED,
+            Term::NamedNode(nn(iri)),
+        ));
+    }
+
+    push_activity(&mut add, &activity, transform, base, version, &violations);
+
+    let request = TransformRequest {
+        add: &add,
+        retract: &[],
+        expected_head: Some(base),
+        transform_id: transform.client_id,
+    };
+    let written = store
+        .commit_transform(&request)
+        .map_err(TransformError::Store)?;
+
+    Ok(Committed {
+        version: written.version,
+        activity,
+        assertions,
+    })
+}
+
+/// The state at `at`: for each assertion, its latest applicable entry by `(since, commit order)`.
+/// An entry applies when `since <= at` and (`until` absent or `at < until`); a lapsed entry falls
+/// back to the previous applicable one. `generated` entries are current, `invalidated` entries
+/// stale. A data quad is current if at least one of its assertions is current; provenance quads
+/// are not returned.
+pub fn current_quads<S: Store>(store: &S, at: &str) -> Result<Vec<Quad>, TransformError> {
+    let snapshot = store.snapshot().map_err(TransformError::Store)?;
+    let quads = snapshot.quads().map_err(TransformError::Store)?;
+    // Trust boundary: only quads in the provenance graph may shape the current view.
+    let quads: Vec<&Quad> = quads.iter().filter(|q| in_prov_graph(q)).collect();
+
+    let activities: HashSet<&str> = quads
+        .iter()
+        .filter(|q| {
+            q.predicate.as_str() == RDF_TYPE
+                && matches!(&q.object, Term::NamedNode(n) if n.as_str() == PROV_ACTIVITY)
+        })
+        .filter_map(|q| subject_iri(&q.subject))
+        .collect();
+
+    #[derive(Default)]
+    struct Activity<'a> {
+        started: Option<&'a str>,
+        valid_from: Option<&'a str>,
+        valid_to: Option<&'a str>,
+        order: u64,
+        entries: Vec<(&'a str, bool)>,
+    }
+
+    let mut activity_info: HashMap<&str, Activity<'_>> = HashMap::new();
+    for q in &quads {
+        let Some(subject) = subject_iri(&q.subject) else {
+            continue;
+        };
+        if !activities.contains(subject) {
+            continue;
+        }
+        let info = activity_info.entry(subject).or_default();
+        match q.predicate.as_str() {
+            PROV_STARTED => {
+                if let Term::Literal(literal) = &q.object {
+                    info.started = Some(literal.value());
+                }
+            }
+            TG_VALID_FROM => {
+                if let Term::Literal(literal) = &q.object {
+                    info.valid_from = Some(literal.value());
+                }
+            }
+            TG_VALID_TO => {
+                if let Term::Literal(literal) = &q.object {
+                    info.valid_to = Some(literal.value());
+                }
+            }
+            TG_HEAD_VERSION => {
+                if let Term::Literal(literal) = &q.object {
+                    info.order = literal.value().parse().unwrap_or(0);
+                }
+            }
+            PROV_GENERATED | PROV_INVALIDATED => {
+                if let Term::NamedNode(target) = &q.object {
+                    info.entries
+                        .push((target.as_str(), q.predicate.as_str() == PROV_GENERATED));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let statements: HashSet<&str> = quads
+        .iter()
+        .filter(|q| {
+            q.predicate.as_str() == RDF_TYPE
+                && matches!(&q.object, Term::NamedNode(n) if n.as_str() == RDF_STATEMENT)
+        })
+        .filter_map(|q| subject_iri(&q.subject))
+        .collect();
+
+    // An assertion's creating activity: a `generated` link from a different activity is a
+    // modification entry, not a creation.
+    let mut created_by: HashMap<&str, &str> = HashMap::new();
+    for q in &quads {
+        if q.predicate.as_str() != PROV_GENERATED_BY {
+            continue;
+        }
+        let (Some(subject), Term::NamedNode(activity)) = (subject_iri(&q.subject), &q.object)
+        else {
+            continue;
+        };
+        if statements.contains(subject) {
+            created_by.insert(subject, activity.as_str());
+        }
+    }
+
+    #[derive(Default)]
+    struct Statement {
+        subject: Option<Term>,
+        predicate: Option<NamedNode>,
+        object: Option<Term>,
+        graph: Option<GraphName>,
+    }
+
+    let mut records: HashMap<&str, Statement> = statements
+        .iter()
+        .map(|iri| (*iri, Statement::default()))
+        .collect();
+    for q in &quads {
+        let Some(subject) = subject_iri(&q.subject) else {
+            continue;
+        };
+        let Some(record) = records.get_mut(subject) else {
+            continue;
+        };
+        match q.predicate.as_str() {
+            RDF_SUBJECT => record.subject = Some(q.object.clone()),
+            RDF_PREDICATE => {
+                if let Term::NamedNode(predicate) = &q.object {
+                    record.predicate = Some(predicate.clone());
+                }
+            }
+            RDF_OBJECT => record.object = Some(q.object.clone()),
+            DCTERMS_IS_PART_OF => record.graph = graph_from_term(&q.object),
+            _ => {}
+        }
+    }
+
+    struct Entry<'a> {
+        since: &'a str,
+        until: Option<&'a str>,
+        order: u64,
+        generated: bool,
+    }
+
+    let mut entries: HashMap<&str, Vec<Entry<'_>>> = HashMap::new();
+    for (activity, info) in &activity_info {
+        for (target, generated) in &info.entries {
+            let creating = *generated && created_by.get(target) == Some(activity);
+            let (since, until) = if creating {
+                // A creation entry starts when it is written and is open-ended; the activity's
+                // `validFrom`/`validTo` is the assertion's truth interval, not the entry interval.
+                (info.started, None)
+            } else {
+                (info.valid_from.or(info.started), info.valid_to)
+            };
+            let Some(since) = since else {
+                continue;
+            };
+            entries.entry(target).or_default().push(Entry {
+                since,
+                until,
+                order: info.order,
+                generated: *generated,
+            });
+        }
+    }
+
+    let mut current = Vec::new();
+    for (assertion, record) in &records {
+        let (Some(subject), Some(predicate), Some(object), Some(graph)) = (
+            record.subject.as_ref(),
+            record.predicate.as_ref(),
+            record.object.as_ref(),
+            record.graph.as_ref(),
+        ) else {
+            continue;
+        };
+        let Some(entries) = entries.get(assertion) else {
+            continue;
+        };
+        let Some(latest) = entries
+            .iter()
+            .filter(|entry| entry.since <= at && entry.until.is_none_or(|until| at < until))
+            .max_by_key(|entry| (entry.since, entry.order))
+        else {
+            continue;
+        };
+        if !latest.generated {
+            continue;
+        }
+        let Some(subject) = node_from_term(subject) else {
+            continue;
+        };
+        let quad = Quad::new(subject, predicate.clone(), object.clone(), graph.clone());
+        if !current.contains(&quad) {
+            current.push(quad);
+        }
+    }
+    Ok(current)
+}
+
+fn in_prov_graph(q: &Quad) -> bool {
+    q.graph_name == GraphName::NamedNode(nn(PROV_GRAPH))
+}
+
+fn push_statement(add: &mut Vec<Quad>, assertion: &str, quad: &Quad, actor: &str, activity: &str) {
+    add.push(prov_quad(
+        assertion,
+        RDF_TYPE,
+        Term::NamedNode(nn(RDF_STATEMENT)),
+    ));
+    add.push(prov_quad(
+        assertion,
+        RDF_SUBJECT,
+        term_from_node(&quad.subject),
+    ));
+    add.push(prov_quad(
+        assertion,
+        RDF_PREDICATE,
+        Term::NamedNode(quad.predicate.clone()),
+    ));
+    add.push(prov_quad(assertion, RDF_OBJECT, quad.object.clone()));
+    add.push(prov_quad(
+        assertion,
+        DCTERMS_IS_PART_OF,
+        graph_as_term(&quad.graph_name),
+    ));
+    add.push(prov_quad(
+        assertion,
+        PROV_ATTRIBUTED_TO,
+        Term::NamedNode(nn(actor)),
+    ));
+    add.push(prov_quad(
+        assertion,
+        PROV_GENERATED_BY,
+        Term::NamedNode(nn(activity)),
+    ));
+}
+
+fn push_activity(
+    add: &mut Vec<Quad>,
+    activity: &str,
+    transform: &Transform<'_>,
+    base: u64,
+    version: u64,
+    violations: &[Violation],
+) {
+    let assert_count = transform.assert.len() as u64;
+    let retract_count = transform.retract.len() as u64;
+    add.push(prov_quad(
+        activity,
+        RDF_TYPE,
+        Term::NamedNode(nn(PROV_ACTIVITY)),
+    ));
+    add.push(prov_quad(
+        activity,
+        PROV_ASSOCIATED_WITH,
+        Term::NamedNode(nn(transform.actor)),
+    ));
+    add.push(prov_quad(
+        activity,
+        PROV_STARTED,
+        typed(transform.at, XSD_DATETIME),
+    ));
+    add.push(prov_quad(
+        activity,
+        TG_CLIENT_ID,
+        simple(transform.client_id),
+    ));
+    add.push(prov_quad(activity, TG_BASE_VERSION, integer(base)));
+    add.push(prov_quad(activity, TG_HEAD_VERSION, integer(version)));
+    add.push(prov_quad(activity, TG_POLICY, simple(transform.policy)));
+    add.push(prov_quad(activity, TG_ASSERT_COUNT, integer(assert_count)));
+    add.push(prov_quad(
+        activity,
+        TG_RETRACT_COUNT,
+        integer(retract_count),
+    ));
+    add.push(prov_quad(
+        activity,
+        TG_VALID_FROM,
+        typed(transform.valid_from, XSD_DATETIME),
+    ));
+    if let Some(valid_to) = transform.valid_to {
+        add.push(prov_quad(
+            activity,
+            TG_VALID_TO,
+            typed(valid_to, XSD_DATETIME),
+        ));
+    }
+    for violation in violations {
+        let record = BlankNode::default();
+        add.push(prov_quad(
+            activity,
+            TG_VIOLATION,
+            Term::BlankNode(record.clone()),
+        ));
+        let subject = NamedOrBlankNode::BlankNode(record);
+        add.push(prov_node_quad(
+            subject.clone(),
+            RDF_TYPE,
+            Term::NamedNode(nn(TG_VIOLATION_TYPE)),
+        ));
+        add.push(prov_node_quad(
+            subject.clone(),
+            TG_SHAPE,
+            simple(&violation.shape),
+        ));
+        add.push(prov_node_quad(
+            subject,
+            TG_DETAIL,
+            simple(&violation.detail),
+        ));
+    }
+}
+
+fn prov_quad(subject: &str, predicate: &str, object: Term) -> Quad {
+    Quad::new(
+        nn(subject),
+        nn(predicate),
+        object,
+        GraphName::NamedNode(nn(PROV_GRAPH)),
+    )
+}
+
+fn prov_node_quad(subject: NamedOrBlankNode, predicate: &str, object: Term) -> Quad {
+    Quad::new(
+        subject,
+        nn(predicate),
+        object,
+        GraphName::NamedNode(nn(PROV_GRAPH)),
+    )
+}
+
+fn nn(iri: &str) -> NamedNode {
+    NamedNode::new(iri).expect("transform vocabulary IRIs are valid")
+}
+
+fn simple(value: &str) -> Term {
+    Term::Literal(Literal::new_simple_literal(value))
+}
+
+fn typed(value: &str, datatype: &str) -> Term {
+    Term::Literal(Literal::new_typed_literal(value, nn(datatype)))
+}
+
+fn integer(value: u64) -> Term {
+    typed(&value.to_string(), XSD_INTEGER)
+}
+
+fn term_from_node(subject: &NamedOrBlankNode) -> Term {
+    match subject {
+        NamedOrBlankNode::NamedNode(node) => Term::NamedNode(node.clone()),
+        NamedOrBlankNode::BlankNode(node) => Term::BlankNode(node.clone()),
+    }
+}
+
+fn node_from_term(term: &Term) -> Option<NamedOrBlankNode> {
+    match term {
+        Term::NamedNode(node) => Some(NamedOrBlankNode::NamedNode(node.clone())),
+        Term::BlankNode(node) => Some(NamedOrBlankNode::BlankNode(node.clone())),
+        Term::Literal(_) => None,
+    }
+}
+
+fn graph_as_term(graph: &GraphName) -> Term {
+    match graph {
+        GraphName::NamedNode(node) => Term::NamedNode(node.clone()),
+        GraphName::BlankNode(node) => Term::BlankNode(node.clone()),
+        GraphName::DefaultGraph => Term::NamedNode(nn(DEFAULT_GRAPH)),
+    }
+}
+
+fn graph_from_term(term: &Term) -> Option<GraphName> {
+    match term {
+        Term::NamedNode(node) if node.as_str() == DEFAULT_GRAPH => Some(GraphName::DefaultGraph),
+        Term::NamedNode(node) => Some(GraphName::NamedNode(node.clone())),
+        Term::BlankNode(node) => Some(GraphName::BlankNode(node.clone())),
+        Term::Literal(_) => None,
+    }
+}
+
+fn subject_iri(subject: &NamedOrBlankNode) -> Option<&str> {
+    match subject {
+        NamedOrBlankNode::NamedNode(node) => Some(node.as_str()),
+        NamedOrBlankNode::BlankNode(_) => None,
+    }
+}
+
+/// `urn:assertion:` / `urn:activity:` identities use a 26-character Crockford-base32 ULID.
+/// The 80 random bits come from the OS CSPRNG, so identities are collision-safe across processes.
+fn mint_ulid() -> String {
+    const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let millis = now.as_millis() & 0x0000_FFFF_FFFF_FFFF;
+    let mut random = [0u8; 10];
+    getrandom::fill(&mut random).expect("the OS CSPRNG is available");
+    let tail = random
+        .iter()
+        .fold(0u128, |value, byte| (value << 8) | u128::from(*byte));
+    let value = (millis << 80) | tail;
+
+    let mut out = [0u8; 26];
+    let mut bits = value;
+    for byte in out.iter_mut().rev() {
+        *byte = CROCKFORD[(bits & 0x1f) as usize];
+        bits >>= 5;
+    }
+    String::from_utf8(out.to_vec()).expect("Crockford alphabet is ASCII")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minted_ulids_are_crockford_base32_and_unique() {
+        let first = mint_ulid();
+        let second = mint_ulid();
+        assert_eq!(first.len(), 26);
+        assert!(
+            first
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'A'..=b'Z').contains(&b))
+        );
+        assert_ne!(first, second);
+    }
+}
