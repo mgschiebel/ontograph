@@ -18,5 +18,6 @@ pub mod query;
 pub mod response;
 pub mod store;
 pub mod tools;
+pub mod trace;
 pub mod transform;
 pub mod transport;
