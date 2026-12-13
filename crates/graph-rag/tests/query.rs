@@ -296,9 +296,10 @@ fn data_quad(subject: &str, predicate: &str, object: &str) -> Quad {
     )
 }
 
-/// One `prov:Activity` with its `startedAtTime`/`validFrom` interval and the entries it decides.
-/// A creation entry's `since` is `startedAtTime`; a modification entry's is `validFrom`; both use
-/// `headVersion` as the commit order, exactly as `transform::commit` writes them.
+/// One `prov:Activity` with its record time (`startedAtTime`) plus the copied truth interval
+/// (`validFrom`), and the entries it decides. Every entry's `since` is the activity's record time,
+/// creation or modification; `validFrom` is the assertion's truth interval, never the entry's
+/// dating. Both use `headVersion` as the commit order, exactly as `transform::commit` writes them.
 fn activity_quads(
     activity: &str,
     at: &str,

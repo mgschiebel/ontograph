@@ -32,7 +32,7 @@ const PROV_STARTED: &str = "http://www.w3.org/ns/prov#startedAtTime";
 const XSD_DATETIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
 const XSD_INTEGER: &str = "http://www.w3.org/2001/XMLSchema#integer";
 
-// #30's interim `urn:tg:` fields; #32 settles the final vocabulary.
+// #30's `urn:tg:` record fields; ADR-0005 closes #32 and sanctions the namespace.
 const TG_CLIENT_ID: &str = "urn:tg:clientId";
 const TG_BASE_VERSION: &str = "urn:tg:baseVersion";
 const TG_HEAD_VERSION: &str = "urn:tg:headVersion";

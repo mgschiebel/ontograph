@@ -35,7 +35,7 @@
 //!
 //! **Warn.** A `warn` outcome commits and records every violation: the activity has one
 //! `urn:tg:violation` link per violation to a record carrying `urn:tg:shape` and `urn:tg:detail`
-//! (interim vocabulary; #32 settles it).
+//! (service vocabulary; ADR-0005 item 6, which closes #32).
 //!
 //! The adapter is generic over [`Store`]; nothing here names redb or its internals.
 //!

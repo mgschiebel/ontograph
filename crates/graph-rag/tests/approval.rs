@@ -40,9 +40,11 @@
 //! approval assertion.
 //!
 //! **Policy.** `urn:tg:approves` is service vocabulary, not a term declared by the installed
-//! fixture pack. The approval writes therefore run under `PolicyMode::Lenient` with `warn`, as
-//! #53's placeholder approval did, so the shape is tested without deciding whether a strict
-//! install must treat service vocabulary as declared (unpinned; see the report).
+//! fixture pack. ADR-0005 item 6 declares the `urn:tg:` service terms in every policy mode, so a
+//! strict install can write and trace its own approval; `docs_contract`'s
+//! `strict_mode_declares_service_terms_for_the_approval_transform` proves it. The approval writes
+//! here still run under `PolicyMode::Lenient` with `warn`, as #53's placeholder approval did, so
+//! the shape is tested over the same seam as the rest of this file.
 
 use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
 use graph_rag::model::{GraphName, NamedNode, Quad, Term};

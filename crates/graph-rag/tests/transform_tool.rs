@@ -876,7 +876,8 @@ fn warn_policy_commits_a_violating_transform_and_records_the_violation() {
         1,
         "warn writes exactly one activity record: {new_activities:?}"
     );
-    // #30's interim vocabulary: the violation is a provenance quad on the committing activity.
+    // #30's violation record (service vocabulary, ADR-0005 item 6): the violation is a provenance
+    // quad on the committing activity.
     assert!(
         after.quads.iter().any(|quad| {
             quad.graph_name == prov_graph()
