@@ -21,16 +21,16 @@ fallback.
 
 ## Consequences
 
-- Pack payloads are immutable within their digest. A correction ships as a new pack digest (and,
+- Pack statements are immutable within their digest. A correction ships as a new pack digest (and,
   under #34, a new graph); a `Transform` cannot retract an individual pack statement because no
-  assertion IRI exists for it. A `Transform` may assert the same statement and then cite its own
-  per-quad assertor while current; retracting that assertion does not retract the pack's claim.
-- The loader writes four additional provenance quads, in the same commit as the data:
-  `<graph> prov:wasAttributedTo <urn:graph:pack:<hex>>`,
+  assertion IRI exists for it. A `Transform` may assert the same statement; that assertion cites
+  its own per-quad assertor while current, and retracting it does not retract the pack's claim.
+- The loader writes four additional provenance quads for a single ingested graph, in the same
+  commit as the data: `<graph> prov:wasAttributedTo <urn:graph:pack:<hex>>`,
   `<graph> prov:wasGeneratedBy <activity>`, `<activity> a prov:Activity`, and
-  `<activity> prov:startedAtTime "<load time>"^^xsd:dateTime`. There is no per-statement
-  amplification; pack load stays outside the T3 write-path waiver, which remains scoped to
-  `Transform` writes.
+  `<activity> prov:startedAtTime "<load time>"^^xsd:dateTime`. The two activity quads are per
+  load, the two graph quads are per graph. There is no per-statement amplification; pack load
+  stays outside the T3 write-path waiver, which remains scoped to `Transform` writes.
 - Validity is open (`from: null, to: null`). Pack payloads carry no business truth interval, and
   load time is record lifetime, not validity; the load activity records the lifetime.
 - The read path is: a current per-quad assertion if one exists; otherwise the graph binding, with
