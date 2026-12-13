@@ -16,9 +16,17 @@
 //!   ranked fact has a citation whose `validity` interval is present (`from`/`to`, nulls
 //!   allowed).
 //!
-//! **Not encoded: specificity.** §3.3 says "validity, then recency, then specificity", but
-//! neither the spec nor GLOSSARY.md defines specificity. This file therefore does not assert
-//! any third-key ordering: that is a decision the owner has to settle.
+//! **Specificity, and the key order.** §3.3 says "validity, then recency, then specificity".
+//! Specificity is the owner's settled definition: a fact whose class or predicate sits deeper
+//! in the store's declared `rdfs:subClassOf` / `rdfs:subPropertyOf` chain ranks first, with no
+//! invented score. The settled precedence is guarded pairwise: validity before recency, recency
+//! before specificity, and validity before specificity, each seeded so the key order, not a tie,
+//! decides the winner.
+//!
+//! **Bounds are hybrid** (owner decision on #31). An explicit `ORDER BY` is the agent's order:
+//! evaluate and bound as written, never re-rank. A bare `LIMIT`/`OFFSET` with no `ORDER BY`
+//! bounds the ranked solution: evaluate unbounded, rank by validity, then recency, then
+//! specificity, and only then bound.
 //!
 //! Data is the #37 fixture pack's `fx:test-1 fx:verifies` statements, given per-quad assertions
 //! with chosen validity and assertion time, exactly as `tests/query.rs` seeds citations. Every
@@ -492,8 +500,8 @@ fn recency_ranks_the_newer_assertion_first() {
 // ---------------------------------------------------------------------------
 
 /// Both facts tie on every carried ranking input: same validity interval, same assertion time
-/// and same commit order. Only specificity could separate them, and specificity is undefined
-/// (see the module note), so the guarantee under test is stability, not a particular winner.
+/// and same commit order. This seed declares no class/property hierarchy, so specificity also
+/// ties (see the module note); the guarantee under test is stability, not a particular winner.
 fn tied_ranked() -> [Ranked; 2] {
     [
         Ranked {
@@ -1270,5 +1278,166 @@ fn unordered_unbounded_query_is_still_ranked() {
         ranked_five(),
         "with no ORDER BY and no bound the whole solution is still ranked by validity, then \
          recency, then specificity"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// #57 precedence guards (appended): the settled key order is validity -> recency
+// -> specificity. Each case seeds two facts where two keys disagree, and the
+// key order — not a tie — must decide, so a comparator that swaps the keys fails.
+// ---------------------------------------------------------------------------
+
+/// One fact's assertion inputs in the predicate-hierarchy precedence seeds.
+struct Precedence {
+    valid_from: &'static str,
+    valid_to: Option<&'static str>,
+    asserted_at: &'static str,
+    order: u64,
+}
+
+/// The fixture's `fx:test-1 fx:verifies fx:story-1` against a deeper
+/// `fx:test-1 fx:subVerifies fx:story-2` (`fx:subVerifies rdfs:subPropertyOf fx:verifies`),
+/// each asserted with the supplied validity interval and assertion time, so validity, recency
+/// and specificity can be made to disagree. Same declarations as `seed_predicate_hierarchy`.
+fn seed_predicate_precedence(super_row: Precedence, sub_row: Precedence) -> (MemoryStore, String) {
+    let (store, digest) = loaded_store();
+    let super_fact = default_graph_quad(
+        &iri("test-1"),
+        &iri("verifies"),
+        Term::NamedNode(node(&iri("story-1"))),
+    );
+    let sub_fact = default_graph_quad(
+        &iri("test-1"),
+        &iri("subVerifies"),
+        Term::NamedNode(node(&iri("story-2"))),
+    );
+
+    let mut quads = vec![
+        declaration("subVerifies", OWL_OBJECT_PROPERTY),
+        sub_property("subVerifies", "verifies"),
+        super_fact.clone(),
+    ];
+    quads.extend(assertion_quads(
+        &super_fact,
+        &assertion_iri(0),
+        ASSERTOR,
+        super_row.valid_from,
+        super_row.valid_to,
+    ));
+    quads.extend(activity_quads(
+        &activity_iri(0),
+        super_row.asserted_at,
+        super_row.order,
+        &assertion_iri(0),
+    ));
+    quads.push(sub_fact.clone());
+    quads.extend(assertion_quads(
+        &sub_fact,
+        &assertion_iri(1),
+        ASSERTOR,
+        sub_row.valid_from,
+        sub_row.valid_to,
+    ));
+    quads.extend(activity_quads(
+        &activity_iri(1),
+        sub_row.asserted_at,
+        sub_row.order,
+        &assertion_iri(1),
+    ));
+
+    commit_only_new(&store, &quads, "ranking-precedence");
+    (store, digest)
+}
+
+// ---------------------------------------------------------------------------
+// AC: recency outranks specificity. A shallower-predicate fact asserted newer
+// beats a deeper-predicate fact asserted older, with equal (open) validity.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn recency_outranks_specificity() {
+    // The deeper fact (`fx:subVerifies`, depth 1) is the older assertion; the shallower fact
+    // (`fx:verifies`, depth 0) is newer. Both are current-valid over the same interval, so only
+    // recency may put the shallower/newer fact first. Specificity would pick the other order.
+    let shallower_but_newer = Precedence {
+        valid_from: SAME_VALID_FROM,
+        valid_to: None,
+        asserted_at: "2026-01-01T00:00:00Z",
+        order: 3,
+    };
+    let deeper_but_older = Precedence {
+        valid_from: SAME_VALID_FROM,
+        valid_to: None,
+        asserted_at: "2020-01-01T00:00:00Z",
+        order: 1,
+    };
+    let (store, digest) = seed_predicate_precedence(shallower_but_newer, deeper_but_older);
+    let envelope = query_envelope(&store, &digest, &predicate_ranking_query());
+
+    assert_eq!(
+        ranked_objects(&envelope),
+        vec![iri("story-1"), iri("story-2")],
+        "recency must outrank specificity: the newer assertion carried by the shallower \
+         predicate must rank above the older fact carried by the deeper predicate"
+    );
+
+    let validity = validity_by_object(&envelope);
+    assert_eq!(
+        validity,
+        vec![
+            (iri("story-1"), Some(SAME_VALID_FROM.to_owned()), None),
+            (iri("story-2"), Some(SAME_VALID_FROM.to_owned()), None),
+        ],
+        "the seed ties validity (both open over the same interval), so only the key order can \
+         put the newer fact first"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AC: validity outranks specificity. A shallower-predicate fact with open
+// validity beats a deeper-predicate fact whose validity has lapsed, with equal
+// recency (same assertion time and commit order).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn validity_outranks_specificity() {
+    // The deeper fact (`fx:subVerifies`, depth 1) has lapsed; the shallower fact (`fx:verifies`,
+    // depth 0) is open. Recency ties (same assertion time and commit order), so only validity
+    // may put the shallower/open fact first. Specificity would pick the other order.
+    let shallower_and_open = Precedence {
+        valid_from: SAME_VALID_FROM,
+        valid_to: None,
+        asserted_at: SAME_VALID_FROM,
+        order: 1,
+    };
+    let deeper_but_lapsed = Precedence {
+        valid_from: SAME_VALID_FROM,
+        valid_to: Some("2025-06-01T00:00:00Z"),
+        asserted_at: SAME_VALID_FROM,
+        order: 1,
+    };
+    let (store, digest) = seed_predicate_precedence(shallower_and_open, deeper_but_lapsed);
+    let envelope = query_envelope(&store, &digest, &predicate_ranking_query());
+
+    assert_eq!(
+        ranked_objects(&envelope),
+        vec![iri("story-1"), iri("story-2")],
+        "validity must outrank specificity: the open-validity fact carried by the shallower \
+         predicate must rank above the lapsed fact carried by the deeper predicate"
+    );
+
+    let validity = validity_by_object(&envelope);
+    assert_eq!(
+        validity,
+        vec![
+            (iri("story-1"), Some(SAME_VALID_FROM.to_owned()), None),
+            (
+                iri("story-2"),
+                Some(SAME_VALID_FROM.to_owned()),
+                Some("2025-06-01T00:00:00Z".to_owned())
+            ),
+        ],
+        "the seed holds recency equal (same assertion time and commit order) and differs only \
+         in validity: the open interval versus the lapsed one"
     );
 }
