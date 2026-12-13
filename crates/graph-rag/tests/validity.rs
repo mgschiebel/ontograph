@@ -33,6 +33,7 @@ use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
 use graph_rag::response::Citation;
 use graph_rag::store::{MemoryStore, Store};
+use graph_rag::transform;
 use graph_rag::transport;
 use oxrdf::NamedOrBlankNode;
 use serde_json::{Value, json};
@@ -49,6 +50,7 @@ const RDF_PREDICATE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#predicat
 const RDF_OBJECT: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#object";
 const PROV_GRAPH: &str = "urn:graph:provenance";
 const PROV_GENERATED_BY: &str = "http://www.w3.org/ns/prov#wasGeneratedBy";
+const PROV_INVALIDATED: &str = "http://www.w3.org/ns/prov#invalidated";
 const PROV_STARTED: &str = "http://www.w3.org/ns/prov#startedAtTime";
 const XSD_DATETIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
 
@@ -59,6 +61,14 @@ const TG_VALID_TO: &str = "urn:tg:validTo";
 // Record lifetime, deliberately distinct from the truth interval.
 const AT: &str = "2020-01-01T00:00:00Z";
 const RETRACT_AT: &str = "2020-06-01T00:00:00Z";
+
+// #74: a retraction's own record lifetime is later than the copied truth interval. The
+// retraction must apply from `at` (2026-06-01), not from the truth interval it copied
+// (2020-01-01), so a read between the two still sees the assertion current.
+const LATE_TRUTH_FROM: &str = "2020-01-01T00:00:00Z";
+const LATE_RETRACT_AT: &str = "2026-06-01T00:00:00Z";
+const READ_BETWEEN: &str = "2024-01-01T00:00:00Z";
+const READ_AFTER: &str = "2026-07-01T00:00:00Z";
 
 // A truth interval that is current at the read time (closed in the future, not lapsed).
 const VALID_FROM: &str = "1999-01-01T00:00:00Z";
@@ -470,13 +480,13 @@ fn reports_edge(envelope: &Value, first: &str, second: &str) -> bool {
 }
 
 /// §2.3 / §3.2: a lapsed or retracted edge must say so explicitly, never be presented as
-/// current. Presentation is fog, so the marker word anywhere in the envelope is the anchor.
+/// current. The marker belongs in the parsed fact/path text (the carrier `trace` already uses),
+/// not anywhere in the serialized envelope, so an incidental field cannot satisfy it.
 fn marked_stale_or_retracted(envelope: &Value) -> bool {
-    if envelope["status"].as_str() == Some("stale") {
-        return true;
-    }
-    let text = envelope.to_string().to_lowercase();
-    text.contains("stale") || text.contains("lapsed") || text.contains("retract")
+    descriptions(envelope).iter().any(|entry| {
+        let lower = entry.to_lowercase();
+        lower.contains("stale") || lower.contains("lapsed") || lower.contains("retract")
+    })
 }
 
 fn assert_snapshot_contains(quads: &[Quad], quad: &Quad, what: &str) {
@@ -877,5 +887,188 @@ fn ac6_an_open_ended_assertion_is_current() {
     assert!(
         !marked_stale_or_retracted(&trace),
         "an open-ended edge is current, so trace must not mark it stale/retracted: {trace}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// #74 item 2: record lifetime, not the copied truth interval, dates a retraction.
+//
+// A transform writes `at` as the activity's `prov:startedAtTime` (record lifetime) and
+// `valid_from` as both the activity's copy and the assertion statement's truth interval
+// (ADR-0005 item 2). A retraction is a later `prov:invalidated` entry, so it must take effect
+// from `at`; reading the copied truth interval would make the retraction retroactive.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_retraction_applies_from_its_record_lifetime_not_the_copied_truth_interval() {
+    let (store, digest) = loaded_store();
+    let config = config(&digest);
+    let subject = "urn:ex:t74-lifetime-source";
+    let data = data_quad(subject, &format!("{FX}verifies"), &format!("{FX}requirement-1"));
+
+    assert_transform(
+        &store,
+        &config,
+        transform_arguments(
+            "t74-lifetime-assert",
+            AT,
+            LATE_TRUTH_FROM,
+            None,
+            json!([assertion(
+                subject,
+                &format!("{FX}verifies"),
+                &format!("{FX}requirement-1")
+            )]),
+            Vec::new(),
+        ),
+    );
+    let quads = snapshot_quads(&store);
+    let assertion = find_assertion(&quads, &data);
+
+    assert_transform(
+        &store,
+        &config,
+        transform_arguments(
+            "t74-lifetime-retract",
+            LATE_RETRACT_AT,
+            LATE_TRUTH_FROM,
+            None,
+            json!([]),
+            vec![assertion.clone()],
+        ),
+    );
+
+    // Prove the seed really separates the two times on the retraction activity.
+    let quads = snapshot_quads(&store);
+    let retraction_activity = quads
+        .iter()
+        .filter(|quad| in_prov(quad) && quad.predicate.as_str() == PROV_INVALIDATED)
+        .find(|quad| matches!(&quad.object, Term::NamedNode(node) if node.as_str() == assertion))
+        .and_then(subject_iri)
+        .expect("the retraction names itself as the invalidating activity")
+        .to_owned();
+    assert_eq!(
+        literal_of(&quads, &retraction_activity, PROV_STARTED)
+            .expect("the retraction activity carries prov:startedAtTime")
+            .value(),
+        LATE_RETRACT_AT,
+        "record lifetime is the retraction's `at`, not the truth interval"
+    );
+    assert_eq!(
+        literal_of(&quads, &retraction_activity, TG_VALID_FROM)
+            .expect("the retraction activity copies the truth interval")
+            .value(),
+        LATE_TRUTH_FROM,
+        "the copied truth interval is still 2020-01-01"
+    );
+
+    let before = transform::current_quads(&store, READ_BETWEEN)
+        .expect("the historical view opens");
+    assert!(
+        before.contains(&data),
+        "the retraction is dated {LATE_RETRACT_AT}; a read at {READ_BETWEEN} must still see the \
+         assertion current, never apply the retraction retroactively: {before:?}"
+    );
+
+    let after = transform::current_quads(&store, READ_AFTER).expect("the later view opens");
+    assert!(
+        !after.contains(&data),
+        "after its record lifetime ({LATE_RETRACT_AT}) the retraction does apply: {after:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// #74 item 3: lapsed and retracted query rows are returned, marked in the fact text with the
+// same vocabulary `trace` uses (`[stale: …]`, `[retracted: …]`); never silently current.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_lapsed_query_fact_is_returned_with_a_stale_marker_in_its_text() {
+    let (store, digest) = loaded_store();
+    let config = config(&digest);
+    let subject = "urn:ex:t74-lapsed-marked";
+    let data = data_quad(subject, &format!("{FX}verifies"), &format!("{FX}requirement-1"));
+
+    assert_transform(
+        &store,
+        &config,
+        transform_arguments(
+            "t74-lapsed-marked",
+            AT,
+            LAPSED_FROM,
+            Some(LAPSED_TO),
+            json!([assertion(
+                subject,
+                &format!("{FX}verifies"),
+                &format!("{FX}requirement-1")
+            )]),
+            Vec::new(),
+        ),
+    );
+    let quads = snapshot_quads(&store);
+    let assertion = find_assertion(&quads, &data);
+    assert_statement_interval(&quads, &assertion, LAPSED_FROM, Some(LAPSED_TO));
+
+    let envelope = query(&store, &config, "verifies", "requirement-1");
+    assert_ok(&envelope, "a lapsed row is still returned");
+    let facts = fact_texts(&envelope);
+    assert_eq!(facts.len(), 1, "one row, one fact: {envelope}");
+    assert!(
+        facts[0].contains("[stale:"),
+        "§3.3: a lapsed fact is marked in its own text with the `[stale: …]` vocabulary trace \
+         uses, not silently presented as current: {facts:?}"
+    );
+}
+
+#[test]
+fn a_retracted_query_fact_is_returned_with_a_retracted_marker_in_its_text() {
+    let (store, digest) = loaded_store();
+    let config = config(&digest);
+    let subject = "urn:ex:t74-retracted-marked";
+    let data = data_quad(subject, &format!("{FX}verifies"), &format!("{FX}requirement-1"));
+
+    assert_transform(
+        &store,
+        &config,
+        transform_arguments(
+            "t74-retracted-marked-assert",
+            AT,
+            VALID_FROM,
+            Some(VALID_TO),
+            json!([assertion(
+                subject,
+                &format!("{FX}verifies"),
+                &format!("{FX}requirement-1")
+            )]),
+            Vec::new(),
+        ),
+    );
+    let quads = snapshot_quads(&store);
+    let assertion = find_assertion(&quads, &data);
+
+    assert_transform(
+        &store,
+        &config,
+        transform_arguments(
+            "t74-retracted-marked-retract",
+            RETRACT_AT,
+            RETRACT_AT,
+            None,
+            json!([]),
+            vec![assertion],
+        ),
+    );
+
+    let envelope = query(&store, &config, "verifies", "requirement-1");
+    assert_eq!(
+        envelope["status"], "ok",
+        "§3.3: a retracted row is still returned, not dropped into no_results: {envelope}"
+    );
+    let facts = fact_texts(&envelope);
+    assert_eq!(facts.len(), 1, "one row, one fact: {envelope}");
+    assert!(
+        facts[0].contains("[retracted:"),
+        "§3.3: a retracted fact carries the `[retracted: …]` vocabulary in its own text, matching \
+         trace, never silently current: {facts:?}"
     );
 }
