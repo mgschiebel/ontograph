@@ -3,20 +3,23 @@
 //! Contract under test: `graph_rag::pack::load_pack(dir, &store)` runs
 //! manifest -> path safety -> size/SHA-256 verify of every payload before any
 //! parse -> parse verified bytes -> resolve imports to entries or refusals ->
-//! topological order with cycle detection -> one commit. No socket or DNS path
-//! exists.
+//! topological order with cycle detection -> one commit that also writes the
+//! #66 digest binding into `urn:graph:provenance`. No socket or DNS path exists.
 //!
 //! Error classes are asserted by `PackErrorKind`, never by matching prose; the
 //! prose is only checked where the spec names what the failure must say (the
-//! IRI, the file, both digests).
+//! IRI, the file, both digests). Media taxonomy is #65: non-Turtle entries are
+//! `UnsupportedMediaType`, remote/unpinned import IRIs are `RemoteReference`;
+//! the loader does not claim to observe `SERVICE` (#46).
 
 mod support;
 
+use graph_rag::model::{Literal, NamedNode, Quad, Term};
 use graph_rag::pack::{LoadedPack, PackError, PackErrorKind, load_pack};
-use graph_rag::store::{MemoryStore, Store};
+use graph_rag::store::{MemoryStore, RedbStore, Store};
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
-use std::path::Path;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 use support::{Entry, build_pack, sha256_hex};
@@ -25,6 +28,12 @@ const NS: &str = "https://pack.example/ns#";
 const ONTOLOGY: &str = "https://pack.example/a.ttl";
 const DEPENDENCY: &str = "https://pack.example/b.ttl";
 const OWL_IMPORTS: &str = "http://www.w3.org/2002/07/owl#imports";
+
+// #66: the per-graph digest binding lives in the provenance graph.
+const PROVENANCE: &str = "urn:graph:provenance";
+const DEFAULT_GRAPH: &str = "urn:graph:default";
+const PROV_DERIVED_FROM: &str = "http://www.w3.org/ns/prov#wasDerivedFrom";
+const PROV_VALUE: &str = "http://www.w3.org/ns/prov#value";
 
 const CYCLE_A: &str = "https://pack.example/cycle-a.ttl";
 const CYCLE_B: &str = "https://pack.example/cycle-b.ttl";
@@ -44,14 +53,14 @@ fn memory() -> MemoryStore {
     MemoryStore::open(Path::new("memory")).expect("in-memory store")
 }
 
-fn load_ok(dir: &Path, store: &MemoryStore) -> LoadedPack {
+fn load_ok<S: Store>(dir: &Path, store: &S) -> LoadedPack {
     match load_pack(dir, store) {
         Ok(loaded) => loaded,
         Err(error) => panic!("pack should load: {error}"),
     }
 }
 
-fn load_err(dir: &Path, store: &MemoryStore) -> PackError {
+fn load_err<S: Store>(dir: &Path, store: &S) -> PackError {
     match load_pack(dir, store) {
         Ok(_) => panic!("pack should have been refused"),
         Err(error) => error,
@@ -83,22 +92,73 @@ fn assert_sha256(value: &str) {
     );
 }
 
-fn quads(store: &MemoryStore) -> Vec<graph_rag::model::Quad> {
+fn quads(store: &MemoryStore) -> Vec<Quad> {
     store.snapshot().expect("snapshot").quads().expect("quads")
 }
 
+/// IRI comparison is string comparison (#36 seam: `NamedNode::as_str`), never
+/// `Term`/`NamedOrBlankNode` `Display`, whose Turtle spelling may include `<…>`.
+fn named(iri: &str) -> NamedNode {
+    NamedNode::new(iri).expect("test IRI is absolute")
+}
+
+fn object_iri(term: &Term) -> Option<&str> {
+    match term {
+        Term::NamedNode(node) => Some(node.as_str()),
+        _ => None,
+    }
+}
+
+fn subject_is(quad: &Quad, iri: &str) -> bool {
+    quad.subject == named(iri).into()
+}
+
 fn has_subject(store: &MemoryStore, subject: &str) -> bool {
-    quads(store)
-        .iter()
-        .any(|quad| quad.subject.to_string() == subject)
+    quads(store).iter().any(|quad| subject_is(quad, subject))
 }
 
 fn has_import(store: &MemoryStore, source: &str, target: &str) -> bool {
     quads(store).iter().any(|quad| {
-        quad.subject.to_string() == source
+        subject_is(quad, source)
             && quad.predicate.as_str() == OWL_IMPORTS
-            && quad.object.to_string() == target
+            && object_iri(&quad.object) == Some(target)
     })
+}
+
+fn store_dir(tag: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "graph-rag-pack-store-{tag}-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    dir
+}
+
+fn pack_iri(hex: &str) -> String {
+    format!("urn:graph:pack:{hex}")
+}
+
+/// The two #66 binding quads, in `urn:graph:provenance`: default graph derived
+/// from the content-addressed pack, whose `prov:value` is the prefixed digest.
+fn binding_quads(digest: &str) -> [Quad; 2] {
+    [
+        Quad::new(
+            named(DEFAULT_GRAPH),
+            named(PROV_DERIVED_FROM),
+            named(&pack_iri(digest)),
+            named(PROVENANCE),
+        ),
+        Quad::new(
+            named(&pack_iri(digest)),
+            named(PROV_VALUE),
+            Literal::new_simple_literal(format!("sha256:{digest}")),
+            named(PROVENANCE),
+        ),
+    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -359,46 +419,52 @@ fx:alpha a fx:Thing .
 }
 
 // ---------------------------------------------------------------------------
-// AC: SERVICE and remote @context are refused by IRI.
-//
-// Neither can be seen inside Turtle, so the reference arrives as a non-Turtle
-// pack entry; the entry IRI is the refused IRI. See the report's ambiguity note.
+// AC (#65): the loader accepts Turtle/SHACL only. Any other media type is
+// `UnsupportedMediaType`; `RemoteReference` is reserved for an entry or
+// `owl:imports` IRI naming a remote/unpinned resource. The loader cannot
+// observe `SERVICE`/remote `@context`, so it does not claim to (#46).
 // ---------------------------------------------------------------------------
 
 #[test]
-fn sparql_service_entry_is_refused_by_iri() {
-    let endpoint = "https://sparql.example/endpoint";
-    let mut service = Entry::turtle(endpoint, "payloads/service.rq", "");
-    service.media_type = "application/sparql-query";
-    service.content = "SELECT * WHERE { SERVICE <https://sparql.example/endpoint> { ?s ?p ?o } }";
-    let pack = build_pack(&[service], &[]);
+fn non_turtle_entries_are_refused_as_unsupported_media_type() {
+    // A JSON-LD entry stands in for a remote @context; a SPARQL query entry
+    // would carry SERVICE, but the loader only sees the media type.
+    let cases = [
+        (
+            "application/ld+json",
+            "payloads/context.jsonld",
+            r#"{"@context":"https://schema.org/"}"#,
+        ),
+        (
+            "application/sparql-query",
+            "payloads/service.rq",
+            "SELECT * WHERE { SERVICE <https://sparql.example/endpoint> { ?s ?p ?o } }",
+        ),
+    ];
 
-    let store = memory();
-    let error = load_err(pack.dir(), &store);
-    assert_eq!(error.kind(), PackErrorKind::RemoteReference, "{error}");
-    assert!(
-        error.to_string().contains(endpoint),
-        "the refusal must name the IRI: {error}"
-    );
-    assert_nothing_committed(&store);
-}
+    for (media_type, path, content) in cases {
+        let iri = format!("https://pack.example/{path}");
+        let entry = Entry {
+            iri: &iri,
+            path,
+            media_type,
+            content,
+        };
+        let pack = build_pack(&[entry], &[]);
 
-#[test]
-fn remote_jsonld_context_entry_is_refused_by_iri() {
-    let context = "https://schema.org/";
-    let mut remote_context = Entry::turtle(context, "payloads/context.jsonld", "");
-    remote_context.media_type = "application/ld+json";
-    remote_context.content = r#"{"@context":"https://schema.org/"}"#;
-    let pack = build_pack(&[remote_context], &[]);
-
-    let store = memory();
-    let error = load_err(pack.dir(), &store);
-    assert_eq!(error.kind(), PackErrorKind::RemoteReference, "{error}");
-    assert!(
-        error.to_string().contains(context),
-        "the refusal must name the IRI: {error}"
-    );
-    assert_nothing_committed(&store);
+        let store = memory();
+        let error = load_err(pack.dir(), &store);
+        assert_eq!(
+            error.kind(),
+            PackErrorKind::UnsupportedMediaType,
+            "non-Turtle media type {media_type} must be an unsupported-media refusal: {error}"
+        );
+        assert!(
+            error.to_string().contains(&iri),
+            "the refusal must name the entry IRI {iri}: {error}"
+        );
+        assert_nothing_committed(&store);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -439,6 +505,116 @@ fn every_ingested_graph_records_the_pack_digest() {
 }
 
 // ---------------------------------------------------------------------------
+// AC (#66): the digest binding is committed with the data into
+// `urn:graph:provenance` and is still readable after a reopen.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn pack_digest_binding_is_committed_and_survives_reopen() {
+    let pack = build_pack(&[Entry::turtle(ONTOLOGY, "payloads/a.ttl", A_TTL)], &[]);
+    let digest = pack.manifest_digest();
+    let dir = store_dir("digest-reopen");
+    let expected = binding_quads(&digest);
+
+    {
+        let store = RedbStore::open(&dir).expect("redb store");
+        let loaded = load_ok(pack.dir(), &store);
+        assert_eq!(loaded.pack_digest, digest);
+        assert_eq!(
+            loaded.commit.version, 1,
+            "binding and data share one commit"
+        );
+
+        let snapshot = store.snapshot().expect("snapshot");
+        for quad in &expected {
+            assert!(
+                snapshot.contains(quad).expect("contains"),
+                "the load must commit the #66 digest binding into <{PROVENANCE}> (predicate {})",
+                quad.predicate.as_str()
+            );
+        }
+    }
+
+    // Reopen: the binding is store state, not a transient `LoadedPack` field.
+    let reopened = RedbStore::open(&dir).expect("reopen");
+    let snapshot = reopened.snapshot().expect("snapshot");
+    for quad in &expected {
+        assert!(
+            snapshot.contains(quad).expect("contains"),
+            "the digest binding must survive a reopen"
+        );
+    }
+    drop(reopened);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// AC (#66): the same digest reloads as a no-op; a different digest for the
+// same graph is refused with nothing committed.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn reloading_the_same_digest_is_an_idempotent_no_op() {
+    let pack = build_pack(&[Entry::turtle(ONTOLOGY, "payloads/a.ttl", A_TTL)], &[]);
+    let dir = store_dir("digest-reload");
+    let store = RedbStore::open(&dir).expect("redb store");
+
+    let first = load_ok(pack.dir(), &store);
+    let version = store.commit_version().expect("version");
+    let before = store.snapshot().expect("snapshot").quads().expect("quads");
+
+    let second = load_ok(pack.dir(), &store);
+    assert_eq!(
+        second.commit.version, first.commit.version,
+        "reloading the same digest must not allocate a new commit version"
+    );
+    assert_eq!(store.commit_version().expect("version"), version);
+    assert_eq!(
+        store.snapshot().expect("snapshot").quads().expect("quads"),
+        before,
+        "reloading the same digest must not change the store"
+    );
+
+    drop(store);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_different_digest_for_the_same_graph_is_refused_with_nothing_committed() {
+    let first_pack = build_pack(&[Entry::turtle(ONTOLOGY, "payloads/a.ttl", A_TTL)], &[]);
+    let dir = store_dir("digest-mismatch");
+    let store = RedbStore::open(&dir).expect("redb store");
+    load_ok(first_pack.dir(), &store);
+
+    let version = store.commit_version().expect("version");
+    let before = store.snapshot().expect("snapshot").quads().expect("quads");
+
+    // Same entry IRI (the graph), different manifest bytes (the pack digest).
+    let changed = format!("{A_TTL}fx:gamma a fx:Thing .\n");
+    let second_pack = build_pack(&[Entry::turtle(ONTOLOGY, "payloads/a.ttl", &changed)], &[]);
+    assert_ne!(
+        first_pack.manifest_digest(),
+        second_pack.manifest_digest(),
+        "the second pack must have a different digest"
+    );
+
+    let _refusal = load_err(second_pack.dir(), &store);
+    assert_eq!(
+        store.commit_version().expect("version"),
+        version,
+        "a refused rebind must not commit"
+    );
+    assert_eq!(
+        store.snapshot().expect("snapshot").quads().expect("quads"),
+        before,
+        "a refused rebind must leave the store untouched"
+    );
+
+    drop(store);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
 // Path safety: an entry may not escape the pack directory.
 // ---------------------------------------------------------------------------
 
@@ -461,11 +637,53 @@ fn entry_path_escaping_the_pack_is_refused() {
 }
 
 // ---------------------------------------------------------------------------
-// AC: no socket or DNS call during load. The load runs in a fresh network
-// namespace (`unshare -r -n`), so any network use would fail the load.
+// Path safety: lexical checks are not enough; a symlink that resolves outside
+// the pack must be refused after canonicalisation, before verification.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn symlink_payload_escaping_the_pack_is_refused() {
+    let pack = build_pack(&[Entry::turtle(ONTOLOGY, "payloads/a.ttl", A_TTL)], &[]);
+    let outside = pack
+        .dir()
+        .parent()
+        .expect("temp parent")
+        .join("outside.ttl");
+    // The target verifies: same bytes, same size and digest. Only the resolved
+    // path is unsafe, so a loader without canonicalisation would ingest it.
+    fs::write(&outside, A_TTL).expect("outside payload");
+    let payload = pack.payload("payloads/a.ttl");
+    fs::remove_file(&payload).expect("remove payload");
+    std::os::unix::fs::symlink(&outside, &payload).expect("symlink payload to outside file");
+
+    let store = memory();
+    let error = load_err(pack.dir(), &store);
+    assert_eq!(
+        error.kind(),
+        PackErrorKind::UnsafePath,
+        "a symlink payload resolving outside the pack must be unsafe: {error}"
+    );
+    assert_nothing_committed(&store);
+}
+
+// ---------------------------------------------------------------------------
+// AC: no socket or DNS call during load. A fresh network namespace alone is
+// not proof (#29 §5.2): glibc still reaches the host's systemd-resolved over
+// its unix socket. The run therefore also enters a mount namespace, masks the
+// resolver socket over /dev/null, and asserts the mask is effective (the path
+// is a character device and DNS genuinely fails) before loading.
 // ---------------------------------------------------------------------------
 
 const CHILD_DIR: &str = "GRAPH_RAG_PACK_CHILD_DIR";
+const RESOLVER_SOCKET: &str = "/run/systemd/resolve/io.systemd.Resolve";
+
+const MASK_SCRIPT: &str = concat!(
+    "resolver=/run/systemd/resolve/io.systemd.Resolve; ",
+    "if [ -e \"$resolver\" ]; then ",
+    "mount --bind /dev/null \"$resolver\" || { echo 'cannot mask the resolver socket' >&2; exit 97; }; ",
+    "fi; ",
+    "exec \"$0\" \"$@\""
+);
 
 #[test]
 fn offline_child_loads_pack_without_network() {
@@ -473,6 +691,29 @@ fn offline_child_loads_pack_without_network() {
         // Only meaningful when re-executed by the test below.
         return;
     };
+
+    // Control: the resolver socket must actually be masked. Without this the
+    // network namespace can false-pass while DNS still resolves via the host.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if let Ok(metadata) = fs::metadata(RESOLVER_SOCKET) {
+            assert!(
+                metadata.file_type().is_char_device(),
+                "{RESOLVER_SOCKET} is not masked over /dev/null; the offline check cannot pass"
+            );
+        }
+    }
+
+    // Control: a hostname must not resolve. `getaddrinfo` is the path a loader
+    // would take if it dereferenced an import.
+    let dns = ("example.com", 443)
+        .to_socket_addrs()
+        .map(|addrs| addrs.collect::<Vec<_>>());
+    assert!(
+        !matches!(&dns, Ok(addrs) if !addrs.is_empty()),
+        "DNS still resolves inside the masked namespace; the mask is not effective: {dns:?}"
+    );
 
     let unreachable = TcpStream::connect_timeout(
         &SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
@@ -494,11 +735,11 @@ fn offline_child_loads_pack_without_network() {
 }
 
 #[test]
-fn no_socket_or_dns_call_during_load_inside_a_network_namespace() {
+fn no_socket_or_dns_call_during_load_inside_a_masked_namespace() {
     let pack = build_pack(&[Entry::turtle(ONTOLOGY, "payloads/a.ttl", A_TTL)], &[]);
     let exe = std::env::current_exe().expect("test binary path");
     let output = Command::new("unshare")
-        .args(["-r", "-n", "--"])
+        .args(["-r", "-n", "-m", "sh", "-c", MASK_SCRIPT])
         .arg(&exe)
         .args([
             "--exact",
@@ -509,17 +750,16 @@ fn no_socket_or_dns_call_during_load_inside_a_network_namespace() {
         .output()
         .map_err(|error| {
             format!(
-                "the offline check needs `unshare -r -n` (util-linux): {error}; \
-                 mask the resolver socket or run the suite in a network namespace"
+                "the offline check needs `unshare -r -n -m` (util-linux) for its mount namespace: {error}"
             )
         })
-        .expect("network namespace");
+        .expect("network + mount namespace");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
-        "offline load failed inside the network namespace:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        "offline load failed inside the masked namespace:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
         stdout.contains("OFFLINE_CHILD_LOAD_OK"),
