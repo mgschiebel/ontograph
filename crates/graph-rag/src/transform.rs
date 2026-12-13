@@ -56,8 +56,8 @@ pub struct Transform<'a> {
     pub client_id: &'a str,
     pub expected_head: Option<u64>,
     pub policy: &'a str,
-    /// `prov:startedAtTime`; creation entries use it as `since`; modification entries use
-    /// `valid_from`/`valid_to` as their entry interval.
+    /// `prov:startedAtTime`: the record lifetime every entry's applicability dates from.
+    /// `valid_from`/`valid_to` are the assertion's truth interval; the activity copies them.
     pub at: &'a str,
     pub valid_from: &'a str,
     pub valid_to: Option<&'a str>,
@@ -249,8 +249,6 @@ fn fold_assertions(quads: &[&Quad], at: &str) -> Vec<FoldedAssertion> {
     #[derive(Default)]
     struct Activity<'a> {
         started: Option<&'a str>,
-        valid_from: Option<&'a str>,
-        valid_to: Option<&'a str>,
         order: u64,
         entries: Vec<(&'a str, bool)>,
     }
@@ -268,16 +266,6 @@ fn fold_assertions(quads: &[&Quad], at: &str) -> Vec<FoldedAssertion> {
             PROV_STARTED => {
                 if let Term::Literal(literal) = &q.object {
                     info.started = Some(literal.value());
-                }
-            }
-            TG_VALID_FROM => {
-                if let Term::Literal(literal) = &q.object {
-                    info.valid_from = Some(literal.value());
-                }
-            }
-            TG_VALID_TO => {
-                if let Term::Literal(literal) = &q.object {
-                    info.valid_to = Some(literal.value());
                 }
             }
             TG_HEAD_VERSION => {
@@ -303,22 +291,6 @@ fn fold_assertions(quads: &[&Quad], at: &str) -> Vec<FoldedAssertion> {
         })
         .filter_map(|q| subject_iri(&q.subject))
         .collect();
-
-    // An assertion's creating activity: a `generated` link from a different activity is a
-    // modification entry, not a creation.
-    let mut created_by: HashMap<&str, &str> = HashMap::new();
-    for q in quads {
-        if q.predicate.as_str() != PROV_GENERATED_BY {
-            continue;
-        }
-        let (Some(subject), Term::NamedNode(activity)) = (subject_iri(&q.subject), &q.object)
-        else {
-            continue;
-        };
-        if statements.contains(subject) {
-            created_by.insert(subject, activity.as_str());
-        }
-    }
 
     #[derive(Default)]
     struct Statement {
@@ -354,28 +326,21 @@ fn fold_assertions(quads: &[&Quad], at: &str) -> Vec<FoldedAssertion> {
 
     struct Entry<'a> {
         since: &'a str,
-        until: Option<&'a str>,
         order: u64,
         generated: bool,
     }
 
+    // Every entry, creation or modification, applies from the activity's record lifetime
+    // (`prov:startedAtTime`). The activity's `urn:tg:validFrom`/`validTo` copy is the
+    // assertion's truth interval, never the entry's applicability (ADR-0005 item 2).
     let mut entries: HashMap<&str, Vec<Entry<'_>>> = HashMap::new();
-    for (activity, info) in &activity_info {
+    for info in activity_info.values() {
         for (target, generated) in &info.entries {
-            let creating = *generated && created_by.get(target) == Some(activity);
-            let (since, until) = if creating {
-                // A creation entry starts when it is written and is open-ended; the activity's
-                // `validFrom`/`validTo` is the assertion's truth interval, not the entry interval.
-                (info.started, None)
-            } else {
-                (info.valid_from.or(info.started), info.valid_to)
-            };
-            let Some(since) = since else {
+            let Some(since) = info.started else {
                 continue;
             };
             entries.entry(target).or_default().push(Entry {
                 since,
-                until,
                 order: info.order,
                 generated: *generated,
             });
@@ -389,7 +354,7 @@ fn fold_assertions(quads: &[&Quad], at: &str) -> Vec<FoldedAssertion> {
         };
         let latest = entries
             .iter()
-            .filter(|entry| entry.since <= at && entry.until.is_none_or(|until| at < until))
+            .filter(|entry| entry.since <= at)
             .max_by_key(|entry| (entry.since, entry.order));
         let (current, order) = latest.map_or((false, 0), |entry| (entry.generated, entry.order));
         let quad = match (

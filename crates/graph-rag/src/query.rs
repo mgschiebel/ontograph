@@ -146,7 +146,13 @@ pub struct QueryConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub bindings: Vec<(String, Term)>,
+    /// The row's selected citation: its rank key and the citation a caller pins.
     pub citation: Citation,
+    /// One citation per `(graph, extractionTrust)` the row's support was read from
+    /// (ADR-0005 item 5). `citation` is the first of these.
+    pub citations: Vec<Citation>,
+    /// Any supporting citation's validity has lapsed at the read time.
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -599,7 +605,8 @@ pub(crate) fn execute_dyn(
     let mut ranked = Vec::new();
     for solution in solutions {
         let specificity = ranking::specificity(&solution.support, &hierarchy);
-        let (citation, asserted_at) = cite(&solution.support, &data, &provenance, &folded)?;
+        let (citation, citations, asserted_at) =
+            cite(&solution.support, &data, &provenance, &folded)?;
         let key = ranking::RankKey {
             current: ranking::is_current(&citation.validity, &read_time),
             asserted_at,
@@ -607,8 +614,12 @@ pub(crate) fn execute_dyn(
         };
         ranked.push((
             Row {
+                stale: citations
+                    .iter()
+                    .any(|citation| !ranking::is_current(&citation.validity, &read_time)),
                 bindings: solution.bindings.into_iter().collect(),
                 citation,
+                citations,
             },
             key,
         ));
@@ -1146,21 +1157,36 @@ fn effective_boolean_value(term: &Term) -> bool {
 /// current.
 pub(crate) type AssertionStatus = HashMap<String, (bool, u64)>;
 
+/// The row's selected citation, every distinct `(graph, extractionTrust)` its support needs, and
+/// the selected assertion's creation time. Selection is the first support quad the store can
+/// cite; the split is the same one `describe` makes (ADR-0005 item 5).
 fn cite(
     support: &[Quad],
     data: &[Quad],
     provenance: &[Quad],
     assertions: &AssertionStatus,
-) -> Result<(Citation, Option<String>), QueryError> {
+) -> Result<(Citation, Vec<Citation>, Option<String>), QueryError> {
     let mut support = support.to_vec();
     if support.is_empty() {
         support = data.to_vec();
     }
     support.sort_by_key(quad_key);
     let mut first_error = None;
+    let mut found: Vec<Citation> = Vec::new();
+    let mut asserted_at = None;
     for quad in &support {
         match citation_with_time(quad, provenance, assertions) {
-            Ok(found) => return Ok(found),
+            Ok((citation, time)) => {
+                if found.is_empty() {
+                    asserted_at = time;
+                }
+                if !found.iter().any(|existing| {
+                    existing.graph == citation.graph
+                        && existing.extraction_trust == citation.extraction_trust
+                }) {
+                    found.push(citation);
+                }
+            }
             Err(error) => {
                 if first_error.is_none() {
                     first_error = Some(error);
@@ -1168,13 +1194,16 @@ fn cite(
             }
         }
     }
-    Err(first_error.unwrap_or_else(|| {
-        QueryError::new(
-            QueryErrorKind::Uncited,
-            "row has no store quad to cite",
-            None,
-        )
-    }))
+    let Some(primary) = found.first().cloned() else {
+        return Err(first_error.unwrap_or_else(|| {
+            QueryError::new(
+                QueryErrorKind::Uncited,
+                "row has no store quad to cite",
+                None,
+            )
+        }));
+    };
+    Ok((primary, found, asserted_at))
 }
 
 pub(crate) fn citation_for(

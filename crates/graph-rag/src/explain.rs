@@ -9,11 +9,9 @@
 use crate::describe::term_text;
 use crate::model::{GraphName, NamedNode, Quad, Term};
 use crate::query::{
-    AssertionStatus, QueryError, QueryErrorKind, citation_for, graph_text, now_rfc3339, store_error,
+    AssertionStatus, QueryError, QueryErrorKind, citation_for, now_rfc3339, store_error,
 };
-use crate::response::{
-    Citation, Completeness, ExtractionTrust, Fact, Status, ToolResponse, Validity,
-};
+use crate::response::{Citation, Completeness, ExtractionTrust, Fact, Status, ToolResponse};
 use crate::store::Store;
 use crate::trace;
 use crate::transform;
@@ -41,7 +39,7 @@ const TG_APPROVES: &str = "urn:tg:approves";
 /// # Errors
 /// `QueryErrorKind::Store` when no snapshot can be read; `QueryErrorKind::Unsupported` when the
 /// arguments name no unique subject; `QueryErrorKind::Uncited` when a fact cannot be cited
-/// (except an approval, which borrows the approved assertion's graph binding, §ADR-0004).
+/// (ADR-0004; an approval is cited from the graph its own data quad lives in).
 pub fn explain(
     store: &dyn Store,
     iri: Option<&str>,
@@ -49,7 +47,16 @@ pub fn explain(
 ) -> Result<ToolResponse, QueryError> {
     match (iri, from) {
         (Some(iri), None) => explain_iri(store, iri),
-        (None, Some(from)) => trace::trace(store, Some(from), None),
+        (None, Some(from)) => {
+            let response = trace::trace(store, Some(from), None)?;
+            // `trace` calls an existing entity with no sanctioned path `no_path`; `explain`
+            // reserves that for a real gap and answers `no_results` when the entity is unknown.
+            if response.status == Status::NoPath && !has_entity(store, from)? {
+                Ok(empty())
+            } else {
+                Ok(response)
+            }
+        }
         (Some(_), Some(_)) => Err(refusal(
             "explain takes either `iri` or `from`, not both",
             "pass `{\"iri\": \"<iri>\"}` for a node or assertion, or `{\"from\": \"<iri>\"}` for a path",
@@ -59,6 +66,19 @@ pub fn explain(
             "pass `{\"iri\": \"<iri>\"}` for a node or assertion, or `{\"from\": \"<iri>\"}` for a path",
         )),
     }
+}
+
+/// Whether any data graph mentions `iri` as a subject or object.
+fn has_entity(store: &dyn Store, iri: &str) -> Result<bool, QueryError> {
+    let node = Term::NamedNode(named(iri));
+    let provenance =
+        GraphName::NamedNode(NamedNode::new(PROVENANCE_GRAPH).expect("static IRI is absolute"));
+    let snapshot = store.snapshot().map_err(store_error)?;
+    let quads = snapshot.quads().map_err(store_error)?;
+    Ok(quads.iter().any(|quad| {
+        quad.graph_name != provenance
+            && (Term::from(quad.subject.clone()) == node || quad.object == node)
+    }))
 }
 
 fn explain_iri(store: &dyn Store, iri: &str) -> Result<ToolResponse, QueryError> {
@@ -152,8 +172,6 @@ fn record(provenance: &[Quad], assertion: &str) -> Option<Record> {
             _ => None,
         },
         trust: field(TG_EXTRACTION_TRUST)
-            // shortcut: explain reads the statement's trust literal itself; #62 makes it a
-            // general citation/fact field. Upgrade when #62 lands.
             .and_then(|term| match term {
                 Term::Literal(literal) => Some(literal.value().to_owned()),
                 _ => None,
@@ -184,7 +202,10 @@ fn explain_assertion(
     let Some(found) = record(provenance, iri) else {
         return Ok(empty());
     };
-    let citation = citation_for(&data_quad(&found), provenance, assertions)?;
+    let Some(data) = data_quad(&found) else {
+        return Ok(empty());
+    };
+    let citation = citation_for(&data, provenance, assertions)?;
     let mut facts = Vec::new();
     let mut citations = Vec::new();
 
@@ -226,19 +247,12 @@ fn explain_assertion(
         let Some(approval_record) = record(provenance, &approval) else {
             continue;
         };
-        // The approval lives in `urn:graph:provenance`, which has no pack binding; borrow the
-        // approved assertion's digest rather than refusing the whole explanation as uncited
-        // (ADR-0004 graph-level binding).
-        let approval_citation = Citation {
-            graph: graph_text(&approval_record.graph),
-            assertor: approval_record.assertor.clone(),
-            validity: Validity {
-                from: approval_record.valid_from.clone(),
-                to: approval_record.valid_to.clone(),
-            },
-            pack_digest: citation.pack_digest.clone(),
-            extraction_trust: approval_record.trust,
+        // ADR-0005 item 3: the approval's data quad is cited from the graph it asserts into,
+        // never from the approved assertion's graph binding.
+        let Some(approval_data) = data_quad(&approval_record) else {
+            continue;
         };
+        let approval_citation = citation_for(&approval_data, provenance, assertions)?;
         facts.push(Fact {
             text: format!(
                 "{} <{}> {} [approval assertion {}; {}; generated by {}]",
@@ -314,7 +328,10 @@ fn explain_node(
         let Some(found) = record(provenance, &assertion.iri) else {
             continue;
         };
-        let citation = citation_for(quad, provenance, assertions)?;
+        let Some(data) = data_quad(&found) else {
+            continue;
+        };
+        let citation = citation_for(&data, provenance, assertions)?;
         facts.push(Fact {
             text: statement_text(&found),
             extraction_trust: found.trust,
@@ -384,20 +401,19 @@ fn validity_text(record: &Record) -> String {
 }
 
 /// Reconstruct the data quad a reified assertion describes, to reuse the one citation selector.
-fn data_quad(record: &Record) -> Quad {
+fn data_quad(record: &Record) -> Option<Quad> {
     let subject = match &record.subject {
         Term::NamedNode(node) => NamedOrBlankNode::NamedNode(node.clone()),
         Term::BlankNode(node) => NamedOrBlankNode::BlankNode(node.clone()),
-        // A literal subject is not a valid RDF statement; the record is malformed and must not
-        // produce an invented citation.
-        Term::Literal(_) => NamedOrBlankNode::NamedNode(named("urn:tg:invalid-subject")),
+        // A literal subject is not an RDF statement; a malformed record yields no citation.
+        Term::Literal(_) => return None,
     };
-    Quad::new(
+    Some(Quad::new(
         subject,
         record.predicate.clone(),
         record.object.clone(),
         record.graph.clone(),
-    )
+    ))
 }
 
 fn subject_is(quad: &Quad, iri: &NamedNode) -> bool {
