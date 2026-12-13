@@ -165,6 +165,7 @@ fn pack_citation(graph: &str, digest: &str) -> Citation {
             to: None,
         },
         pack_digest: format!("sha256:{digest}"),
+        extraction_trust: ExtractionTrust::Curated,
     }
 }
 

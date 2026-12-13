@@ -75,6 +75,7 @@ fn rich_response() -> ToolResponse {
                 to: None,
             },
             pack_digest: PACK_DIGEST.into(),
+            extraction_trust: ExtractionTrust::Curated,
         }],
         path: vec![
             "pack:Invoice".into(),
@@ -238,6 +239,7 @@ fn citations_carry_graph_assertor_validity_and_pack_digest() {
             to: None,
         },
         pack_digest: PACK_DIGEST.into(),
+        extraction_trust: ExtractionTrust::Curated,
     };
 
     let value = serde_json::to_value(&citation).unwrap();

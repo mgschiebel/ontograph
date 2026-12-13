@@ -7,6 +7,7 @@
 
 use crate::model::{GraphName, Literal, NamedNode, Quad, Term};
 use crate::policy::{PolicyHook, PolicyOutcome, Violation};
+use crate::response::ExtractionTrust;
 use crate::store::{Store, StoreError, TransformRequest};
 use oxrdf::{BlankNode, NamedOrBlankNode};
 use std::collections::{HashMap, HashSet};
@@ -40,6 +41,7 @@ const TG_ASSERT_COUNT: &str = "urn:tg:assertCount";
 const TG_RETRACT_COUNT: &str = "urn:tg:retractCount";
 const TG_VALID_FROM: &str = "urn:tg:validFrom";
 const TG_VALID_TO: &str = "urn:tg:validTo";
+const TG_EXTRACTION_TRUST: &str = "urn:tg:extractionTrust";
 const TG_VIOLATION: &str = "urn:tg:violation";
 const TG_VIOLATION_TYPE: &str = "urn:tg:Violation";
 const TG_SHAPE: &str = "urn:tg:shape";
@@ -99,6 +101,16 @@ pub fn commit<S: Store + ?Sized>(
     policy: &dyn PolicyHook,
     transform: &Transform<'_>,
 ) -> Result<Committed, TransformError> {
+    commit_with_trust(store, policy, transform, ExtractionTrust::Curated)
+}
+
+/// `commit` with an explicit extraction trust, written on every assertion statement.
+pub fn commit_with_trust<S: Store + ?Sized>(
+    store: &S,
+    policy: &dyn PolicyHook,
+    transform: &Transform<'_>,
+    trust: ExtractionTrust,
+) -> Result<Committed, TransformError> {
     let checked = TransformRequest {
         add: transform.assert,
         retract: &[],
@@ -127,7 +139,14 @@ pub fn commit<S: Store + ?Sized>(
     let mut assertions = Vec::with_capacity(transform.assert.len());
     for quad in transform.assert {
         let assertion = format!("urn:assertion:{}", mint_ulid());
-        push_statement(&mut add, &assertion, quad, transform.actor, &activity);
+        push_statement(
+            &mut add,
+            &assertion,
+            quad,
+            transform.actor,
+            &activity,
+            trust,
+        );
         add.push(prov_quad(
             &activity,
             PROV_GENERATED,
@@ -397,7 +416,14 @@ fn in_prov_graph(q: &Quad) -> bool {
     q.graph_name == GraphName::NamedNode(nn(PROV_GRAPH))
 }
 
-fn push_statement(add: &mut Vec<Quad>, assertion: &str, quad: &Quad, actor: &str, activity: &str) {
+fn push_statement(
+    add: &mut Vec<Quad>,
+    assertion: &str,
+    quad: &Quad,
+    actor: &str,
+    activity: &str,
+    trust: ExtractionTrust,
+) {
     add.push(prov_quad(
         assertion,
         RDF_TYPE,
@@ -428,6 +454,11 @@ fn push_statement(add: &mut Vec<Quad>, assertion: &str, quad: &Quad, actor: &str
         assertion,
         PROV_GENERATED_BY,
         Term::NamedNode(nn(activity)),
+    ));
+    add.push(prov_quad(
+        assertion,
+        TG_EXTRACTION_TRUST,
+        simple(trust.as_str()),
     ));
 }
 

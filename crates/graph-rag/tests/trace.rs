@@ -58,7 +58,9 @@ use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy}
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
 use graph_rag::page::{PageConfig, PageStore};
-use graph_rag::response::{Citation, Validity, PAGE_CAP_BYTES, STATE_HANDLE_TTL_SECONDS};
+use graph_rag::response::{
+    Citation, ExtractionTrust, Validity, PAGE_CAP_BYTES, STATE_HANDLE_TTL_SECONDS,
+};
 use graph_rag::store::{MemoryStore, Store, TransformRequest};
 use graph_rag::tools::{ToolRequest, service_registry};
 use graph_rag::transport::{self, usable_payload_bytes};
@@ -394,6 +396,7 @@ fn pack_citation(digest: &str) -> Citation {
             to: None,
         },
         pack_digest: format!("sha256:{digest}"),
+        extraction_trust: ExtractionTrust::Curated,
     }
 }
 

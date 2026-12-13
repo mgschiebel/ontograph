@@ -92,6 +92,7 @@ fn every_fact_carries_extraction_trust() {
                 to: None,
             },
             pack_digest: "sha256:00".into(),
+            extraction_trust: ExtractionTrust::Curated,
         }],
         path: vec![],
         ontology_terms: vec!["urn:ex:Thing".into()],

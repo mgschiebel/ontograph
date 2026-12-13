@@ -101,12 +101,17 @@ pub fn describe(store: &dyn Store, term: &str) -> Result<ToolResponse, QueryErro
                     .map(|quad| quad.predicate.as_str().to_owned()),
             );
             support.extend(statements.iter().map(|quad| (*quad).clone()));
+            let trust = match statements.first() {
+                Some(quad) => citation_for(quad, &provenance, &assertions)?.extraction_trust,
+                None => ExtractionTrust::Curated,
+            };
             facts.push(fact(
                 statements
                     .iter()
                     .map(|quad| statement_text(quad))
                     .collect::<Vec<_>>()
                     .join(" ; "),
+                trust,
             ));
         }
         return Ok(envelope(
@@ -137,7 +142,15 @@ pub fn describe(store: &dyn Store, term: &str) -> Result<ToolResponse, QueryErro
             }
         }
         let support: Vec<Quad> = uses.iter().map(|quad| (*quad).clone()).collect();
-        let facts = uses.iter().map(|quad| fact(statement_text(quad))).collect();
+        let facts = uses
+            .iter()
+            .map(|quad| {
+                Ok(fact(
+                    statement_text(quad),
+                    citation_for(quad, &provenance, &assertions)?.extraction_trust,
+                ))
+            })
+            .collect::<Result<Vec<_>, QueryError>>()?;
         return Ok(envelope(
             Status::Ok,
             facts,
@@ -172,10 +185,10 @@ fn is_property_kind(kind: &str) -> bool {
     )
 }
 
-fn fact(text: String) -> Fact {
+fn fact(text: String, extraction_trust: ExtractionTrust) -> Fact {
     Fact {
         text,
-        extraction_trust: ExtractionTrust::Curated,
+        extraction_trust,
     }
 }
 
