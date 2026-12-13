@@ -127,7 +127,7 @@ pub fn commit<S: Store + ?Sized>(
     let mut assertions = Vec::with_capacity(transform.assert.len());
     for quad in transform.assert {
         let assertion = format!("urn:assertion:{}", mint_ulid());
-        push_statement(&mut add, &assertion, quad, transform.actor, &activity);
+        push_statement(&mut add, &assertion, quad, &activity, transform);
         add.push(prov_quad(
             &activity,
             PROV_GENERATED,
@@ -397,7 +397,13 @@ fn in_prov_graph(q: &Quad) -> bool {
     q.graph_name == GraphName::NamedNode(nn(PROV_GRAPH))
 }
 
-fn push_statement(add: &mut Vec<Quad>, assertion: &str, quad: &Quad, actor: &str, activity: &str) {
+fn push_statement(
+    add: &mut Vec<Quad>,
+    assertion: &str,
+    quad: &Quad,
+    activity: &str,
+    transform: &Transform<'_>,
+) {
     add.push(prov_quad(
         assertion,
         RDF_TYPE,
@@ -422,8 +428,22 @@ fn push_statement(add: &mut Vec<Quad>, assertion: &str, quad: &Quad, actor: &str
     add.push(prov_quad(
         assertion,
         PROV_ATTRIBUTED_TO,
-        Term::NamedNode(nn(actor)),
+        Term::NamedNode(nn(transform.actor)),
     ));
+    // shortcut: #61 owns the statement-side validity write for every transform; this minimal write
+    // keeps service-written assertions dated where `citation_for` reads it (ADR-0005 §2).
+    add.push(prov_quad(
+        assertion,
+        TG_VALID_FROM,
+        typed(transform.valid_from, XSD_DATETIME),
+    ));
+    if let Some(valid_to) = transform.valid_to {
+        add.push(prov_quad(
+            assertion,
+            TG_VALID_TO,
+            typed(valid_to, XSD_DATETIME),
+        ));
+    }
     add.push(prov_quad(
         assertion,
         PROV_GENERATED_BY,
