@@ -246,8 +246,19 @@ fn citations_carry_graph_assertor_validity_and_pack_digest() {
     let object = value.as_object().expect("citation is a JSON object");
     assert_eq!(
         sorted_keys(object),
-        ["assertor", "graph", "packDigest", "validity"],
-        "all four citation fields are on the wire"
+        [
+            "assertor",
+            "extractionTrust",
+            "graph",
+            "packDigest",
+            "validity"
+        ],
+        "all five citation fields are on the wire"
+    );
+    assert_eq!(
+        object["extractionTrust"],
+        json!("curated"),
+        "the citation carries its assertion's extraction trust"
     );
 
     let validity = object["validity"]
