@@ -4,12 +4,15 @@
 //! implies: the module `graph_rag::describe` with one function, following `discover`:
 //!
 //! ```ignore
-//! pub fn describe(store: &dyn Store, term: &str) -> Result<ToolResponse, StoreError>;
+//! pub fn describe(store: &dyn Store, term: &str) -> Result<ToolResponse, QueryError>;
 //! ```
 //!
 //! `term` is the absolute IRI the manifest publishes (prefixed-name resolution is not part of
-//! this slice). Store failures are `StoreError`; "the graph knows nothing about this term" is
-//! an answer, never an error.
+//! this slice). The error is the query path's typed error, so a tool can tell the two apart: a
+//! store failure is `QueryErrorKind::Store`, and data the store cannot cite is
+//! `QueryErrorKind::Uncited`, naming the graph (ADR-0004). `describe` never answers `ok` with
+//! facts and zero citations. "The graph knows nothing about this term" is an answer, never an
+//! error.
 //!
 //! The envelope mapping the tests require (§3.3). A describe result *is* a tool result, so it
 //! arrives in the shared envelope rather than a private shape:
@@ -20,25 +23,31 @@
 //!   predicate. This is the "deep view" the compact manifest deliberately omits.
 //! - `ontology_terms`: the properties attached to a class (the predicates its instances use),
 //!   or the domain/range classes of a predicate.
-//! - `citations`: the graph-level pack citation of the data graph the facts were read from
+//! - `citations`: the graph-level pack citation of each data graph the facts were read from
 //!   (ADR-0004: `graph`, pack entity as assertor, open validity, bound digest). One citation
-//!   per cited graph, not one per fact; a graph with no binding contributes none rather than an
-//!   invented digest.
+//!   per cited graph, not one per fact; a graph with no binding is `Uncited`, naming the graph,
+//!   never an invented digest and never an uncited `ok` (ADR-0004, `query::execute`).
 //! - `completeness`: `total_matches` is the count (instances for a class, uses for a
 //!   predicate), `returned` the facts, so a bounded result can be marked partial from counts.
+//!
+//! Facts are read from the current assertion view (ADR-0003 / #35): an assertion retracted at
+//! the read's time is neither counted nor cited, and its row leaves the current view.
 //!
 //! Extraction trust is `curated`: pack statements are supplied, not derived by the service
 //! (GLOSSARY: extraction is what the service derives).
 //!
-//! The last test is the AC-3 guard and is green today: `describe` must stay the deep view
-//! while the discover manifest stays a couple of KiB with no per-term ontology in it.
+//! The discover-manifest test is the AC-3 guard and is green today: `describe` must stay the
+//! deep view while the manifest stays a couple of KiB with no per-term ontology in it.
 
 use graph_rag::describe::describe;
-use graph_rag::discover::{discover, DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, discover};
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
-use graph_rag::pack::{load_pack, LoadedPack};
+use graph_rag::pack::{LoadedPack, load_pack};
+use graph_rag::policy::{PolicyHook, PolicyOutcome};
+use graph_rag::query::QueryErrorKind;
 use graph_rag::response::{Citation, ExtractionTrust, Status, ToolResponse, Validity};
 use graph_rag::store::{MemoryStore, Store, TransformRequest};
+use graph_rag::transform::{Committed, Transform, commit as commit_transform};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -46,6 +55,9 @@ const FX: &str = "https://graph-rag.example/t37/pack#";
 const DEFAULT_GRAPH: &str = "urn:graph:default";
 const RDFS_LABEL: &str = "http://www.w3.org/2000/01/rdf-schema#label";
 const PACK_IRI_PREFIX: &str = "urn:graph:pack:";
+const ACTOR: &str = "did:example:t47-agent";
+const T0: &str = "2026-01-01T00:00:00Z";
+const T1: &str = "2026-01-02T00:00:00Z";
 
 // ---------------------------------------------------------------------------
 // Fixtures and helpers
@@ -100,6 +112,42 @@ fn commit(store: &MemoryStore, add: &[Quad], transform_id: &str) {
             transform_id,
         })
         .expect("test data commits");
+}
+
+/// One policy hook for the #35 assertions below; policy behaviour is #8's.
+struct Allow;
+
+impl PolicyHook for Allow {
+    fn check(&self, _: &TransformRequest<'_>) -> PolicyOutcome {
+        PolicyOutcome::Allow
+    }
+}
+
+/// One #35 transform against the current head, so a per-quad assertion exists to retract.
+fn commit_assertion(
+    store: &MemoryStore,
+    add: &[Quad],
+    retract: &[&str],
+    client_id: &str,
+    at: &str,
+) -> Committed {
+    commit_transform(
+        store,
+        &Allow,
+        &Transform {
+            actor: ACTOR,
+            client_id,
+            expected_head: Some(store.commit_version().expect("head version")),
+            policy: "fail",
+            at,
+            valid_from: at,
+            valid_to: None,
+            assert: add,
+            retract,
+            reinstate: &[],
+        },
+    )
+    .expect("the test transform commits")
 }
 
 fn describe_term(store: &MemoryStore, term_iri: &str) -> ToolResponse {
@@ -373,7 +421,7 @@ fn describe_result_carries_the_shared_envelope() {
 }
 
 // ---------------------------------------------------------------------------
-// AC 4: works against the memory backend, with or without a loaded pack.
+// AC 4: the memory backend answers through the same reader; an unbound graph refuses.
 // ---------------------------------------------------------------------------
 
 fn memory_store_with_ontology() -> MemoryStore {
@@ -423,44 +471,73 @@ fn memory_store_with_ontology() -> MemoryStore {
 }
 
 #[test]
-fn describe_answers_from_the_memory_backend_without_a_pack() {
-    // AC 4: the memory backend is not a pack; describe still answers from what the store holds,
-    // and cites nothing rather than inventing a graph binding (ADR-0004).
+fn describe_refuses_uncited_data_from_an_unbound_graph() {
+    // AC 4 + ADR-0004: the memory backend answers through the same reader, so data with no pack
+    // binding and no current per-quad assertion cannot be cited. That is the typed `Uncited`
+    // refusal the query path gives, naming the graph — never `ok` with facts and no citation.
     let store = memory_store_with_ontology();
-    let invoice = "urn:ex:Invoice";
-    let amount = "urn:ex:amount";
 
-    let class = describe_term(&store, invoice);
-    assert_eq!(class.status, Status::Ok);
-    assert_complete_count(&class, 3);
-    assert_eq!(class.facts.len(), 3, "one fact per instance of the class");
-    let text = fact_text(&class);
-    for instance in ["inv-1", "inv-2", "inv-3"] {
-        assert!(
-            text.contains(instance),
-            "every instance is reported, not just the first: {text}"
-        );
-    }
-    for property in [amount, RDFS_LABEL] {
-        assert!(
-            class.ontology_terms.contains(&property.to_owned()),
-            "the class lists the properties its instances use, including <{property}>: {:?}",
-            class.ontology_terms
-        );
-    }
+    let error = describe(&store, "urn:ex:Invoice")
+        .expect_err("uncited data must be refused, not presented as an uncited `ok`");
+
+    assert_eq!(error.kind(), QueryErrorKind::Uncited);
     assert!(
-        class.citations.is_empty(),
-        "the memory backend graph has no pack binding, so there is no pack citation to give: {:?}",
-        class.citations
+        error.to_string().contains(DEFAULT_GRAPH),
+        "the refusal must name the graph that has no binding: {error}"
     );
+}
 
-    let predicate = describe_term(&store, amount);
-    assert_eq!(predicate.status, Status::Ok);
-    assert_complete_count(&predicate, 3);
+// ---------------------------------------------------------------------------
+// Guard (ADR-0003/#35): retracted `Transform` rows leave the current view, so describe must
+// not count them out of the physical snapshot nor cite a stale per-quad assertion.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_retracted_transform_assertion_is_neither_counted_nor_cited() {
+    let (store, loaded) = load_fixture();
+
+    // A statement the pack does not carry (the pack has `fx:test-1 fx:verifies fx:story-1`),
+    // written through the #35 path into the pack's own bound graph, then retracted. Retraction
+    // never deletes the row, so only the current-view fold can hide it.
+    let asserted = commit_assertion(
+        &store,
+        &[data_quad(
+            &iri("test-1"),
+            &iri("verifies"),
+            named(&iri("requirement-1")),
+        )],
+        &[],
+        "t47-assert",
+        T0,
+    );
+    let assertion = asserted.assertions[0].clone();
+    commit_assertion(&store, &[], &[assertion.as_str()], "t47-retract", T1);
+
+    let response = describe_term(&store, &iri("verifies"));
+
+    assert_eq!(
+        response.status,
+        Status::Ok,
+        "the predicate is still declared and still used by the pack"
+    );
+    assert_complete_count(&response, 1);
+    let text = fact_text(&response);
     assert!(
-        predicate.ontology_terms.contains(&invoice.to_owned()),
-        "the predicate reports its rdfs:domain class: {:?}",
-        predicate.ontology_terms
+        !text.contains("requirement-1"),
+        "the retracted statement left the current view, so it is not described: {text}"
+    );
+    assert_eq!(
+        response.citations,
+        vec![pack_citation(DEFAULT_GRAPH, &loaded.pack_digest)],
+        "the surviving pack row cites the graph binding, not the retracted assertion"
+    );
+    assert!(
+        response
+            .citations
+            .iter()
+            .all(|citation| citation.assertor != ACTOR),
+        "no stale per-quad citation from the retracted assertion: {:?}",
+        response.citations
     );
 }
 
