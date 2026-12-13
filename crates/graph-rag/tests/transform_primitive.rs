@@ -5,8 +5,8 @@
 //! ```text
 //! Transform<'a> {
 //!     actor: &'a str, client_id: &'a str, expected_head: Option<u64>, policy: &'a str,
-//!     at: &'a str,                 // prov:startedAtTime; date of every generated/invalidated entry
-//!     valid_from: &'a str, valid_to: Option<&'a str>,  // assertion validity (urn:tg: interim)
+//!     at: &'a str,                 // prov:startedAtTime; date of an assertion-creating entry
+//!     valid_from: &'a str, valid_to: Option<&'a str>,  // urn:tg: interval (interim)
 //!     assert: &'a [Quad],          // one new assertion identity per quad
 //!     retract: &'a [&'a str],      // assertion IRIs; adds prov:invalidated, never deletes
 //!     reinstate: &'a [&'a str],    // assertion IRIs; adds prov:generated (a reverse)
@@ -17,19 +17,42 @@
 //! current_quads(store: &S, at: &str) -> Result<Vec<Quad>, TransformError>  // #35 as-of rule
 //! ```
 //!
+//! **Per-entry since/until.** The settled #35 reversibility extension makes each modification an
+//! immutable dated entry. A transform that retracts or reinstates an existing assertion is that
+//! modification's entry: the entry is applicable when `valid_from <= T` and (`valid_to` is absent
+//! or `T < valid_to`), and `valid_to` is recorded on its activity. The latest applicable entry by
+//! `(valid_from, commit order)` decides: `generated` is current, `invalidated` stale. A lapsed
+//! entry stops applying, so the previous entry decides again — no reverse transform required.
+//! On an assertion-creating transform the same fields are the assertion's **truth** interval;
+//! they are recorded on the creating activity and are never read as the creation entry's since
+//! (that is `at`). The two intervals stay separate: a retraction never rewrites the assertion's
+//! validity and the assertion's validity never dates the modification.
+//!
+//! **Provenance trust.** `current_quads` reads statement records and activities only from
+//! `urn:graph:provenance`. A user quad in a data graph typed `rdf:Statement` or `prov:Activity`,
+//! with fabricated `rdf:subject` / `prov:generated` links, cannot enter the current view.
+//!
+//! **Warn.** A `warn` outcome commits and records every violation: the activity has one
+//! `urn:tg:violation` link per violation to a record carrying `urn:tg:shape` and `urn:tg:detail`
+//! (interim vocabulary; #32 settles it).
+//!
 //! The adapter is generic over [`Store`]; nothing here names redb or its internals.
 //!
-//! `kill -9` durability is *not* tested here: it needs the redb `Durability::Immediate`
-//! substrate and the crash points already owned by #27/#30. At this seam the testable claim is
-//! narrower and is pinned by `one_store_commit_carries_the_data_quads_and_the_activity`.
+//! **Explicit delegation.** `kill -9` durability and no-partial-state are owned by the store
+//! substrate (#27 `Durability::Immediate`, its seven crash points, `validate()` clean; #30's
+//! atomicity gate), not by this service seam. What this suite pins is the seam precondition:
+//! exactly one `commit_transform` call per transform, nothing reaching the store before policy
+//! allows it, no use of the store's retract parameter, and a failed CAS/duplicate leaving the head
+//! and quad set unchanged. The process-kill evidence belongs to the substrate's gate.
 
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::policy::{PolicyHook, PolicyOutcome, Violation};
 use graph_rag::store::{
     Commit, MemoryStore, RedbStore, Snapshot, Store, StoreError, TransformRequest,
 };
-use graph_rag::transform::{commit, current_quads, Committed, Transform, TransformError};
+use graph_rag::transform::{Committed, Transform, TransformError, commit, current_quads};
 use oxrdf::NamedOrBlankNode;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -63,6 +86,11 @@ const TG_ASSERT_COUNT: &str = "urn:tg:assertCount";
 const TG_RETRACT_COUNT: &str = "urn:tg:retractCount";
 const TG_VALID_FROM: &str = "urn:tg:validFrom";
 const TG_VALID_TO: &str = "urn:tg:validTo";
+// Interim violation record shape; #32 settles the final vocabulary.
+const TG_VIOLATION: &str = "urn:tg:violation";
+const TG_VIOLATION_TYPE: &str = "urn:tg:Violation";
+const TG_SHAPE: &str = "urn:tg:shape";
+const TG_DETAIL: &str = "urn:tg:detail";
 
 const PROV_GRAPH: &str = "urn:graph:provenance";
 const DEFAULT_GRAPH: &str = "urn:graph:default";
@@ -93,6 +121,11 @@ fn quad(s: &str, p: &str, o: &str) -> Quad {
         Term::NamedNode(nn(o)),
         GraphName::DefaultGraph,
     )
+}
+
+/// A quad in a named graph with an arbitrary object term.
+fn quad_term(s: &str, p: &str, o: Term, graph: &str) -> Quad {
+    Quad::new(nn(s), nn(p), o, GraphName::NamedNode(nn(graph)))
 }
 
 /// A two-hop fixture edge; every scenario writes this one.
@@ -188,14 +221,11 @@ fn store_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// `urn:assertion:` + a 26-character Crockford-base32 ULID (digits and uppercase letters).
+/// `urn:assertion:` + a 26-character Crockford-base32 ULID (I, L, O and U are excluded).
 fn is_assertion_iri(iri: &str) -> bool {
-    iri.strip_prefix("urn:assertion:").is_some_and(|id| {
-        id.len() == 26
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'A'..=b'Z').contains(&b))
-    })
+    const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    iri.strip_prefix("urn:assertion:")
+        .is_some_and(|id| id.len() == 26 && id.bytes().all(|b| CROCKFORD.contains(&b)))
 }
 
 fn assertion_transform<'a>(
@@ -645,7 +675,7 @@ fn no_rdf_12_triple_terms_are_written() {
             expected_head: Some(1),
             policy: "fail",
             at: T1,
-            valid_from: T0,
+            valid_from: T1,
             valid_to: None,
             assert: &[],
             retract: &retract,
@@ -744,7 +774,7 @@ fn retraction_is_a_dated_invalidated_annotation_and_never_deletes_the_data_quad(
             expected_head: Some(1),
             policy: "fail",
             at: T1,
-            valid_from: T0,
+            valid_from: T1,
             valid_to: None,
             assert: &[],
             retract: &retract,
@@ -810,7 +840,7 @@ fn reverse_is_a_dated_generated_annotation_and_makes_the_assertion_current_again
             expected_head: Some(1),
             policy: "fail",
             at: T1,
-            valid_from: T0,
+            valid_from: T1,
             valid_to: None,
             assert: &[],
             retract: &retract,
@@ -829,7 +859,7 @@ fn reverse_is_a_dated_generated_annotation_and_makes_the_assertion_current_again
             expected_head: Some(2),
             policy: "fail",
             at: T2,
-            valid_from: T0,
+            valid_from: T2,
             valid_to: None,
             assert: &[],
             retract: &[],
@@ -896,7 +926,7 @@ fn current_state_at_a_read_time_is_the_latest_applicable_entry() {
             expected_head: Some(1),
             policy: "fail",
             at: T1,
-            valid_from: T0,
+            valid_from: T1,
             valid_to: None,
             assert: &[],
             retract: &retract,
@@ -914,7 +944,7 @@ fn current_state_at_a_read_time_is_the_latest_applicable_entry() {
             expected_head: Some(2),
             policy: "fail",
             at: T2,
-            valid_from: T0,
+            valid_from: T2,
             valid_to: None,
             assert: &[],
             retract: &[],
@@ -969,7 +999,7 @@ fn entries_with_the_same_since_resolve_by_commit_order_and_all_entries_are_kept(
             expected_head: Some(1),
             policy: "fail",
             at: T1,
-            valid_from: T0,
+            valid_from: T1,
             valid_to: None,
             assert: &[],
             retract: &retract,
@@ -987,7 +1017,7 @@ fn entries_with_the_same_since_resolve_by_commit_order_and_all_entries_are_kept(
             expected_head: Some(2),
             policy: "fail",
             at: T1,
-            valid_from: T0,
+            valid_from: T1,
             valid_to: None,
             assert: &[],
             retract: &[],
@@ -1012,7 +1042,7 @@ fn entries_with_the_same_since_resolve_by_commit_order_and_all_entries_are_kept(
             expected_head: Some(3),
             policy: "fail",
             at: T1,
-            valid_from: T0,
+            valid_from: T1,
             valid_to: None,
             assert: &[],
             retract: &retract_again,
@@ -1078,7 +1108,7 @@ fn one_data_quad_with_two_assertion_identities_stays_current_while_one_assertion
             expected_head: Some(2),
             policy: "fail",
             at: T2,
-            valid_from: T0,
+            valid_from: T2,
             valid_to: None,
             assert: &[],
             retract: &retract_alice,
@@ -1104,7 +1134,7 @@ fn one_data_quad_with_two_assertion_identities_stays_current_while_one_assertion
             expected_head: Some(3),
             policy: "fail",
             at: T3,
-            valid_from: T0,
+            valid_from: T3,
             valid_to: None,
             assert: &[],
             retract: &retract_bob,
@@ -1149,7 +1179,7 @@ fn the_record_chain_and_the_current_state_survive_reopen_on_redb() {
                 expected_head: Some(1),
                 policy: "fail",
                 at: T1,
-                valid_from: T0,
+                valid_from: T1,
                 valid_to: None,
                 assert: &[],
                 retract: &retract,
@@ -1167,7 +1197,7 @@ fn the_record_chain_and_the_current_state_survive_reopen_on_redb() {
                 expected_head: Some(2),
                 policy: "fail",
                 at: T2,
-                valid_from: T0,
+                valid_from: T2,
                 valid_to: None,
                 assert: &[],
                 retract: &[],
@@ -1212,4 +1242,501 @@ fn the_record_chain_and_the_current_state_survive_reopen_on_redb() {
 
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------- #43 review: per-entry intervals
+
+#[test]
+fn a_modification_entry_carries_its_own_since_and_until_and_current_reads_use_them() {
+    let store = MemoryStore::open(Path::new(".")).expect("memory store opens");
+    let quads = [data()];
+    let asserted = commit(
+        &store,
+        &Allow,
+        &assertion_transform(ALICE, "req-1", Some(0), T0, &quads),
+    )
+    .expect("the assertion commits");
+    let statement = asserted.assertions[0].clone();
+    let retract = [statement.as_str()];
+
+    let retracted = commit(
+        &store,
+        &Allow,
+        &Transform {
+            actor: ALICE,
+            client_id: "req-2",
+            expected_head: Some(1),
+            policy: "fail",
+            at: T1,
+            valid_from: T0_30,
+            valid_to: Some(T2),
+            assert: &[],
+            retract: &retract,
+            reinstate: &[],
+        },
+    )
+    .expect("the retraction entry commits");
+
+    let view = snapshot_quads(&store);
+    assert_eq!(
+        value(&view, &retracted.activity, TG_VALID_FROM),
+        Some(dt(T0_30)),
+        "the modification entry records its own since, not the assertion's validFrom"
+    );
+    assert_eq!(
+        value(&view, &retracted.activity, TG_VALID_TO),
+        Some(dt(T2)),
+        "the modification entry records its own until"
+    );
+    assert_eq!(
+        value(&view, &asserted.activity, TG_VALID_TO),
+        None,
+        "the assertion's truth interval is separate and untouched"
+    );
+    assert_eq!(
+        value(&view, &statement, TG_VALID_TO),
+        None,
+        "the entry interval is written on the entry, not on the assertion"
+    );
+
+    let current = |at: &str| {
+        current_quads(&store, at)
+            .expect("current view")
+            .contains(&quads[0])
+    };
+    assert!(
+        current(T0),
+        "before the retraction entry starts, the assertion is current"
+    );
+    assert!(
+        !current(T0_30),
+        "the entry's own since starts the retraction, before its commit time"
+    );
+    assert!(
+        !current(T1_30),
+        "inside the closed entry interval the assertion is stale"
+    );
+    assert!(
+        current(T2),
+        "at the entry's until the entry has lapsed: current again"
+    );
+    assert!(
+        current(T2_30),
+        "after the entry lapses the assertion is current without a reverse"
+    );
+
+    assert_eq!(
+        activities(&view).len(),
+        2,
+        "no reverse activity was needed to bring the assertion back"
+    );
+    assert!(
+        view.iter().any(|q| q == &quads[0]),
+        "the lapsed retraction still never deletes the data quad"
+    );
+}
+
+#[test]
+fn the_assertion_truth_interval_does_not_set_the_creation_entry_date() {
+    let store = MemoryStore::open(Path::new(".")).expect("memory store opens");
+    let quads = [data()];
+
+    // The assertion claims truth from T0 but its entry is written at T1.
+    let asserted = commit(
+        &store,
+        &Allow,
+        &Transform {
+            actor: ALICE,
+            client_id: "req-1",
+            expected_head: Some(0),
+            policy: "fail",
+            at: T1,
+            valid_from: T0,
+            valid_to: None,
+            assert: &quads,
+            retract: &[],
+            reinstate: &[],
+        },
+    )
+    .expect("the assertion commits");
+
+    let view = snapshot_quads(&store);
+    assert_eq!(
+        value(&view, &asserted.activity, TG_VALID_FROM),
+        Some(dt(T0)),
+        "the creating activity still records the assertion's truth start"
+    );
+    assert!(
+        !current_quads(&store, T0_30)
+            .expect("current view before the commit")
+            .contains(&quads[0]),
+        "the entry begins when it is written, not at the claimed truth start"
+    );
+    assert!(
+        current_quads(&store, T1_30)
+            .expect("current view after the commit")
+            .contains(&quads[0]),
+        "the assertion is current from its entry date"
+    );
+}
+
+#[test]
+fn entries_with_different_intervals_resolve_as_of_before_and_after_each_entry() {
+    let store = MemoryStore::open(Path::new(".")).expect("memory store opens");
+    let quads = [data()];
+    let asserted = commit(
+        &store,
+        &Allow,
+        &assertion_transform(ALICE, "req-1", Some(0), T0, &quads),
+    )
+    .expect("the assertion commits");
+    let statement = asserted.assertions[0].clone();
+
+    let retract = [statement.as_str()];
+    commit(
+        &store,
+        &Allow,
+        &Transform {
+            actor: ALICE,
+            client_id: "req-2",
+            expected_head: Some(1),
+            policy: "fail",
+            at: T1,
+            valid_from: T1,
+            valid_to: Some(T3),
+            assert: &[],
+            retract: &retract,
+            reinstate: &[],
+        },
+    )
+    .expect("the retraction entry commits");
+
+    let reinstate = [statement.as_str()];
+    commit(
+        &store,
+        &Allow,
+        &Transform {
+            actor: BOB,
+            client_id: "req-3",
+            expected_head: Some(2),
+            policy: "fail",
+            at: T2,
+            valid_from: T2,
+            valid_to: Some(T2_30),
+            assert: &[],
+            retract: &[],
+            reinstate: &reinstate,
+        },
+    )
+    .expect("the reverse entry commits");
+
+    let current = |at: &str| {
+        current_quads(&store, at)
+            .expect("current view")
+            .contains(&quads[0])
+    };
+    assert!(current(T0_30), "only the creation entry applies");
+    assert!(!current(T1_30), "the retraction entry applies until T3");
+    assert!(
+        current(T2),
+        "the reverse entry, later since, applies from T2"
+    );
+    assert!(
+        !current(T2_30),
+        "the reverse entry has lapsed while the retraction entry still applies"
+    );
+    assert!(
+        current(T3_30),
+        "the retraction entry has lapsed too: the creation entry decides again"
+    );
+
+    let view = snapshot_quads(&store);
+    assert_eq!(
+        activities(&view).len(),
+        3,
+        "each interval belongs to its own immutable entry"
+    );
+}
+
+// ---------------------------------------------------------------- #43 review: provenance trust
+
+#[test]
+fn a_user_quad_typed_as_provenance_in_a_data_graph_cannot_fabricate_a_current_quad() {
+    let store = MemoryStore::open(Path::new(".")).expect("memory store opens");
+    let quads = [data()];
+    commit(
+        &store,
+        &Allow,
+        &assertion_transform(ALICE, "req-1", Some(0), T0, &quads),
+    )
+    .expect("the genuine assertion commits");
+
+    const DATA_GRAPH: &str = "urn:graph:data";
+    let fake_statement = "urn:ex:malloryStatement";
+    let fake_activity = "urn:ex:malloryActivity";
+    let leaked = quad_term(
+        "urn:ex:mallory",
+        "urn:ex:knows",
+        Term::NamedNode(nn("urn:ex:trent")),
+        DATA_GRAPH,
+    );
+    let forged = [
+        quad_term(
+            fake_statement,
+            RDF_TYPE,
+            Term::NamedNode(nn(RDF_STATEMENT)),
+            DATA_GRAPH,
+        ),
+        quad_term(
+            fake_statement,
+            RDF_SUBJECT,
+            Term::NamedNode(nn("urn:ex:mallory")),
+            DATA_GRAPH,
+        ),
+        quad_term(
+            fake_statement,
+            RDF_PREDICATE,
+            Term::NamedNode(nn("urn:ex:knows")),
+            DATA_GRAPH,
+        ),
+        quad_term(
+            fake_statement,
+            RDF_OBJECT,
+            Term::NamedNode(nn("urn:ex:trent")),
+            DATA_GRAPH,
+        ),
+        quad_term(
+            fake_statement,
+            DCTERMS_IS_PART_OF,
+            Term::NamedNode(nn(DATA_GRAPH)),
+            DATA_GRAPH,
+        ),
+        quad_term(
+            fake_activity,
+            RDF_TYPE,
+            Term::NamedNode(nn(PROV_ACTIVITY)),
+            DATA_GRAPH,
+        ),
+        quad_term(fake_activity, PROV_STARTED, dt(T0), DATA_GRAPH),
+        quad_term(fake_activity, TG_HEAD_VERSION, int(99), DATA_GRAPH),
+        quad_term(
+            fake_activity,
+            PROV_GENERATED,
+            Term::NamedNode(nn(fake_statement)),
+            DATA_GRAPH,
+        ),
+    ];
+
+    // The fabricated record is ordinary user data in a data graph, written through the store
+    // contract rather than the transform builder.
+    store
+        .commit_transform(&TransformRequest {
+            add: &forged,
+            retract: &[],
+            expected_head: Some(1),
+            transform_id: "forged-data",
+        })
+        .expect("the forged quads are stored as data");
+
+    let view = snapshot_quads(&store);
+    assert!(
+        forged.iter().all(|q| view.contains(q)),
+        "the forged statement and activity are physically present"
+    );
+
+    let current = current_quads(&store, T1_30).expect("current view");
+    assert!(
+        current.contains(&quads[0]),
+        "the genuine assertion is still current"
+    );
+    assert!(
+        !current.contains(&leaked),
+        "a user quad typed rdf:Statement/prov:Activity cannot fabricate a current quad"
+    );
+    assert_eq!(
+        current,
+        vec![quads[0].clone()],
+        "current_quads reads only urn:graph:provenance"
+    );
+}
+
+// ---------------------------------------------------------------- #43 review: warn record
+
+#[test]
+fn a_warn_outcome_commits_and_records_every_violation() {
+    let store = MemoryStore::open(Path::new(".")).expect("memory store opens");
+    let quads = [data()];
+    let mut transform = assertion_transform(ALICE, "req-1", Some(0), T0, &quads);
+    transform.policy = "warn";
+
+    let committed = commit(&store, &Warn, &transform).expect("a warn policy commits");
+    let view = snapshot_quads(&store);
+    assert!(view.iter().any(|q| q == &quads[0]), "warn commits the data");
+
+    let violations = values(&view, &committed.activity, TG_VIOLATION);
+    assert_eq!(
+        violations.len(),
+        1,
+        "the activity records one urn:tg:violation per violation"
+    );
+    let Term::BlankNode(record) = &violations[0] else {
+        panic!("expected a violation record node, got {:?}", violations[0]);
+    };
+    let subject = NamedOrBlankNode::BlankNode(record.clone());
+    let field = |predicate: &str| {
+        view.iter()
+            .find(|q| in_prov(q) && q.subject == subject && q.predicate.as_str() == predicate)
+            .map(|q| q.object.clone())
+    };
+    assert_eq!(
+        field(RDF_TYPE),
+        Some(Term::NamedNode(nn(TG_VIOLATION_TYPE))),
+        "the violation is typed"
+    );
+    assert_eq!(
+        field(TG_SHAPE),
+        Some(lit("urn:shape:Person")),
+        "the violation records the shape"
+    );
+    assert_eq!(
+        field(TG_DETAIL),
+        Some(lit("missing ex:name")),
+        "the violation records the detail"
+    );
+}
+
+// ---------------------------------------------------------------- #43 review: counts and IRIs
+
+#[test]
+fn multi_entry_transforms_record_assert_and_retract_counts_and_every_link() {
+    let store = MemoryStore::open(Path::new(".")).expect("memory store opens");
+    let first = [
+        data(),
+        quad("urn:ex:alice", "urn:ex:worksWith", "urn:ex:bob"),
+    ];
+    let asserted_a = commit(
+        &store,
+        &Allow,
+        &assertion_transform(ALICE, "req-1", Some(0), T0, &first),
+    )
+    .expect("two assertions commit");
+    let second = [
+        quad("urn:ex:carol", "urn:ex:knows", "urn:ex:dave"),
+        quad("urn:ex:carol", "urn:ex:worksWith", "urn:ex:dave"),
+    ];
+    let asserted_b = commit(
+        &store,
+        &Allow,
+        &assertion_transform(BOB, "req-2", Some(1), T1, &second),
+    )
+    .expect("two more assertions commit");
+
+    let third = [
+        quad("urn:ex:erin", "urn:ex:knows", "urn:ex:frank"),
+        quad("urn:ex:erin", "urn:ex:worksWith", "urn:ex:frank"),
+    ];
+    let retract = [
+        asserted_a.assertions[0].as_str(),
+        asserted_a.assertions[1].as_str(),
+    ];
+    let reinstate = [asserted_b.assertions[0].as_str()];
+    let mixed = commit(
+        &store,
+        &Allow,
+        &Transform {
+            actor: ALICE,
+            client_id: "req-3",
+            expected_head: Some(2),
+            policy: "fail",
+            at: T2,
+            valid_from: T2,
+            valid_to: None,
+            assert: &third,
+            retract: &retract,
+            reinstate: &reinstate,
+        },
+    )
+    .expect("a two-assert two-retract one-reinstate transform commits");
+
+    assert_eq!(
+        mixed.assertions.len(),
+        2,
+        "one new assertion identity per asserted quad"
+    );
+    let view = snapshot_quads(&store);
+    assert_eq!(
+        value(&view, &mixed.activity, TG_ASSERT_COUNT),
+        Some(int(2)),
+        "assertCount counts every assertion, not just the first"
+    );
+    assert_eq!(
+        value(&view, &mixed.activity, TG_RETRACT_COUNT),
+        Some(int(2)),
+        "retractCount counts every retraction, not just the first"
+    );
+    assert_eq!(
+        values(&view, &mixed.activity, PROV_INVALIDATED),
+        retract
+            .iter()
+            .map(|iri| Term::NamedNode(nn(iri)))
+            .collect::<Vec<_>>(),
+        "every retraction is an invalidated link"
+    );
+    let generated = values(&view, &mixed.activity, PROV_GENERATED);
+    assert_eq!(
+        generated.len(),
+        3,
+        "two new assertions plus one reinstatement are generated links"
+    );
+    for iri in &mixed.assertions {
+        assert!(
+            generated.contains(&Term::NamedNode(nn(iri))),
+            "the generated link for {iri} is recorded"
+        );
+    }
+    assert!(
+        generated.contains(&Term::NamedNode(nn(&asserted_b.assertions[0]))),
+        "the reinstatement is a generated link for an existing assertion"
+    );
+}
+
+#[test]
+fn a_batch_of_assertions_gets_unique_26_char_ulid_identities() {
+    let store = MemoryStore::open(Path::new(".")).expect("memory store opens");
+    let batch = [
+        data(),
+        quad("urn:ex:carol", "urn:ex:knows", "urn:ex:dave"),
+        quad("urn:ex:erin", "urn:ex:knows", "urn:ex:frank"),
+        quad("urn:ex:gina", "urn:ex:knows", "urn:ex:hank"),
+        quad("urn:ex:iris", "urn:ex:knows", "urn:ex:jane"),
+    ];
+    let committed = commit(
+        &store,
+        &Allow,
+        &assertion_transform(ALICE, "req-batch", Some(0), T0, &batch),
+    )
+    .expect("the batch commits");
+
+    assert_eq!(committed.assertions.len(), batch.len());
+    for iri in &committed.assertions {
+        assert!(
+            is_assertion_iri(iri),
+            "every assertion IRI is urn:assertion:<26-char ULID>, got {iri}"
+        );
+    }
+    let unique: HashSet<&String> = committed.assertions.iter().collect();
+    assert_eq!(
+        unique.len(),
+        batch.len(),
+        "every assertion in one batch gets a unique identity"
+    );
+
+    let view = snapshot_quads(&store);
+    for iri in &committed.assertions {
+        assert_eq!(
+            value(&view, iri, RDF_TYPE),
+            Some(Term::NamedNode(nn(RDF_STATEMENT))),
+            "the batch writes one statement record per assertion"
+        );
+    }
 }
