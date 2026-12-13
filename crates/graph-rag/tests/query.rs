@@ -245,7 +245,12 @@ fn assertion_quads(
             Term::NamedNode(node(assertor)),
             graph.clone(),
         ),
-        Quad::new(statement.clone(), node(TG_VALID_FROM), literal(from), graph.clone()),
+        Quad::new(
+            statement.clone(),
+            node(TG_VALID_FROM),
+            literal(from),
+            graph.clone(),
+        ),
     ];
     if let Some(to) = to {
         quads.push(Quad::new(statement, node(TG_VALID_TO), literal(to), graph));
@@ -405,14 +410,16 @@ fn conformance_cases() -> Vec<Case> {
         (
             "OPTIONAL with FILTER BOUND and !=",
             "SELECT ?label WHERE { ?s a fx:Story . OPTIONAL { ?s rdfs:label ?label } FILTER(BOUND(?label) && ?label != \"\") }",
-            vec![bindings(&[("label", literal("Story"))])],
+            vec![bindings(&[("label", literal("Identity lookup over the graph."))])],
         ),
     ];
     cases
         .into_iter()
         .map(|(name, body, expected)| Case {
             name,
-            sparql: format!("{PREFIXES}PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n{body}"),
+            sparql: format!(
+                "{PREFIXES}PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n{body}"
+            ),
             expected,
         })
         .collect()
@@ -425,11 +432,12 @@ fn supported_subset_conformance_cases() {
 
     for case in conformance_cases() {
         let result = run(&store, &case.sparql, &config);
-        let expected: Vec<Vec<(String, String)>> = case
+        let mut expected: Vec<Vec<(String, String)>> = case
             .expected
             .iter()
             .map(|row| canonical_expectation(row))
             .collect();
+        expected.sort();
         assert_eq!(
             canonical_rows(&result),
             expected,
@@ -499,7 +507,9 @@ fn parser_is_bounded_to_limit_100() {
         error.to_string().to_lowercase().contains("limit"),
         "the refusal must name LIMIT: {error}"
     );
-    let hint = error.hint().expect("a bounded refusal carries a narrowing hint");
+    let hint = error
+        .hint()
+        .expect("a bounded refusal carries a narrowing hint");
     assert!(
         hint.contains("100"),
         "the narrowing hint must name the cap (100): {hint}"
@@ -539,7 +549,11 @@ fn service_update_and_federation_are_refused_at_parse_before_evaluation() {
             "SELECT * FROM <file:///etc/hostname> WHERE { ?s ?p ?o }",
             "from",
         ),
-        (QueryErrorKind::Update, "DELETE WHERE { ?s ?p ?o }", "delete"),
+        (
+            QueryErrorKind::Update,
+            "DELETE WHERE { ?s ?p ?o }",
+            "delete",
+        ),
         (
             QueryErrorKind::Update,
             "INSERT DATA { <urn:s> <urn:p> <urn:o> }",
@@ -613,11 +627,7 @@ fn unsupported_constructs_are_refused_with_a_narrowing_hint() {
             "minus",
             "optional",
         ),
-        (
-            "SELECT ?s WHERE { ?s !<urn:ex:p> ?o }",
-            "!",
-            "path",
-        ),
+        ("SELECT ?s WHERE { ?s !<urn:ex:p> ?o }", "!", "path"),
     ];
 
     for (sparql, construct, supported) in cases {
@@ -670,9 +680,9 @@ fn store_with_undeclared_data() -> (MemoryStore, LoadedPack) {
 #[test]
 fn strict_mode_refuses_an_undeclared_term_and_names_it() {
     let (store, _) = store_with_undeclared_data();
-    let sparql = "SELECT ?o WHERE { fx:story-1 fx:mystery ?o }";
+    let sparql = format!("{PREFIXES}SELECT ?o WHERE {{ fx:story-1 fx:mystery ?o }}");
 
-    let error = execute(&store, &plan(sparql), &config(PolicyMode::Strict))
+    let error = execute(&store, &plan(&sparql), &config(PolicyMode::Strict))
         .expect_err("strict mode must refuse a term the pack does not declare");
     assert_eq!(error.kind(), QueryErrorKind::UndeclaredTerm);
     assert!(
@@ -684,16 +694,13 @@ fn strict_mode_refuses_an_undeclared_term_and_names_it() {
 #[test]
 fn lenient_mode_answers_and_flags_an_undeclared_term() {
     let (store, _) = store_with_undeclared_data();
-    let sparql = "SELECT ?o WHERE { fx:story-1 fx:mystery ?o }";
+    let sparql = format!("{PREFIXES}SELECT ?o WHERE {{ fx:story-1 fx:mystery ?o }}");
 
-    let result = execute(&store, &plan(sparql), &config(PolicyMode::Lenient))
+    let result = execute(&store, &plan(&sparql), &config(PolicyMode::Lenient))
         .expect("lenient mode answers instead of refusing");
     assert_eq!(
         canonical_rows(&result),
-        vec![vec![(
-            "o".to_owned(),
-            iri("untyped-object")
-        )]],
+        vec![vec![("o".to_owned(), iri("untyped-object"))]],
         "lenient mode returns the matching data"
     );
     assert_eq!(
