@@ -244,8 +244,9 @@ fn handle_request(
     }
 }
 
-/// `tools/call` by tool name: the `arguments` object is the handler's input. An unknown tool is
-/// a JSON-RPC error, and a handler that cannot answer is a typed per-frame error, not a drop.
+/// `tools/call` by tool name: the `arguments` object is the handler's input. A refusal is a
+/// result whose envelope carries `status: "refused"`; only a genuine fault is a typed per-frame
+/// error, never a drop. An unknown tool is a JSON-RPC error.
 fn call_tool(id: &Value, registry: &ToolRegistry<'_>, params: Option<&Value>) -> Value {
     let params = params.unwrap_or(&Value::Null);
     let Some(name) = params["name"].as_str() else {

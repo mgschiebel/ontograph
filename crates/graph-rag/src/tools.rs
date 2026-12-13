@@ -4,7 +4,7 @@
 
 use crate::describe;
 use crate::discover::PolicyMode;
-use crate::query::{self, QueryConfig, QueryResult};
+use crate::query::{self, QueryConfig, QueryError, QueryErrorKind, QueryResult};
 use crate::response::{Completeness, ExtractionTrust, Fact, Status, ToolResponse};
 use crate::store::Store;
 
@@ -81,10 +81,14 @@ impl ToolHandler for QueryTool<'_> {
 
     fn handle(&self, request: &ToolRequest) -> Result<ToolResponse, ToolError> {
         let arguments: QueryArguments = arguments(request)?;
-        let query = query::parse(&arguments.sparql).map_err(tool_error)?;
-        let result = query::execute_dyn(self.store, &query, &QueryConfig { mode: self.mode })
-            .map_err(tool_error)?;
-        Ok(query_response(result))
+        let query = match query::parse(&arguments.sparql) {
+            Ok(query) => query,
+            Err(error) => return query_failure(error),
+        };
+        match query::execute_dyn(self.store, &query, &QueryConfig { mode: self.mode }) {
+            Ok(result) => Ok(query_response(result)),
+            Err(error) => query_failure(error),
+        }
     }
 }
 
@@ -119,10 +123,64 @@ fn tool_error(error: impl std::fmt::Display) -> ToolError {
     ToolError(error.to_string())
 }
 
+/// A refusal is an answer the agent can correct (§3.4): a result carrying `status: "refused"` and
+/// the error's narrowing hint. Only a genuine fault becomes a protocol error.
+fn query_failure(error: QueryError) -> Result<ToolResponse, ToolError> {
+    if is_refusal(error.kind()) {
+        Ok(refusal_response(&error))
+    } else {
+        Err(tool_error(error))
+    }
+}
+
+fn is_refusal(kind: QueryErrorKind) -> bool {
+    matches!(
+        kind,
+        QueryErrorKind::UndeclaredTerm
+            | QueryErrorKind::OverLimit
+            | QueryErrorKind::Update
+            | QueryErrorKind::Service
+            | QueryErrorKind::Federation
+            | QueryErrorKind::Unsupported
+    )
+}
+
+/// A refusal names the offending term as `<iri>` in its message; surface that IRI (§3.2).
+fn named_terms(error: &QueryError) -> Vec<String> {
+    if error.kind() != QueryErrorKind::UndeclaredTerm {
+        return Vec::new();
+    }
+    error
+        .to_string()
+        .split('<')
+        .skip(1)
+        .filter_map(|rest| rest.split_once('>').map(|(term, _)| term.to_owned()))
+        .collect()
+}
+
+fn refusal_response(error: &QueryError) -> ToolResponse {
+    ToolResponse {
+        status: Status::Refused,
+        facts: Vec::new(),
+        citations: Vec::new(),
+        path: Vec::new(),
+        ontology_terms: named_terms(error),
+        completeness: Completeness {
+            returned: 0,
+            offset: 0,
+            total_matches: 0,
+            remaining: 0,
+            complete: true,
+            handle: None,
+            next_cursor: None,
+            full_result_bytes: None,
+            note: error.hint().map(str::to_owned),
+        },
+    }
+}
+
 /// One curated fact per row, cited by that row; the counts come from the rows themselves.
 fn query_response(result: QueryResult) -> ToolResponse {
-    // shortcut: lenient `undeclared_terms` are not carried (the envelope has no warning field),
-    // add the field and surface them when #8 pins lenient flagging.
     let facts: Vec<Fact> = result
         .rows
         .iter()
@@ -148,7 +206,7 @@ fn query_response(result: QueryResult) -> ToolResponse {
         facts,
         citations,
         path: Vec::new(),
-        ontology_terms: Vec::new(),
+        ontology_terms: result.undeclared_terms,
         completeness: Completeness {
             returned,
             offset: 0,
