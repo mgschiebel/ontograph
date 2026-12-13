@@ -188,7 +188,7 @@ fn statement_text(quad: &Quad) -> String {
     )
 }
 
-fn term_text(term: &Term) -> String {
+pub(crate) fn term_text(term: &Term) -> String {
     match term {
         Term::NamedNode(node) => format!("<{}>", node.as_str()),
         Term::BlankNode(node) => format!("_:{}", node.as_str()),

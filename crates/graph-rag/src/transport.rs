@@ -13,6 +13,7 @@ use crate::discover::{
 };
 use crate::response::ENVELOPE_RESERVE_BYTES;
 use crate::store::Store;
+use crate::tools::{self, ToolRegistry, ToolRequest};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
@@ -23,6 +24,7 @@ pub const PROTOCOL_VERSION: &str = "2026-07-28";
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
 
 /// Payload budget under a page cap: the cap minus the envelope reserve, saturating at zero.
@@ -176,14 +178,15 @@ fn parse_reply(line: &str) -> Result<RpcReply, String> {
 
 /// Serve newline-delimited JSON-RPC until the input closes.
 ///
-/// Dispatch is discover-only: every other method, including `initialize`, is `-32601` (#40 owns
-/// the rest). Errors are per-frame; a bad line never ends the loop.
+/// Dispatch is `server/discover` plus the registered `tools/call` handlers: every other method,
+/// including `initialize`, is `-32601`. Errors are per-frame; a bad line never ends the loop.
 pub fn serve(
-    store: &dyn Store,
+    store: &(dyn Store + Send + Sync),
     config: &DiscoverConfig,
     mut reader: impl BufRead,
     mut writer: impl Write,
 ) -> std::io::Result<()> {
+    let registry = tools::service_registry(store, config.mode);
     let mut line = String::new();
     loop {
         line.clear();
@@ -191,7 +194,7 @@ pub fn serve(
             return Ok(());
         }
         let reply = match serde_json::from_str::<Value>(line.trim_end()) {
-            Ok(value) => handle_request(store, config, &value),
+            Ok(value) => handle_request(store, config, &registry, &value),
             Err(error) => Some(error_reply(
                 Value::Null,
                 PARSE_ERROR,
@@ -205,7 +208,12 @@ pub fn serve(
     }
 }
 
-fn handle_request(store: &dyn Store, config: &DiscoverConfig, value: &Value) -> Option<Value> {
+fn handle_request(
+    store: &(dyn Store + Send + Sync),
+    config: &DiscoverConfig,
+    registry: &ToolRegistry<'_>,
+    value: &Value,
+) -> Option<Value> {
     let Some(object) = value.as_object() else {
         // JSON-RPC has no batch frame here: anything but one object is a parse error.
         return Some(error_reply(
@@ -227,11 +235,42 @@ fn handle_request(store: &dyn Store, config: &DiscoverConfig, value: &Value) -> 
             Ok(result) => Some(result_reply(id.clone(), discover_value(&result))),
             Err(error) => Some(error_reply(id.clone(), INTERNAL_ERROR, error.to_string())),
         },
+        "tools/call" => Some(call_tool(id, registry, object.get("params"))),
         unknown => Some(error_reply(
             id.clone(),
             METHOD_NOT_FOUND,
             format!("unknown method: {unknown}"),
         )),
+    }
+}
+
+/// `tools/call` by tool name: the `arguments` object is the handler's input. A refusal is a
+/// result whose envelope carries `status: "refused"`; only a genuine fault is a typed per-frame
+/// error, never a drop. An unknown tool is a JSON-RPC error.
+fn call_tool(id: &Value, registry: &ToolRegistry<'_>, params: Option<&Value>) -> Value {
+    let params = params.unwrap_or(&Value::Null);
+    let Some(name) = params["name"].as_str() else {
+        return error_reply(
+            id.clone(),
+            INVALID_PARAMS,
+            "tools/call requires a tool name".to_owned(),
+        );
+    };
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let request = ToolRequest {
+        tool: name.to_owned(),
+        input: arguments.to_string(),
+    };
+    match registry.dispatch(&request) {
+        Some(Ok(response)) => match serde_json::to_value(response) {
+            Ok(result) => result_reply(id.clone(), result),
+            Err(error) => error_reply(id.clone(), INTERNAL_ERROR, error.to_string()),
+        },
+        Some(Err(error)) => error_reply(id.clone(), INTERNAL_ERROR, error.to_string()),
+        None => error_reply(id.clone(), INVALID_PARAMS, format!("unknown tool: {name}")),
     }
 }
 
