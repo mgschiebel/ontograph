@@ -646,6 +646,11 @@ fn ac2_record_lifetime_is_not_the_truth_interval_and_retraction_keeps_identity()
         "the retraction changes current state: the assertion is no longer current evidence: \
          {retracted}"
     );
+    assert!(
+        fact_texts(&retracted).is_empty(),
+        "#46: a retracted assertion is not in query's current view, so it yields no fact: \
+         {retracted}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -752,6 +757,11 @@ fn ac4_a_retracted_assertion_is_not_current_and_trace_reports_it_retracted() {
     assert_eq!(
         envelope["status"], "no_results",
         "a retracted assertion is not current evidence: {envelope}"
+    );
+    assert!(
+        fact_texts(&envelope).is_empty(),
+        "#46: a retracted assertion is not in query's current view, so it yields no fact: \
+         {envelope}"
     );
 
     let quads = snapshot_quads(&store);
@@ -978,8 +988,9 @@ fn a_retraction_applies_from_its_record_lifetime_not_the_copied_truth_interval()
 }
 
 // ---------------------------------------------------------------------------
-// #74 item 3: lapsed and retracted query rows are returned, marked in the fact text with the
-// same vocabulary `trace` uses (`[stale: …]`, `[retracted: …]`); never silently current.
+// #74 item 3: a lapsed query row is returned, marked in its fact text with the `[stale: …]`
+// vocabulary `trace` uses, never silently current. #46 stands for retraction: a retracted row is
+// not in `query`'s current view at all.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1020,55 +1031,3 @@ fn a_lapsed_query_fact_is_returned_with_a_stale_marker_in_its_text() {
     );
 }
 
-#[test]
-fn a_retracted_query_fact_is_returned_with_a_retracted_marker_in_its_text() {
-    let (store, digest) = loaded_store();
-    let config = config(&digest);
-    let subject = "urn:ex:t74-retracted-marked";
-    let data = data_quad(subject, &format!("{FX}verifies"), &format!("{FX}requirement-1"));
-
-    assert_transform(
-        &store,
-        &config,
-        transform_arguments(
-            "t74-retracted-marked-assert",
-            AT,
-            VALID_FROM,
-            Some(VALID_TO),
-            json!([assertion(
-                subject,
-                &format!("{FX}verifies"),
-                &format!("{FX}requirement-1")
-            )]),
-            Vec::new(),
-        ),
-    );
-    let quads = snapshot_quads(&store);
-    let assertion = find_assertion(&quads, &data);
-
-    assert_transform(
-        &store,
-        &config,
-        transform_arguments(
-            "t74-retracted-marked-retract",
-            RETRACT_AT,
-            RETRACT_AT,
-            None,
-            json!([]),
-            vec![assertion],
-        ),
-    );
-
-    let envelope = query(&store, &config, "verifies", "requirement-1");
-    assert_eq!(
-        envelope["status"], "ok",
-        "§3.3: a retracted row is still returned, not dropped into no_results: {envelope}"
-    );
-    let facts = fact_texts(&envelope);
-    assert_eq!(facts.len(), 1, "one row, one fact: {envelope}");
-    assert!(
-        facts[0].contains("[retracted:"),
-        "§3.3: a retracted fact carries the `[retracted: …]` vocabulary in its own text, matching \
-         trace, never silently current: {facts:?}"
-    );
-}
