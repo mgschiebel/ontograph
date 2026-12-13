@@ -110,6 +110,29 @@ fn the_documented_minimal_pack_installs_and_answers_a_strict_query() {
     let manifest = fs::read(pack.join("manifest.json")).expect("example manifest");
     let expected_digest = format!("sha256:{}", sha256_hex(&manifest));
 
+    let readme = fs::read_to_string(pack.join("README.md")).expect("example README");
+    let documented_digests: Vec<&str> = readme
+        .match_indices("sha256:")
+        .filter_map(|(start, _)| {
+            let rest = &readme[start + "sha256:".len()..];
+            let end = rest
+                .find(|c: char| !c.is_ascii_hexdigit())
+                .unwrap_or(rest.len());
+            (end > 0).then(|| &readme[start..start + "sha256:".len() + end])
+        })
+        .collect();
+    assert!(
+        !documented_digests.is_empty(),
+        "the example README must print the manifest digest"
+    );
+    for digest in documented_digests {
+        assert_eq!(
+            digest,
+            expected_digest.as_str(),
+            "the digest printed in the example README must be the manifest's SHA-256"
+        );
+    }
+
     let temp = TempDir::new();
     let store = temp.path().join("store");
     let output = install(&store, &pack);

@@ -1,9 +1,9 @@
-# Authoring a schema
+# Authoring an ontology
 
-A **schema** here is an **ontology**: the classes, properties and optional shape documents that
-describe a domain, written as RDF declarations in Turtle and supplied per installation. Shapes can
-be supplied for an external validator, but the service does not run one (see
-[validation.md](validation.md)). Nothing about a schema ships with the service. It is not a
+An **ontology** — a *schema* in colloquial use — is the classes, properties and optional shape
+documents that describe a domain, written as RDF declarations in Turtle and supplied per
+installation. Shapes can be supplied for an external validator, but the service does not run one
+(see [validation.md](validation.md)). Nothing about an ontology ships with the service. It is not a
 JSON-LD document, a database schema or a metamodel; it is vocabulary plus the statements that use
 it. Sources: `GLOSSARY.md` *Ontology*, *Vocabulary*; spec §§2.1–2.2.
 
@@ -22,8 +22,8 @@ classes and predicates it needs, and therefore the declarations strict mode will
 | "What is this widget called?" | one property whose object is a literal |
 | "What depends on what?" | one property whose object is another widget |
 
-If a question needs no term in the graph, it is not a schema question. If two questions can be
-answered by the same term, mint one. Terms nothing asks for are not schema.
+If a question needs no term in the graph, it is not an ontology question. If two questions can be
+answered by the same term, mint one. Terms nothing asks for are not part of the ontology.
 
 ## What strict mode counts as a declaration
 
@@ -53,8 +53,8 @@ Two automatic exemptions exist:
   SKOS, SHACL, PROV-O and DCMI are frozen vocabulary, but their IRIs are **not** built in: declare
   `skos:prefLabel rdf:type rdf:Property`, `skos:Concept rdf:type owl:Class` (or `rdfs:Class`),
   and so on for every term your queries name.
-- The service's own `urn:tg:` terms (below) and `urn:tg:Violation` are declared in every policy
-  mode. A strict install can write and trace its own approval, validity and trust even when the
+- The service's own `urn:tg:` terms (see [vocabulary.md](../reference/vocabulary.md)) and
+  `urn:tg:Violation` are declared in every policy mode. A strict install can write and trace its own approval, validity and trust even when the
   pack declares none of them.
 
 Only predicates in triple patterns and property paths, and classes in the object position of a
@@ -62,7 +62,7 @@ constant `rdf:type` pattern, are checked. A named node used only as a subject or
 declaration of anything. Source: `query.rs` (`declarations`, `collect_terms`,
 `is_builtin`); ADR-0005 decision 6.
 
-## A minimal schema that passes strict
+## A minimal ontology that passes strict
 
 This is the ontology in [the minimal pack example](../examples/minimal-pack/ontology.ttl). It
 declares one class, two properties and three instances, and every term a strict query needs is
@@ -127,7 +127,8 @@ hook.
   `https://`, a trailing slash, or different case are different terms. Mint permanent IRIs;
   changing one breaks every citation and mapping that names it. Source: spec §2.1.
 - Give every entity an agent must cite an IRI. Do not rely on blank nodes for identity; a blank
-  node has no stable IRI for a citation or mapping.
+  node has no stable IRI for a citation or mapping. Spec §2.1 calls for skolemisation, but no code
+  does it yet; the gap is filed as #82.
 - Ingest is Turtle only. A pack entry with `mediaType` other than `text/turtle` is refused as
   `UnsupportedMediaType`. JSON-LD (`application/ld+json`), remote `@context` resolution and any
   runtime fetch are outside the loader: there is no JSON-LD parser and no network path.
@@ -145,15 +146,11 @@ spec §2.2.
 
 ### Do not redefine the three service terms
 
-The service mints exactly three semantic terms in the unversioned `urn:tg:` namespace. A schema
-must not assign them a domain meaning, and must not mint more `urn:tg:` semantic terms. Adding a
-fourth requires reopening ADR-0005, not a schema change.
-
-| Service term | IRIs | Meaning |
-|---|---|---|
-| Approval | `urn:tg:approves` | Predicate whose object is an approved assertion IRI; the approval is its own dated assertion, not a field on the approved record. |
-| Validity | `urn:tg:validFrom`, `urn:tg:validTo` | Truth interval on the assertion statement, `xsd:dateTime`. Absent `validTo` means open-ended. Distinct from record lifetime. |
-| Extraction trust | `urn:tg:extractionTrust` | One literal per assertion, `"curated"` or `"machine-extracted"`; no other value. |
+The service mints exactly three semantic terms in the unversioned `urn:tg:` namespace — approval,
+validity and extraction trust — listed in
+[the vocabulary reference](../reference/vocabulary.md). An ontology must not assign them a domain
+meaning, and must not mint more `urn:tg:` semantic terms. Adding a fourth requires reopening
+ADR-0005, not an ontology change.
 
 Because the service declares these exact IRIs in every mode, using one of them for a domain
 meaning is not caught as an undeclared term under strict. A different `urn:tg:` IRI is not
@@ -161,19 +158,16 @@ declared unless it is one of the fixed service terms or Transform record fields 
 [vocabulary.md](../reference/vocabulary.md); do not mint one. Source: ADR-0005 decisions 1–4;
 spec §2.3.
 
-## Cross-schema links and global anchors
-
-`skos:exactMatch` and `skos:closeMatch` link vocabulary concepts. `owl:sameAs` is identity:
-symmetric, transitive and substitutive. Use `exactMatch` when two concepts are interchangeable
-for your questions, `closeMatch` when they are only close, and reserve `sameAs` for the case where
-both IRIs really name the same thing. The service never merges on `sameAs`; both IRIs remain and
-the link is evidence, not replacement. Source: [vocabulary.md](../reference/vocabulary.md);
-spec §2.1; research #22 §3.5.
+## Links across ontologies and global anchors
 
 A global anchor — a Wikidata QID, a VIAF ID, a standard's identifier — is a **claim** about your
-entity, not a lookup. Pin the claim in the pack; do not fetch the anchor at query time. The pack
-records the curation you can defend: the entry's `origin`, `publisherVersion` and digest pin the
-snapshot, and citations name the pack entity as assertor with open validity (ADR-0004).
+entity, not a lookup. Pin the claim in the pack and never dereference it at query time. Which
+mapping predicate to use between ontologies is in
+[the vocabulary reference](../reference/vocabulary.md#cross-graph-mapping-anchors).
+
+The digest pins the snapshot. `origin` and `publisherVersion` are curation metadata that the loader
+accepts but does not validate today (#83); do not present them as verified. Citations name the pack
+entity as assertor with open validity (ADR-0004).
 
 That last point is a limit, not an invitation: a bare pack quad has no per-statement actor or
 validity. If an anchor claim needs a named actor and a truth interval, assert it through

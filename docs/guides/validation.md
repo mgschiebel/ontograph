@@ -18,7 +18,7 @@ state or a violation policy the service does not have. Sources: `docs/spec/servi
 | **Malformed shapes are refused as malformed Turtle** | A shapes payload is just a Turtle entry. Invalid Turtle in it is refused at load. A syntactically valid SHACL document is **not** checked for SHACL well-formedness or conformance, because no SHACL engine is linked. | `pack.rs`; #44 |
 | **Non-Turtle media is refused** | `mediaType` must be `text/turtle`; anything else is `UnsupportedMediaType` and the bytes are never parsed. | `pack.rs` |
 | **Pack integrity is verified before parse** | Path safety, size and SHA-256 for every entry, imports mapped only to entries or refusals, cycle detection, one commit, post-store check. | `pack.rs`; spec §2.2 |
-| **A shape triple does not make an install validated** | `Validation::Unvalidated` is emitted by discover and the install report whether or not the pack contains `sh:NodeShape`; the validated state is unreachable until a validation pass exists. | `discover.rs`, `install.rs`, `disclosure.rs`; spec §4.4; #44 |
+| **A shape triple does not make an install validated** | `Validation::Unvalidated` is emitted by discover and the install report whether or not the pack contains `sh:NodeShape`; the validated state is unreachable until a validation pass exists. | `discover.rs`, `install.rs`; spec §4.4; #44 |
 | **Uncited data is refused, not invented** | A query or describe fact that cannot resolve a citation (no pack binding and no current per-quad assertion) is `Refused`, never an `ok` with a fabricated graph or digest. | `query.rs`, `describe.rs`; ADR-0004 |
 
 The install report and `server/discover` both report `validation: "unvalidated"` for a pack with

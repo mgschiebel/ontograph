@@ -81,6 +81,7 @@ Frame 2 returns one fact per instance of `ex:Component`, with the graph-level pa
      "packDigest": "sha256:90a6aa73b11b2ccc889f752851ab4d2a5902a86638e6ef53a2b5a019e24a3df1",
      "extractionTrust": "curated"}
   ],
+  "path": [],
   "ontology_terms": ["http://www.w3.org/1999/02/22-rdf-syntax-ns#type", "https://example.org/minimal-pack#dependsOn", "https://example.org/minimal-pack#hasLabel"],
   "completeness": {"returned": 3, "offset": 0, "total_matches": 3, "remaining": 0, "complete": true}
 }
@@ -101,6 +102,7 @@ Frame 3 asks the competency question "what is `ex:alpha` called?" The expected f
      "packDigest": "sha256:90a6aa73b11b2ccc889f752851ab4d2a5902a86638e6ef53a2b5a019e24a3df1",
      "extractionTrust": "curated"}
   ],
+  "path": [],
   "ontology_terms": [],
   "completeness": {"returned": 1, "offset": 0, "total_matches": 1, "remaining": 0, "complete": true}
 }
@@ -112,5 +114,5 @@ and the offending IRI in `ontology_terms`. That is the strict-mode contract, not
 result.
 
 The example is pinned by `crates/graph-rag/tests/example_pack.rs`, which installs this directory
-through the binary and asserts the report digest and the query answer, so the README cannot drift
-from the bytes silently.
+through the binary, asserts the report digest and the query answer, and checks the digest printed
+here against the manifest bytes, so the README's printed digest cannot drift silently.
