@@ -35,7 +35,8 @@ use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
 use graph_rag::page::{PageConfig, PageStore};
 use graph_rag::response::{
-    Citation, PAGE_CAP_BYTES, STATE_HANDLE_TTL_SECONDS, Status, ToolResponse,
+    Citation, Completeness, ExtractionTrust, Fact, PAGE_CAP_BYTES, STATE_HANDLE_TTL_SECONDS,
+    Status, ToolResponse, Validity,
 };
 use graph_rag::store::{MemoryStore, Store, TransformRequest};
 use graph_rag::tools::{ToolRequest, service_registry};
@@ -868,4 +869,137 @@ fn paged_explain_path_keeps_path_and_citations_parallel() {
             "the fan-out edge to {leaf} must arrive exactly once, got {count}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Review guard: `page()` drops the off-span vector, and `first` serves the single-page case too.
+// A facts result that carries a path loses the path silently; `first` on a path result empties the
+// path and still says complete. Neither is a legal answer (§3.4: refusal over truncation).
+// ---------------------------------------------------------------------------
+
+fn fact(text: &str) -> Fact {
+    Fact {
+        text: text.to_owned(),
+        extraction_trust: ExtractionTrust::Curated,
+    }
+}
+
+fn citation(assertor: &str) -> Citation {
+    Citation {
+        graph: DEFAULT_GRAPH.to_owned(),
+        assertor: assertor.to_owned(),
+        validity: Validity {
+            from: None,
+            to: None,
+        },
+        pack_digest: format!("sha256:{}", "0".repeat(64)),
+        extraction_trust: ExtractionTrust::Curated,
+    }
+}
+
+/// An already-complete result whose own completeness counts cover its `entries` span entries.
+fn unpaged_response(
+    facts: Vec<Fact>,
+    citations: Vec<Citation>,
+    path: Vec<String>,
+    entries: usize,
+) -> ToolResponse {
+    ToolResponse {
+        status: Status::Ok,
+        facts,
+        citations,
+        path,
+        ontology_terms: Vec::new(),
+        completeness: Completeness {
+            returned: entries,
+            offset: 0,
+            total_matches: entries,
+            remaining: 0,
+            complete: true,
+            handle: None,
+            next_cursor: None,
+            full_result_bytes: None,
+            note: None,
+        },
+    }
+}
+
+#[test]
+fn an_unpaged_result_keeps_its_off_span_vector() {
+    let full_facts = vec![fact("fact 00000"), fact("fact 00001"), fact("fact 00002")];
+    let full_citations: Vec<Citation> = (0..full_facts.len())
+        .map(|index| citation(&format!("did:example:t72-citation-{index:03}")))
+        .collect();
+    let full_path: Vec<String> = (0..2)
+        .map(|index| format!("urn:ex:t72-path-{index}"))
+        .collect();
+    let response = unpaged_response(
+        full_facts.clone(),
+        full_citations.clone(),
+        full_path.clone(),
+        full_facts.len(),
+    );
+
+    let mut pager = PageStore::new(config());
+    let page = pager
+        .first(response, 1_000)
+        .expect("a result inside the cap is answered as one page, not refused");
+
+    assert!(
+        page.completeness.complete,
+        "one page is complete: {page:?}"
+    );
+    assert_eq!(
+        page.facts, full_facts,
+        "every fact survives the single-page path"
+    );
+    assert_eq!(
+        page.citations, full_citations,
+        "every citation survives the single-page path"
+    );
+    assert_eq!(
+        page.path, full_path,
+        "an unpaged result that carries a path must keep it; dropping it is a silent loss on a \
+         page that still says complete"
+    );
+}
+
+#[test]
+fn first_on_a_path_result_does_not_return_an_empty_page() {
+    let full_path: Vec<String> = (0..3)
+        .map(|index| format!("urn:ex:t72-path-{index}"))
+        .collect();
+    let full_citations: Vec<Citation> = full_path
+        .iter()
+        .enumerate()
+        .map(|(index, _)| citation(&format!("did:example:t72-path-citation-{index:03}")))
+        .collect();
+    let response = unpaged_response(
+        Vec::new(),
+        full_citations.clone(),
+        full_path.clone(),
+        full_path.len(),
+    );
+
+    let mut pager = PageStore::new(config());
+    let page = pager.first(response, 1_000).expect(
+        "a complete path result is a legal unpaged result; `first` must page its path, not empty it",
+    );
+
+    assert!(
+        page.completeness.complete,
+        "the returned page claims to be complete: {page:?}"
+    );
+    assert!(
+        !page.path.is_empty(),
+        "`first` must not answer a path result with an empty page while claiming complete: {page:?}"
+    );
+    assert_eq!(
+        page.path, full_path,
+        "the path survives `first`, entry for entry"
+    );
+    assert_eq!(
+        page.citations, full_citations,
+        "the path's parallel citations survive `first`"
+    );
 }
