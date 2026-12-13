@@ -1,5 +1,8 @@
 .opencode/
+docs/agents/
+.scratch/
 AGENTS.md
+AGENT.md
 HANDOFF.md
 skills-lock.json
 /target

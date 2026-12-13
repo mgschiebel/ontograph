@@ -115,9 +115,21 @@ validity, applied as one commit and recorded in the graph.
 _Avoid_: transaction, batch, mutation, patch
 
 **Validity interval**:
-The interval during which an **assertion** is claimed true (`valid_from`/`valid_to`), distinct from
-record lifetime.
+The interval during which an **assertion** is claimed true, carried on the **assertion statement** as
+`urn:tg:validFrom` / `urn:tg:validTo` (`xsd:dateTime`); distinct from record lifetime, which the
+**modification annotation** carries. No `validTo` means open-ended.
 _Avoid_: TTL, expiry, timestamp
+
+**Approval**:
+A dated **assertion** by an actor that something is accepted (`urn:tg:approves`, object = the
+approved **assertion IRI**), never a field on a **Transform** record; distinct from a test passing.
+_Avoid_: sign-off flag, status approval
+
+**Extraction trust**:
+Whether an **assertion**'s content is `curated` or `machine-extracted`, carried as one
+`urn:tg:extractionTrust` literal per assertion; with validity it carries uncertainty, and no
+confidence score exists.
+_Avoid_: confidence, score, quality
 
 **Retraction**:
 Ending an **assertion**'s validity by adding a retraction **modification annotation**; the assertion and
