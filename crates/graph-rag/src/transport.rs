@@ -413,6 +413,24 @@ mod tests {
         assert_eq!(manifest["policies"]["mode"], "strict");
         assert_eq!(manifest["policies"]["writes"], "disabled");
         assert_eq!(manifest["policies"]["undeclared_terms"], "refused");
-        assert_eq!(manifest["tools"].as_array().unwrap().len(), 8);
+        let mut advertised: Vec<&str> = manifest["tools"]
+            .as_array()
+            .expect("manifest tools is an array")
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("each tool has a name"))
+            .collect();
+        advertised.sort_unstable();
+        let mut served = ["query", "describe", "trace", "explain", "transform"];
+        served.sort_unstable();
+        assert_eq!(
+            advertised, served,
+            "discover advertises exactly the served tool set"
+        );
+        for unserved in ["ask", "as_of", "validate"] {
+            assert!(
+                !advertised.contains(&unserved),
+                "unserved tool {unserved} must not be advertised"
+            );
+        }
     }
 }
