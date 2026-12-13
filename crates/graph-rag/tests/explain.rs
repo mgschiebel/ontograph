@@ -43,7 +43,7 @@
 use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
-use graph_rag::response::{Citation, Validity};
+use graph_rag::response::{Citation, ExtractionTrust, Validity};
 use graph_rag::store::{MemoryStore, Store, TransformRequest};
 use graph_rag::transport;
 use serde_json::{Value, json};
@@ -536,6 +536,7 @@ fn explaining_a_node_returns_its_prov_o_derivation_with_citations() {
             to: None,
         },
         pack_digest: format!("sha256:{digest}"),
+        extraction_trust: ExtractionTrust::Curated,
     };
     assert!(
         citations(&envelope).contains(&expected),
@@ -581,6 +582,7 @@ fn explaining_an_assertion_returns_its_activity_and_validity_interval() {
             to: Some(VALID_TO.to_owned()),
         },
         pack_digest: format!("sha256:{digest}"),
+        extraction_trust: ExtractionTrust::MachineExtracted,
     };
     assert!(
         citations(&envelope).contains(&expected),

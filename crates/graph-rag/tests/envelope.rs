@@ -75,6 +75,7 @@ fn rich_response() -> ToolResponse {
                 to: None,
             },
             pack_digest: PACK_DIGEST.into(),
+            extraction_trust: ExtractionTrust::Curated,
         }],
         path: vec![
             "pack:Invoice".into(),
@@ -238,14 +239,26 @@ fn citations_carry_graph_assertor_validity_and_pack_digest() {
             to: None,
         },
         pack_digest: PACK_DIGEST.into(),
+        extraction_trust: ExtractionTrust::Curated,
     };
 
     let value = serde_json::to_value(&citation).unwrap();
     let object = value.as_object().expect("citation is a JSON object");
     assert_eq!(
         sorted_keys(object),
-        ["assertor", "graph", "packDigest", "validity"],
-        "all four citation fields are on the wire"
+        [
+            "assertor",
+            "extractionTrust",
+            "graph",
+            "packDigest",
+            "validity"
+        ],
+        "all five citation fields are on the wire"
+    );
+    assert_eq!(
+        object["extractionTrust"],
+        json!("curated"),
+        "the citation carries its assertion's extraction trust"
     );
 
     let validity = object["validity"]

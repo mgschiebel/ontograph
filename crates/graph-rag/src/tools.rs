@@ -272,6 +272,8 @@ struct TransformArguments {
     retract: Vec<String>,
     #[serde(default)]
     reinstate: Vec<String>,
+    #[serde(default)]
+    trust: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -319,6 +321,19 @@ impl ToolHandler for TransformTool<'_> {
         if !matches!(arguments.policy.as_str(), "fail" | "warn") {
             return Ok(refusal(Some(&format!(                     "unsupported policy {:?}: use \"fail\" or \"warn\"",                     arguments.policy                 )), Vec::new()));
         }
+        let trust = match arguments.trust.as_deref() {
+            None => ExtractionTrust::Curated,
+            Some("curated") => ExtractionTrust::Curated,
+            Some("machine-extracted") => ExtractionTrust::MachineExtracted,
+            Some(other) => {
+                return Ok(refusal(
+                    Some(&format!(
+                        "unsupported extraction trust {other:?}: use \"curated\" or \"machine-extracted\""
+                    )),
+                    Vec::new(),
+                ));
+            }
+        };
 
         let assert: Vec<Quad> = arguments
             .assert
@@ -345,7 +360,7 @@ impl ToolHandler for TransformTool<'_> {
             reinstate: &reinstate,
         };
         let hook = DeclaredTerms::new(self.store, self.mode, &arguments.policy);
-        match transform::commit(self.store, &hook, &transform) {
+        match transform::commit_with_trust(self.store, &hook, &transform, trust) {
             Ok(_) => Ok(write_response()),
             Err(TransformError::Rejected(violations)) => Ok(refusal(Some(&format!("transform rejected by policy: {violations:?}")), Vec::new())),
             Err(TransformError::Store(StoreError::DuplicateTransform(id))) => {
@@ -488,7 +503,7 @@ fn write_response() -> ToolResponse {
     }
 }
 
-/// One curated fact per row, cited by that row; the counts come from the rows themselves.
+/// One fact per row, carrying that row's cited trust; the counts come from the rows themselves.
 fn query_response(result: QueryResult) -> ToolResponse {
     let facts: Vec<Fact> = result
         .rows
@@ -500,7 +515,7 @@ fn query_response(result: QueryResult) -> ToolResponse {
                 .map(|(name, term)| format!("?{name} = {}", describe::term_text(term)))
                 .collect::<Vec<_>>()
                 .join(" ; "),
-            extraction_trust: ExtractionTrust::Curated,
+            extraction_trust: row.citation.extraction_trust,
         })
         .collect();
     let citations = result.rows.iter().map(|row| row.citation.clone()).collect();

@@ -20,6 +20,21 @@ pub enum ExtractionTrust {
     MachineExtracted,
 }
 
+impl ExtractionTrust {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Curated => "curated",
+            Self::MachineExtracted => "machine-extracted",
+        }
+    }
+}
+
+impl Default for ExtractionTrust {
+    fn default() -> Self {
+        Self::Curated
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Validity {
     pub from: Option<String>,
@@ -33,6 +48,8 @@ pub struct Citation {
     pub validity: Validity,
     #[serde(rename = "packDigest")]
     pub pack_digest: String,
+    #[serde(rename = "extractionTrust", default)]
+    pub extraction_trust: ExtractionTrust,
 }
 
 /// One returned fact, carrying its extraction trust.

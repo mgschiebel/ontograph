@@ -30,7 +30,7 @@ use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::{load_pack, LoadedPack};
 use graph_rag::policy::{PolicyHook, PolicyOutcome};
 use graph_rag::query::{execute, parse, QueryConfig, QueryErrorKind, QueryResult};
-use graph_rag::response::{Citation, Validity};
+use graph_rag::response::{Citation, ExtractionTrust, Validity};
 use graph_rag::store::{MemoryStore, RedbStore, Store, TransformRequest};
 use graph_rag::transform::{commit as commit_transform, Transform};
 use std::fs;
@@ -141,6 +141,7 @@ fn pack_citation(graph: &str, digest: &str) -> Citation {
             to: None,
         },
         pack_digest: format!("sha256:{digest}"),
+        extraction_trust: ExtractionTrust::Curated,
     }
 }
 

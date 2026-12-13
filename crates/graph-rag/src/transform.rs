@@ -7,6 +7,7 @@
 
 use crate::model::{GraphName, Literal, NamedNode, Quad, Term};
 use crate::policy::{PolicyHook, PolicyOutcome, Violation};
+use crate::response::ExtractionTrust;
 use crate::store::{Store, StoreError, TransformRequest};
 use oxrdf::{BlankNode, NamedOrBlankNode};
 use std::collections::{HashMap, HashSet};
@@ -40,6 +41,7 @@ const TG_ASSERT_COUNT: &str = "urn:tg:assertCount";
 const TG_RETRACT_COUNT: &str = "urn:tg:retractCount";
 const TG_VALID_FROM: &str = "urn:tg:validFrom";
 const TG_VALID_TO: &str = "urn:tg:validTo";
+const TG_EXTRACTION_TRUST: &str = "urn:tg:extractionTrust";
 const TG_VIOLATION: &str = "urn:tg:violation";
 const TG_VIOLATION_TYPE: &str = "urn:tg:Violation";
 const TG_SHAPE: &str = "urn:tg:shape";
@@ -99,6 +101,16 @@ pub fn commit<S: Store + ?Sized>(
     policy: &dyn PolicyHook,
     transform: &Transform<'_>,
 ) -> Result<Committed, TransformError> {
+    commit_with_trust(store, policy, transform, ExtractionTrust::Curated)
+}
+
+/// `commit` with an explicit extraction trust, written on every assertion statement.
+pub fn commit_with_trust<S: Store + ?Sized>(
+    store: &S,
+    policy: &dyn PolicyHook,
+    transform: &Transform<'_>,
+    trust: ExtractionTrust,
+) -> Result<Committed, TransformError> {
     let checked = TransformRequest {
         add: transform.assert,
         retract: &[],
@@ -135,6 +147,7 @@ pub fn commit<S: Store + ?Sized>(
             &activity,
             transform.valid_from,
             transform.valid_to,
+            trust,
         );
         add.push(prov_quad(
             &activity,
@@ -413,9 +426,10 @@ fn push_statement(
     activity: &str,
     valid_from: &str,
     valid_to: Option<&str>,
+    trust: ExtractionTrust,
 ) {
     // ADR-0005: the truth interval lives on the assertion statement; the activity keeps a copy as
-    // record metadata.
+    // record metadata. Extraction trust is one literal per assertion.
     add.push(prov_quad(
         assertion,
         TG_VALID_FROM,
@@ -458,6 +472,11 @@ fn push_statement(
         assertion,
         PROV_GENERATED_BY,
         Term::NamedNode(nn(activity)),
+    ));
+    add.push(prov_quad(
+        assertion,
+        TG_EXTRACTION_TRUST,
+        simple(trust.as_str()),
     ));
 }
 

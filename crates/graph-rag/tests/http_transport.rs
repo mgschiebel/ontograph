@@ -715,7 +715,10 @@ fn large_paged_result_frames_and_streams_without_truncation() {
             // Page two is self-contained: only the explicit handle and cursor.
             arguments = json!({"handle": handle, "cursor": cursor});
         }
-        assert!(pages < 40, "paging never converged: {} pages", pages);
+        // Sanity budget, not a contract: every page carries citations for the whole
+        // result, so the extra per-citation field makes this fixture take ~100 pages.
+        // A bound above that still catches runaway paging.
+        assert!(pages < 150, "paging never converged: {} pages", pages);
     }
 
     assert!(pages > 1, "a >32 KiB result must page, got {pages} page(s)");
@@ -978,7 +981,10 @@ fn ordinary_paging_across_separate_posts_returns_ok_and_every_row_once() {
             .or_else(|| envelope["next_cursor"].as_str())
             .unwrap_or_else(|| panic!("page {pages} has no next_cursor: {envelope}"));
         arguments = json!({"handle": handle, "cursor": cursor});
-        assert!(pages < 40, "paging never converged: {pages} pages");
+        // Sanity budget, not a contract: every page carries citations for the whole
+        // result, so the extra per-citation field makes this fixture take ~100 pages.
+        // A bound above that still catches runaway paging.
+        assert!(pages < 150, "paging never converged: {pages} pages");
     }
 
     assert!(pages > 1, "the fixture must page, got {pages} page(s)");

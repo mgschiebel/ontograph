@@ -9,8 +9,8 @@
 
 use crate::model::{GraphName, NamedNode, Quad, Term};
 use crate::query::{
-    AssertionStatus, QueryError, QueryErrorKind, citation_for, graph_text, managed_quads,
-    now_rfc3339, store_error,
+    AssertionStatus, QueryError, QueryErrorKind, citation_for, managed_quads, now_rfc3339,
+    store_error,
 };
 use crate::response::{Citation, Completeness, ExtractionTrust, Fact, Status, ToolResponse};
 use crate::store::Store;
@@ -101,12 +101,23 @@ pub fn describe(store: &dyn Store, term: &str) -> Result<ToolResponse, QueryErro
                     .map(|quad| quad.predicate.as_str().to_owned()),
             );
             support.extend(statements.iter().map(|quad| (*quad).clone()));
+            // ADR-0005 item 5: any machine-extracted constituent makes the aggregate so; the
+            // fact is curated only when every constituent is.
+            let mut trust = ExtractionTrust::Curated;
+            for quad in &statements {
+                if citation_for(quad, &provenance, &assertions)?.extraction_trust
+                    == ExtractionTrust::MachineExtracted
+                {
+                    trust = ExtractionTrust::MachineExtracted;
+                }
+            }
             facts.push(fact(
                 statements
                     .iter()
                     .map(|quad| statement_text(quad))
                     .collect::<Vec<_>>()
                     .join(" ; "),
+                trust,
             ));
         }
         return Ok(envelope(
@@ -137,7 +148,15 @@ pub fn describe(store: &dyn Store, term: &str) -> Result<ToolResponse, QueryErro
             }
         }
         let support: Vec<Quad> = uses.iter().map(|quad| (*quad).clone()).collect();
-        let facts = uses.iter().map(|quad| fact(statement_text(quad))).collect();
+        let facts = uses
+            .iter()
+            .map(|quad| {
+                Ok(fact(
+                    statement_text(quad),
+                    citation_for(quad, &provenance, &assertions)?.extraction_trust,
+                ))
+            })
+            .collect::<Result<Vec<_>, QueryError>>()?;
         return Ok(envelope(
             Status::Ok,
             facts,
@@ -172,10 +191,10 @@ fn is_property_kind(kind: &str) -> bool {
     )
 }
 
-fn fact(text: String) -> Fact {
+fn fact(text: String, extraction_trust: ExtractionTrust) -> Fact {
     Fact {
         text,
-        extraction_trust: ExtractionTrust::Curated,
+        extraction_trust,
     }
 }
 
@@ -203,23 +222,22 @@ pub(crate) fn term_text(term: &Term) -> String {
     }
 }
 
-/// One graph-level pack citation per graph the facts were read from (ADR-0004). A graph the store
-/// cannot cite fails the whole answer with `Uncited`, naming the graph: no invented digest and no
-/// uncited `ok`.
+/// One citation per `(graph, extractionTrust)` the facts were read from (ADR-0004, ADR-0005 item
+/// 5): a graph whose supporting statements carry different trusts is split, never represented by
+/// its first statement's citation. A graph the store cannot cite fails the whole answer with
+/// `Uncited`, naming the graph: no invented digest and no uncited `ok`.
 fn citations(
     support: &[Quad],
     provenance: &[Quad],
     assertions: &AssertionStatus,
 ) -> Result<Vec<Citation>, QueryError> {
-    let mut by_graph: BTreeMap<String, Citation> = BTreeMap::new();
+    let mut by_graph_trust: BTreeMap<(String, &'static str), Citation> = BTreeMap::new();
     for quad in support {
-        let graph = graph_text(&quad.graph_name);
-        if by_graph.contains_key(&graph) {
-            continue;
-        }
-        by_graph.insert(graph, citation_for(quad, provenance, assertions)?);
+        let citation = citation_for(quad, provenance, assertions)?;
+        let key = (citation.graph.clone(), citation.extraction_trust.as_str());
+        by_graph_trust.entry(key).or_insert(citation);
     }
-    Ok(by_graph.into_values().collect())
+    Ok(by_graph_trust.into_values().collect())
 }
 
 fn envelope(

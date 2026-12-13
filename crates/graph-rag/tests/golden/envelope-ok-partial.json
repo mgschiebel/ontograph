@@ -18,7 +18,8 @@
         "from": "2026-01-01T00:00:00Z",
         "to": null
       },
-      "packDigest": "sha256:b46f5adf54e0a14054d38ba1f46f8029aa695af1cb9868cb6a4759d55f6a97bf"
+      "packDigest": "sha256:b46f5adf54e0a14054d38ba1f46f8029aa695af1cb9868cb6a4759d55f6a97bf",
+      "extractionTrust": "curated"
     }
   ],
   "path": [

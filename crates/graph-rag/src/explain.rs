@@ -237,6 +237,7 @@ fn explain_assertion(
                 to: approval_record.valid_to.clone(),
             },
             pack_digest: citation.pack_digest.clone(),
+            extraction_trust: approval_record.trust,
         };
         facts.push(Fact {
             text: format!(

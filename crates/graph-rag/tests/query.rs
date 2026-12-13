@@ -105,7 +105,7 @@ use graph_rag::discover::PolicyMode;
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::{LoadedPack, load_pack};
 use graph_rag::query::{QueryConfig, QueryError, QueryErrorKind, QueryResult, execute, parse};
-use graph_rag::response::{Citation, Validity};
+use graph_rag::response::{Citation, ExtractionTrust, Validity};
 use graph_rag::store::{MemoryStore, Store, TransformRequest};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -391,6 +391,7 @@ fn expected_citation(digest: &str) -> Citation {
             to: None,
         },
         pack_digest: format!("sha256:{digest}"),
+        extraction_trust: ExtractionTrust::Curated,
     }
 }
 
@@ -958,6 +959,7 @@ fn a_row_whose_quad_has_no_assertion_node_cites_its_graph_binding() {
                 to: None,
             },
             pack_digest: format!("sha256:{digest}"),
+            extraction_trust: ExtractionTrust::Curated,
         },
         "the row cites its graph binding: graph, pack entity, open validity, bound digest"
     );

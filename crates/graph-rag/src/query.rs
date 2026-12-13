@@ -9,7 +9,7 @@
 use crate::discover::PolicyMode;
 use crate::model::{GraphName, NamedNode, Quad, Term};
 use crate::ranking;
-use crate::response::{Citation, Validity};
+use crate::response::{Citation, ExtractionTrust, Validity};
 use crate::store::{Store, StoreError};
 use crate::transform;
 use spargebra::algebra as al;
@@ -55,6 +55,7 @@ const PACK_IRI_PREFIX: &str = "urn:graph:pack:";
 // #32 owns the validity vocabulary; the `urn:tg:` spike terms are the interim stand-ins.
 const TG_VALID_FROM: &str = "urn:tg:validFrom";
 const TG_VALID_TO: &str = "urn:tg:validTo";
+const TG_EXTRACTION_TRUST: &str = "urn:tg:extractionTrust";
 
 /// ADR-0005 service vocabulary plus the transform record fields (#30). The service mints these
 /// itself, so they are sanctioned whatever the installed pack declares, in every policy mode.
@@ -1310,13 +1311,15 @@ fn citation_with_time(
         // pack payload carries no business truth interval (the load activity records lifetime).
         return Ok((
             Citation {
-                graph,
+                graph: graph.clone(),
                 assertor: pack.as_str().to_owned(),
                 validity: Validity {
                     from: None,
                     to: None,
                 },
                 pack_digest: digest,
+                extraction_trust: literal_at(provenance, &graph, TG_EXTRACTION_TRUST)
+                    .map_or(ExtractionTrust::Curated, |value| trust_from_literal(&value)),
             },
             None,
         ));
@@ -1328,9 +1331,19 @@ fn citation_with_time(
             assertor,
             validity,
             pack_digest: digest,
+            extraction_trust: literal_at(provenance, statement, TG_EXTRACTION_TRUST)
+                .map_or(ExtractionTrust::Curated, |value| trust_from_literal(&value)),
         },
         asserted_at,
     ))
+}
+
+fn trust_from_literal(value: &str) -> ExtractionTrust {
+    if value == ExtractionTrust::MachineExtracted.as_str() {
+        ExtractionTrust::MachineExtracted
+    } else {
+        ExtractionTrust::Curated
+    }
 }
 
 /// The selected assertion's creation time: `prov:wasGeneratedBy` to its activity's
