@@ -29,11 +29,12 @@
 use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
 use graph_rag::model::{GraphName, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
-use graph_rag::store::{MemoryStore, Store};
+use graph_rag::store::{Commit, MemoryStore, Snapshot, Store, StoreError, TransformRequest};
 use graph_rag::transport;
 use oxrdf::NamedOrBlankNode;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const FX: &str = "https://graph-rag.example/t37/pack#";
 const STORY: &str = "https://graph-rag.example/t37/pack#Story";
@@ -678,5 +679,231 @@ fn ac6_approval_is_not_a_transform_field_and_is_asserted_separately() {
             .filter_map(|fact| fact["text"].as_str())
             .any(|text| text.contains(approval_subject))),
         "the approval is a separate assertion in the graph: {query}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Review finding 1: the `policy` argument is free-form, so every value other than a strict
+// `"fail"` falls into the hook's `Warn` branch. `quarantine` is policy fog (spec §4.1, §8 item 5),
+// and a misspelling must not silently become `warn`. A value the service does not implement is
+// refused with zero state; the settled `warn` still commits and records its violation (§4.4, #30).
+//
+// The violating transform is deliberate: it is the case where coercion to `warn` would commit, so
+// a clean transform would not pin the `else` branch at all.
+// ---------------------------------------------------------------------------
+
+const TG_VIOLATION: &str = "urn:tg:violation";
+
+/// A transform whose undeclared predicate is a policy violation under a strict install, carrying
+/// the named `policy` value. Only the policy under test varies between the cases below.
+fn policy_arguments(client_id: &str, head: u64, policy: &str) -> Value {
+    let mut arguments = transform_arguments(
+        client_id,
+        head,
+        json!([assertion(
+            "urn:ex:t53-policy",
+            UNDECLARED_PREDICATE,
+            "urn:ex:anything",
+        )]),
+    );
+    arguments["policy"] = json!(policy);
+    arguments
+}
+
+#[test]
+fn an_unsupported_policy_value_is_refused_with_zero_state() {
+    let (store, digest) = loaded_store();
+    let config = discover_config(&digest, WritePolicy::Enabled, PolicyMode::Strict);
+    let head = store.commit_version().expect("head version");
+    let baseline = state(&store);
+
+    let frames = [tools_call(
+        1,
+        "transform",
+        policy_arguments("t53-policy-quarantine", head, "quarantine"),
+    )];
+    let replies = serve_frames(&store, &config, &frames);
+
+    assert_refused(
+        &replies[0],
+        "policy: \"quarantine\" is not implemented and must not be coerced to warn",
+    );
+    assert_eq!(
+        state(&store),
+        baseline,
+        "an unsupported policy value commits nothing: no head bump, no quad, no activity"
+    );
+}
+
+#[test]
+fn a_misspelled_policy_value_is_refused_with_zero_state() {
+    let (store, digest) = loaded_store();
+    let config = discover_config(&digest, WritePolicy::Enabled, PolicyMode::Strict);
+    let head = store.commit_version().expect("head version");
+    let baseline = state(&store);
+
+    let frames = [tools_call(
+        1,
+        "transform",
+        policy_arguments("t53-policy-misspelled", head, "fial"),
+    )];
+    let replies = serve_frames(&store, &config, &frames);
+
+    assert_refused(
+        &replies[0],
+        "policy: \"fial\" is a misspelling and must not be coerced to warn",
+    );
+    assert_eq!(
+        state(&store),
+        baseline,
+        "a misspelled policy value commits nothing: no head bump, no quad, no activity"
+    );
+}
+
+#[test]
+fn warn_policy_commits_a_violating_transform_and_records_the_violation() {
+    let (store, digest) = loaded_store();
+    let config = discover_config(&digest, WritePolicy::Enabled, PolicyMode::Strict);
+    let head = store.commit_version().expect("head version");
+    let before = state(&store);
+
+    let frames = [tools_call(
+        1,
+        "transform",
+        policy_arguments("t53-policy-warn", head, "warn"),
+    )];
+    let replies = serve_frames(&store, &config, &frames);
+
+    let result = tool_envelope(&replies[0]);
+    assert_eq!(
+        result["status"], "ok",
+        "the settled warn policy commits a violating transform: {result}"
+    );
+
+    let after = state(&store);
+    assert_eq!(
+        after.head,
+        before.head + 1,
+        "warn is one commit with zero partial state: {after:?}"
+    );
+    let old_activities = activity_subjects(&before.quads);
+    let new_activities: Vec<String> = activity_subjects(&after.quads)
+        .into_iter()
+        .filter(|activity| !old_activities.contains(activity))
+        .collect();
+    assert_eq!(
+        new_activities.len(),
+        1,
+        "warn writes exactly one activity record: {new_activities:?}"
+    );
+    // #30's interim vocabulary: the violation is a provenance quad on the committing activity.
+    assert!(
+        after.quads.iter().any(|quad| {
+            quad.graph_name == prov_graph()
+                && subject_iri(quad) == Some(new_activities[0].as_str())
+                && quad.predicate.as_str() == TG_VIOLATION
+        }),
+        "warn commits and records the violation on its activity: {new_activities:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Review finding 2: the validation hook swallows a store fault while reading declarations and
+// answers `Allow` (src/policy.rs:60-62), so `strict` + `policy: "fail"` can commit unvalidated.
+//
+// The store below is the adversarial shape that exposes the swallow: `commit_transform` succeeds
+// (so an `Allow` really commits), while `snapshot` — the hook's read path — faults. `commits`
+// counts `commit_transform` calls and is the zero-state witness; head bump and effects in a real
+// backend are allocated by that call, so no call means no commit.
+// ---------------------------------------------------------------------------
+
+struct UnreadableDeclarationsStore {
+    commits: AtomicUsize,
+}
+
+impl Store for UnreadableDeclarationsStore {
+    fn open(_: &Path) -> Result<Self, StoreError> {
+        Ok(Self {
+            commits: AtomicUsize::new(0),
+        })
+    }
+
+    fn commit_version(&self) -> Result<u64, StoreError> {
+        Ok(0)
+    }
+
+    fn commit_transform(&self, _: &TransformRequest<'_>) -> Result<Commit, StoreError> {
+        self.commits.fetch_add(1, Ordering::SeqCst);
+        Ok(Commit { version: 1 })
+    }
+
+    fn snapshot(&self) -> Result<Snapshot, StoreError> {
+        Err(StoreError::Backend(
+            "declarations are unreadable in this test store".to_owned(),
+        ))
+    }
+}
+
+/// Tolerated non-ok shapes: a `-32603` JSON-RPC fault (a genuine store fault is not an agent-
+/// correctable refusal, and `tools.rs` maps `TransformError::Store` to a `ToolError`) or a
+/// `status: "refused"` / any other non-`ok` envelope if the implementation classifies the fault
+/// as a refusal. Both refuse to answer `ok`; the result carrier is not pinned (#53).
+fn assert_not_ok(reply: &Value, what: &str) {
+    if let Some(error) = reply.get("error") {
+        assert!(
+            reply.get("result").is_none(),
+            "{what}: an error frame carries no result: {reply}"
+        );
+        assert!(
+            error["code"].as_i64().is_some_and(|code| code < 0),
+            "{what}: the fault carries a JSON-RPC error code: {error}"
+        );
+        return;
+    }
+    let envelope = tool_envelope(reply);
+    assert_ne!(
+        envelope["status"], "ok",
+        "{what}: an unvalidated transform must not report success: {envelope}"
+    );
+}
+
+#[test]
+fn a_store_fault_during_validation_never_commits_unvalidated() {
+    let store = UnreadableDeclarationsStore::open(Path::new("memory")).expect("in-memory store");
+    let config = discover_config("fault", WritePolicy::Enabled, PolicyMode::Strict);
+
+    // A declared assertion under `policy: "fail"`: if the declarations were readable, the hook
+    // would allow it. The fault is the only reason it must not commit.
+    let mut arguments = transform_arguments(
+        "t53-fault-validation",
+        0,
+        json!([assertion("urn:ex:t53-fault-story", RDF_TYPE, STORY)]),
+    );
+    arguments["policy"] = json!("fail");
+    let frames = [tools_call(1, "transform", arguments)];
+
+    let mut input = String::new();
+    for frame in &frames {
+        input.push_str(&frame.to_string());
+        input.push('\n');
+    }
+    let mut output = Vec::new();
+    transport::serve(&store, &config, input.as_bytes(), &mut output)
+        .expect("the transport answers every frame it is given");
+    let replies: Vec<Value> = String::from_utf8(output)
+        .expect("replies are UTF-8 JSON-RPC frames")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("reply is one JSON frame"))
+        .collect();
+
+    assert_eq!(replies.len(), 1, "one reply per request: {replies:?}");
+    assert_not_ok(
+        &replies[0],
+        "a store fault while reading declarations is not an allow verdict",
+    );
+    assert_eq!(
+        store.commits.load(Ordering::SeqCst),
+        0,
+        "an unreadable validation input never reaches commit_transform: no head bump, no effects"
     );
 }
