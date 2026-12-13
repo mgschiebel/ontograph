@@ -2,20 +2,41 @@
 //!
 //! What these tests lock down, and nothing more:
 //! - a named supported subset has conformance cases (SELECT, BGP, OPTIONAL, FILTER with
-//!   `=`/`!=`/`&&`/`BOUND`, property paths `/` `^` `|` `*` `+`, ORDER BY, LIMIT/OFFSET);
+//!   `=`/`!=`/`&&`/BOUND, property paths `/` `^` `|` `*` `+`, ORDER BY, LIMIT/OFFSET);
 //! - anything outside that subset is refused with a narrowing hint pointing at a supported
 //!   alternative;
 //! - `SERVICE`, Update and federation (`FROM`/`FROM NAMED`) are refused at **parse level**,
 //!   before evaluation, naming the construct (the moved #41 test: the loader cannot observe
 //!   `SERVICE`, so #46 owns it);
 //! - strict mode refuses a term the pack does not declare and names it; lenient mode answers
-//!   and flags it;
-//! - rows carry the envelope citation (graph, assertor, validity, pack digest) supplied by the
-//!   deployment; the engine never mints one, and a row without a registered citation is refused;
+//!   and flags it, both against the store's own declarations;
+//! - a row's citation is **read from the store**, never supplied by the deployment and never
+//!   invented (#66, #35). It is refused when the store cannot supply one;
 //! - there is no remote-fetch path in the query module.
 //!
 //! Envelope serialization, completeness marking and statuses are #42 and are deliberately not
 //! re-asserted here.
+//!
+//! Citation shape (#66 + #35), both blocks committed in `urn:graph:provenance`:
+//!
+//! ```text
+//! #66 graph binding: one pair per ingested graph, written by the loader.
+//! <graph> prov:wasDerivedFrom <urn:graph:pack:<sha256 hex>> .
+//! <urn:graph:pack:<sha256 hex>> prov:value "sha256:<sha256 hex>" .
+//!
+//! #35 assertion node: one reified statement per asserted quad.
+//! <urn:assertion:<ULID>> a rdf:Statement ;
+//!     rdf:subject <s> ;
+//!     rdf:predicate <p> ;
+//!     rdf:object <o> ;
+//!     dcterms:isPartOf <graph> ;          # the data graph, `urn:graph:default` for the default
+//!     prov:wasAttributedTo <actor> ;      # the citation's assertor
+//!     urn:tg:validFrom "…" .              # validity; #32 replaces these interim terms
+//! ```
+//!
+//! The RDF default graph is named by the sentinel `urn:graph:default` in the binding and in
+//! `citation.graph`. The test suite commits the assertion nodes for its own sample data; the
+//! loader (#41) already commits the binding with the data in the same transform.
 //!
 //! The seam these tests assume — the builder fills it in `graph_rag::query`:
 //!
@@ -37,8 +58,8 @@
 //!
 //! pub struct QueryConfig {
 //!     pub mode: graph_rag::discover::PolicyMode,
-//!     /// One citation per source graph, from the deployment that ingested the pack.
-//!     pub citations: Vec<graph_rag::response::Citation>,
+//!     // No citation registry: the per-graph pack digest and the assertion metadata
+//!     // live in the store (`urn:graph:provenance`).
 //! }
 //! pub struct Row {
 //!     pub bindings: Vec<(String, graph_rag::model::Term)>,
@@ -57,11 +78,15 @@
 //! ) -> Result<QueryResult, QueryError>;
 //! ```
 //!
-//! A row whose matched quad is in a graph with no registered citation is `Uncited`, naming the
-//! graph: the service refuses rather than invent a graph/assertor/validity/digest.
+//! For every row `execute` resolves the matched quad's data graph, reads its binding from
+//! `urn:graph:provenance` (`graph`, `packDigest` from `prov:value`) and selects its current
+//! `rdf:Statement` assertion node (`assertor` from `prov:wasAttributedTo`, `validity` from the
+//! `urn:tg:` interim validity terms). A row whose graph has no binding — or whose quad has no
+//! assertion node — is `Uncited`, naming what is missing: the service refuses rather than
+//! invent a graph/assertor/validity/digest.
 
 use graph_rag::discover::PolicyMode;
-use graph_rag::model::{Literal, NamedNode, Quad, Term, GraphName};
+use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::{LoadedPack, load_pack};
 use graph_rag::query::{QueryConfig, QueryError, QueryErrorKind, QueryResult, execute, parse};
 use graph_rag::response::{Citation, Validity};
@@ -73,16 +98,54 @@ const FX: &str = "https://graph-rag.example/t37/pack#";
 const DEFAULT_GRAPH: &str = "urn:graph:default";
 const PREFIXES: &str = "PREFIX fx: <https://graph-rag.example/t37/pack#>\n";
 
+// #66: the per-graph pack digest binding.
+const PROVENANCE_GRAPH: &str = "urn:graph:provenance";
+const PACK_IRI_PREFIX: &str = "urn:graph:pack:";
+const PROV_DERIVED_FROM: &str = "http://www.w3.org/ns/prov#wasDerivedFrom";
+const PROV_VALUE: &str = "http://www.w3.org/ns/prov#value";
+
+// #35: the reified assertion node.
+const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+const RDF_STATEMENT: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#Statement";
+const RDF_SUBJECT: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#subject";
+const RDF_PREDICATE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#predicate";
+const RDF_OBJECT: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#object";
+const DCTERMS_IS_PART_OF: &str = "http://purl.org/dc/terms/isPartOf";
+const PROV_ATTRIBUTED_TO: &str = "http://www.w3.org/ns/prov#wasAttributedTo";
+// #32 owns the validity vocabulary; the `urn:tg:` spike terms are the interim stand-ins.
+const TG_VALID_FROM: &str = "urn:tg:validFrom";
+const TG_VALID_TO: &str = "urn:tg:validTo";
+
+const ASSERTOR: &str = "did:example:pack-authority";
+const VALID_FROM: &str = "2026-12-12T22:00:00Z";
+
 fn iri(local: &str) -> String {
     format!("{FX}{local}")
 }
 
+fn node(iri: &str) -> NamedNode {
+    NamedNode::new(iri).expect("test IRI is absolute")
+}
+
 fn named(local: &str) -> Term {
-    Term::NamedNode(NamedNode::new(iri(local)).expect("fixture IRI is absolute"))
+    Term::NamedNode(node(&iri(local)))
 }
 
 fn literal(value: &str) -> Term {
     Term::Literal(Literal::new_simple_literal(value))
+}
+
+fn provenance() -> GraphName {
+    GraphName::NamedNode(node(PROVENANCE_GRAPH))
+}
+
+/// The graph name as it appears in a binding and in `citation.graph` (#66 sentinel).
+fn graph_text(graph: &GraphName) -> String {
+    match graph {
+        GraphName::DefaultGraph => DEFAULT_GRAPH.to_owned(),
+        GraphName::NamedNode(node) => node.as_str().to_owned(),
+        GraphName::BlankNode(node) => format!("_:{}", node.as_str()),
+    }
 }
 
 fn fixture_pack_dir() -> PathBuf {
@@ -111,23 +174,127 @@ fn commit(store: &MemoryStore, add: &[Quad], transform_id: &str) {
         .expect("test data commits");
 }
 
-fn citation(pack_digest: &str) -> Citation {
+/// A stable `urn:assertion:<26-char ULID>` per sample quad (#35).
+fn assertion_iri(index: usize) -> String {
+    format!("urn:assertion:01JQ8Z{index:020}")
+}
+
+/// The two #66 binding quads for one data graph.
+fn binding_quads(graph: &str, digest: &str) -> Vec<Quad> {
+    let pack = format!("{PACK_IRI_PREFIX}{digest}");
+    vec![
+        Quad::new(
+            node(graph),
+            node(PROV_DERIVED_FROM),
+            Term::NamedNode(node(&pack)),
+            provenance(),
+        ),
+        Quad::new(
+            node(&pack),
+            node(PROV_VALUE),
+            literal(&format!("sha256:{digest}")),
+            provenance(),
+        ),
+    ]
+}
+
+/// The #35 assertion node for one data quad: identity, data graph, assertor and validity.
+fn assertion_quads(
+    data: &Quad,
+    assertion: &str,
+    assertor: &str,
+    from: &str,
+    to: Option<&str>,
+) -> Vec<Quad> {
+    let graph = provenance();
+    let statement = node(assertion);
+    let mut quads = vec![
+        Quad::new(
+            statement.clone(),
+            node(RDF_TYPE),
+            Term::NamedNode(node(RDF_STATEMENT)),
+            graph.clone(),
+        ),
+        Quad::new(
+            statement.clone(),
+            node(RDF_SUBJECT),
+            Term::from(data.subject.clone()),
+            graph.clone(),
+        ),
+        Quad::new(
+            statement.clone(),
+            node(RDF_PREDICATE),
+            Term::NamedNode(data.predicate.clone()),
+            graph.clone(),
+        ),
+        Quad::new(
+            statement.clone(),
+            node(RDF_OBJECT),
+            data.object.clone(),
+            graph.clone(),
+        ),
+        Quad::new(
+            statement.clone(),
+            node(DCTERMS_IS_PART_OF),
+            Term::NamedNode(node(&graph_text(&data.graph_name))),
+            graph.clone(),
+        ),
+        Quad::new(
+            statement.clone(),
+            node(PROV_ATTRIBUTED_TO),
+            Term::NamedNode(node(assertor)),
+            graph.clone(),
+        ),
+        Quad::new(statement.clone(), node(TG_VALID_FROM), literal(from), graph.clone()),
+    ];
+    if let Some(to) = to {
+        quads.push(Quad::new(statement, node(TG_VALID_TO), literal(to), graph));
+    }
+    quads
+}
+
+/// The fixture pack plus an assertion node for every quad it put in the default graph, so
+/// every matching row has a store-supplied citation. The loader has already committed the
+/// #66 binding for `urn:graph:default` in its single load transform.
+fn load_fixture_with_assertions() -> (MemoryStore, LoadedPack) {
+    let (store, loaded) = load_fixture();
+    let data: Vec<Quad> = store
+        .snapshot()
+        .expect("snapshot")
+        .quads()
+        .expect("quads")
+        .into_iter()
+        .filter(|quad| quad.graph_name == GraphName::DefaultGraph)
+        .collect();
+    let mut quads = Vec::new();
+    for (index, quad) in data.iter().enumerate() {
+        quads.extend(assertion_quads(
+            quad,
+            &assertion_iri(index),
+            ASSERTOR,
+            VALID_FROM,
+            None,
+        ));
+    }
+    commit(&store, &quads, "query-assertions");
+    (store, loaded)
+}
+
+/// The citation the store's binding and assertion nodes imply for a default-graph row.
+fn expected_citation(digest: &str) -> Citation {
     Citation {
         graph: DEFAULT_GRAPH.to_owned(),
-        assertor: "did:example:pack-authority".to_owned(),
+        assertor: ASSERTOR.to_owned(),
         validity: Validity {
-            from: Some("2026-12-12T22:00:00Z".to_owned()),
+            from: Some(VALID_FROM.to_owned()),
             to: None,
         },
-        pack_digest: format!("sha256:{pack_digest}"),
+        pack_digest: format!("sha256:{digest}"),
     }
 }
 
-fn config_with(pack_digest: &str) -> QueryConfig {
-    QueryConfig {
-        mode: PolicyMode::Strict,
-        citations: vec![citation(pack_digest)],
-    }
+fn config(mode: PolicyMode) -> QueryConfig {
+    QueryConfig { mode }
 }
 
 fn plan(sparql: &str) -> graph_rag::query::Query {
@@ -253,8 +420,8 @@ fn conformance_cases() -> Vec<Case> {
 
 #[test]
 fn supported_subset_conformance_cases() {
-    let (store, loaded) = load_fixture();
-    let config = config_with(&loaded.pack_digest);
+    let (store, _) = load_fixture_with_assertions();
+    let config = config(PolicyMode::Strict);
 
     for case in conformance_cases() {
         let result = run(&store, &case.sparql, &config);
@@ -274,9 +441,9 @@ fn supported_subset_conformance_cases() {
 
 #[test]
 fn order_by_limit_and_offset_conformance() {
-    // Three declared, ordered triples in the default graph.
+    // Three declared, ordered triples in the default graph, each with a store citation.
     let store = memory();
-    let triples = ["n3", "n2", "n1"]
+    let triples: Vec<Quad> = ["n3", "n2", "n1"]
         .into_iter()
         .map(|node| {
             Quad::new(
@@ -286,24 +453,32 @@ fn order_by_limit_and_offset_conformance() {
                 GraphName::DefaultGraph,
             )
         })
-        .collect::<Vec<_>>();
+        .collect();
     let declaration = Quad::new(
         NamedNode::new("urn:ex:p").unwrap(),
-        NamedNode::new("http://www.w3.org/1999/02/22-rdf-syntax-ns#type").unwrap(),
+        NamedNode::new(RDF_TYPE).unwrap(),
         NamedNode::new("http://www.w3.org/2002/07/owl#ObjectProperty").unwrap(),
         GraphName::DefaultGraph,
     );
+    let digest = "0".repeat(64);
     let mut quads = vec![declaration];
-    quads.extend(triples);
+    quads.extend(triples.iter().cloned());
+    quads.extend(binding_quads(DEFAULT_GRAPH, &digest));
+    for (index, triple) in triples.iter().enumerate() {
+        quads.extend(assertion_quads(
+            triple,
+            &assertion_iri(index),
+            ASSERTOR,
+            VALID_FROM,
+            None,
+        ));
+    }
     commit(&store, &quads, "query-order");
 
     let result = run(
         &store,
         "SELECT ?s WHERE { ?s <urn:ex:p> ?o } ORDER BY ?s LIMIT 1 OFFSET 1",
-        &QueryConfig {
-            mode: PolicyMode::Strict,
-            citations: vec![citation("0".repeat(64).as_str())],
-        },
+        &config(PolicyMode::Strict),
     );
     assert_eq!(
         canonical_rows(&result),
@@ -473,26 +648,31 @@ fn unsupported_constructs_are_refused_with_a_narrowing_hint() {
 const UNDECLARED_PREDICATE: &str = "https://graph-rag.example/t37/pack#mystery";
 
 fn store_with_undeclared_data() -> (MemoryStore, LoadedPack) {
-    let (store, loaded) = load_fixture();
-    commit(
-        &store,
-        &[Quad::new(
-            NamedNode::new(iri("story-1")).unwrap(),
-            NamedNode::new(UNDECLARED_PREDICATE).unwrap(),
-            NamedNode::new(iri("untyped-object")).unwrap(),
-            GraphName::DefaultGraph,
-        )],
-        "query-undeclared",
+    let (store, loaded) = load_fixture_with_assertions();
+    let quad = Quad::new(
+        NamedNode::new(iri("story-1")).unwrap(),
+        NamedNode::new(UNDECLARED_PREDICATE).unwrap(),
+        NamedNode::new(iri("untyped-object")).unwrap(),
+        GraphName::DefaultGraph,
     );
+    let mut quads = vec![quad.clone()];
+    quads.extend(assertion_quads(
+        &quad,
+        &assertion_iri(100_000),
+        ASSERTOR,
+        VALID_FROM,
+        None,
+    ));
+    commit(&store, &quads, "query-undeclared");
     (store, loaded)
 }
 
 #[test]
 fn strict_mode_refuses_an_undeclared_term_and_names_it() {
-    let (store, loaded) = store_with_undeclared_data();
+    let (store, _) = store_with_undeclared_data();
     let sparql = "SELECT ?o WHERE { fx:story-1 fx:mystery ?o }";
 
-    let error = execute(&store, &plan(sparql), &config_with(&loaded.pack_digest))
+    let error = execute(&store, &plan(sparql), &config(PolicyMode::Strict))
         .expect_err("strict mode must refuse a term the pack does not declare");
     assert_eq!(error.kind(), QueryErrorKind::UndeclaredTerm);
     assert!(
@@ -503,14 +683,10 @@ fn strict_mode_refuses_an_undeclared_term_and_names_it() {
 
 #[test]
 fn lenient_mode_answers_and_flags_an_undeclared_term() {
-    let (store, loaded) = store_with_undeclared_data();
+    let (store, _) = store_with_undeclared_data();
     let sparql = "SELECT ?o WHERE { fx:story-1 fx:mystery ?o }";
-    let config = QueryConfig {
-        mode: PolicyMode::Lenient,
-        citations: vec![citation(&loaded.pack_digest)],
-    };
 
-    let result = execute(&store, &plan(sparql), &config)
+    let result = execute(&store, &plan(sparql), &config(PolicyMode::Lenient))
         .expect("lenient mode answers instead of refusing");
     assert_eq!(
         canonical_rows(&result),
@@ -533,40 +709,36 @@ fn lenient_mode_answers_and_flags_an_undeclared_term() {
 
 #[test]
 fn declared_terms_come_from_the_store_not_a_hardcoded_list() {
-    // Only a data quad; nothing declares fx:Story as a class.
+    // Only a data quad and its citation, with no declaration of fx:Story as a class.
     let store = memory();
-    commit(
-        &store,
-        &[Quad::new(
-            NamedNode::new(iri("story-1")).unwrap(),
-            NamedNode::new("http://www.w3.org/1999/02/22-rdf-syntax-ns#type").unwrap(),
-            NamedNode::new(iri("Story")).unwrap(),
-            GraphName::DefaultGraph,
-        )],
-        "query-no-ontology",
+    let quad = Quad::new(
+        NamedNode::new(iri("story-1")).unwrap(),
+        NamedNode::new(RDF_TYPE).unwrap(),
+        NamedNode::new(iri("Story")).unwrap(),
+        GraphName::DefaultGraph,
     );
+    let mut quads = vec![quad.clone()];
+    quads.extend(binding_quads(DEFAULT_GRAPH, &"0".repeat(64)));
+    quads.extend(assertion_quads(
+        &quad,
+        &assertion_iri(0),
+        ASSERTOR,
+        VALID_FROM,
+        None,
+    ));
+    commit(&store, &quads, "query-no-ontology");
 
-    let error = execute(
-        &store,
-        &plan(&format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Story }}")),
-        &config_with(&"0".repeat(64)),
-    )
-    .expect_err("an undeclared class must be refused under strict mode");
+    let sparql = format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Story }}");
+    let error = execute(&store, &plan(&sparql), &config(PolicyMode::Strict))
+        .expect_err("an undeclared class must be refused under strict mode");
     assert_eq!(error.kind(), QueryErrorKind::UndeclaredTerm);
     assert!(
         error.to_string().contains(&iri("Story")),
         "the refusal must name the undeclared class: {error}"
     );
 
-    let lenient = execute(
-        &store,
-        &plan(&format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Story }}")),
-        &QueryConfig {
-            mode: PolicyMode::Lenient,
-            citations: vec![citation(&"0".repeat(64))],
-        },
-    )
-    .expect("lenient mode answers");
+    let lenient = execute(&store, &plan(&sparql), &config(PolicyMode::Lenient))
+        .expect("lenient mode answers");
     assert_eq!(
         lenient.undeclared_terms,
         vec![iri("Story")],
@@ -576,14 +748,11 @@ fn declared_terms_come_from_the_store_not_a_hardcoded_list() {
 
 #[test]
 fn a_query_over_only_declared_and_builtin_terms_flags_nothing() {
-    let (store, loaded) = load_fixture();
+    let (store, _) = load_fixture_with_assertions();
     let result = run(
         &store,
         &format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Story }}"),
-        &QueryConfig {
-            mode: PolicyMode::Lenient,
-            citations: vec![citation(&loaded.pack_digest)],
-        },
+        &config(PolicyMode::Lenient),
     );
     assert!(
         result.undeclared_terms.is_empty(),
@@ -597,59 +766,97 @@ fn a_query_over_only_declared_and_builtin_terms_flags_nothing() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn rows_carry_the_configured_envelope_citation_verbatim() {
-    let (store, loaded) = load_fixture();
-    let expected = citation(&loaded.pack_digest);
-    assert_eq!(
-        expected.pack_digest,
-        format!("sha256:{}", loaded.pack_digest),
-        "the citation must carry the digest the loader actually committed"
-    );
+fn rows_carry_the_citation_read_from_the_store() {
+    let (store, loaded) = load_fixture_with_assertions();
+    let expected = expected_citation(&loaded.pack_digest);
+
+    // The digest is store state: the loader committed the #66 binding with the data.
+    let snapshot = store.snapshot().expect("snapshot");
+    for quad in binding_quads(DEFAULT_GRAPH, &loaded.pack_digest) {
+        assert!(
+            snapshot.contains(&quad).expect("contains"),
+            "the #66 binding must be in <{PROVENANCE_GRAPH}> before a row can cite it"
+        );
+    }
 
     let result = run(
         &store,
         &format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Story }}"),
-        &QueryConfig {
-            mode: PolicyMode::Strict,
-            citations: vec![expected.clone()],
-        },
+        &config(PolicyMode::Strict),
     );
     assert!(!result.rows.is_empty(), "the fixture declares a Story");
     for row in &result.rows {
         assert_eq!(
             row.citation, expected,
-            "every row carries the registered citation unchanged"
+            "every row carries the graph/assertor/validity/digest read from the store"
         );
     }
 }
 
 #[test]
-fn a_row_with_no_registered_citation_is_refused_not_invented() {
-    let (store, _) = load_fixture();
-    let error = execute(
-        &store,
-        &plan(&format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Story }}")),
-        &QueryConfig {
-            mode: PolicyMode::Strict,
-            citations: vec![],
-        },
-    )
-    .expect_err("a row without a registered citation must be refused");
+fn a_row_whose_graph_has_no_pack_binding_is_refused_not_invented() {
+    // Data and its assertion node, but no `urn:graph:provenance` binding for the graph.
+    let store = memory();
+    let quad = Quad::new(
+        NamedNode::new(iri("story-1")).unwrap(),
+        NamedNode::new(RDF_TYPE).unwrap(),
+        NamedNode::new(iri("Story")).unwrap(),
+        GraphName::DefaultGraph,
+    );
+    let mut quads = vec![quad.clone()];
+    quads.extend(assertion_quads(
+        &quad,
+        &assertion_iri(0),
+        ASSERTOR,
+        VALID_FROM,
+        None,
+    ));
+    commit(&store, &quads, "query-unbound");
+
+    let query = format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Story }}");
+    let error = execute(&store, &plan(&query), &config(PolicyMode::Lenient))
+        .expect_err("a graph with no pack binding must be refused, not given an invented digest");
     assert_eq!(error.kind(), QueryErrorKind::Uncited);
     assert!(
         error.to_string().contains(DEFAULT_GRAPH),
-        "the refusal must name the graph that has no citation: {error}"
+        "the refusal must name the graph that has no binding: {error}"
+    );
+}
+
+#[test]
+fn a_row_whose_quad_has_no_assertion_node_is_refused_not_invented() {
+    // The graph is bound, but there is no `rdf:Statement` node to supply an assertor
+    // and validity; the engine must not make them up.
+    let store = memory();
+    let quad = Quad::new(
+        NamedNode::new(iri("story-1")).unwrap(),
+        NamedNode::new(RDF_TYPE).unwrap(),
+        NamedNode::new(iri("Story")).unwrap(),
+        GraphName::DefaultGraph,
+    );
+    let mut quads = vec![quad];
+    quads.extend(binding_quads(DEFAULT_GRAPH, &"0".repeat(64)));
+    commit(&store, &quads, "query-unasserted");
+
+    let query = format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Story }}");
+    let error = execute(&store, &plan(&query), &config(PolicyMode::Lenient))
+        .expect_err("a quad with no assertion node must be refused, not cited from thin air");
+    assert_eq!(error.kind(), QueryErrorKind::Uncited);
+    let message = error.to_string();
+    assert!(
+        message.contains(&iri("story-1")) || message.contains(DEFAULT_GRAPH),
+        "the refusal must name the uncited quad or its graph: {message}"
     );
 }
 
 #[test]
 fn a_query_that_matches_nothing_returns_no_rows_and_no_citation() {
-    let (store, loaded) = load_fixture();
+    let (store, _) = load_fixture_with_assertions();
     // Both terms are declared, but no node is both a Requirement and a Story.
     let result = run(
         &store,
         &format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Requirement . ?s a fx:Story }}"),
-        &config_with(&loaded.pack_digest),
+        &config(PolicyMode::Strict),
     );
     assert!(
         result.rows.is_empty(),
