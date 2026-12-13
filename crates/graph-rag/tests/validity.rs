@@ -1031,3 +1031,92 @@ fn a_lapsed_query_fact_is_returned_with_a_stale_marker_in_its_text() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// #74 review round 1: the stale mark is over *every* supporting statement, not only the one
+// citation surviving the `(graph, extractionTrust)` split (ADR-0005 item 5). A join whose
+// solution is supported by both a current and a lapsed statement in the same graph/trust must
+// still be stale when the current one happens to sort first.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_row_with_any_lapsed_support_fact_is_marked_stale() {
+    let (store, digest) = loaded_store();
+    let config = config(&digest);
+    let subject = "urn:ex:t74-stale-a-current";
+    let middle = "urn:ex:t74-stale-mid";
+    // Predicates the #37 fixture pack does not carry, so the join matches only these two edges.
+    let current = data_quad(subject, &format!("{FX}t74-verifies"), middle);
+    let lapsed = data_quad(
+        middle,
+        &format!("{FX}t74-satisfies"),
+        &format!("{FX}requirement-1"),
+    );
+
+    // Two service-written statements in the same default graph and the same (curated) trust:
+    // the first open-ended, the second closed in the past.
+    assert_transform(
+        &store,
+        &config,
+        transform_arguments(
+            "t74-stale-current",
+            AT,
+            VALID_FROM,
+            None,
+            json!([assertion(
+                subject,
+                &format!("{FX}t74-verifies"),
+                middle
+            )]),
+            Vec::new(),
+        ),
+    );
+    assert_transform(
+        &store,
+        &config,
+        transform_arguments(
+            "t74-stale-lapsed",
+            AT,
+            LAPSED_FROM,
+            Some(LAPSED_TO),
+            json!([assertion(
+                middle,
+                &format!("{FX}t74-satisfies"),
+                &format!("{FX}requirement-1")
+            )]),
+            Vec::new(),
+        ),
+    );
+
+    let quads = snapshot_quads(&store);
+    let current_assertion = find_assertion(&quads, &current);
+    let lapsed_assertion = find_assertion(&quads, &lapsed);
+    assert_statement_interval(&quads, &current_assertion, VALID_FROM, None);
+    assert_statement_interval(&quads, &lapsed_assertion, LAPSED_FROM, Some(LAPSED_TO));
+
+    // The join's one solution is supported by both quads. Support is ordered by `quad_key`
+    // (graph, subject, predicate, object), and `urn:ex:t74-stale-a-current` sorts before
+    // `urn:ex:t74-stale-mid`, so the open-ended statement is the first citation of the shared
+    // `(urn:graph:default, curated)` pair. The stale mark must still see the lapsed one behind it.
+    let sparql = format!(
+        "PREFIX fx: <{FX}>\nSELECT ?s ?req WHERE {{ ?s fx:t74-verifies ?mid . ?mid fx:t74-satisfies ?req }}"
+    );
+    let envelope = tool_call(&store, &config, "query", json!({"sparql": sparql}));
+    assert_ok(&envelope, "the join is answered");
+
+    let facts = fact_texts(&envelope);
+    assert_eq!(
+        facts.len(),
+        1,
+        "the joined solution is one row, returned exactly once: {envelope}"
+    );
+    assert!(
+        facts[0].contains(subject) && facts[0].contains("requirement-1"),
+        "the row still carries the joined solution's bindings: {facts:?}"
+    );
+    assert!(
+        facts[0].contains("[stale:"),
+        "§3.3: a row with any lapsed support fact is stale, even when a current statement of the \
+         same graph/trust sorts first and its citation is the one kept: {facts:?}"
+    );
+}
+

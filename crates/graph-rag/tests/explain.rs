@@ -71,6 +71,9 @@ const TG_VALID_FROM: &str = "urn:tg:validFrom";
 const TG_VALID_TO: &str = "urn:tg:validTo";
 const TG_HEAD_VERSION: &str = "urn:tg:headVersion";
 
+// #74: the datatype of a literal `rdf:subject` — not an RDF statement, so not citable.
+const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
+
 // ADR-0005 service vocabulary.
 const TG_EXTRACTION_TRUST: &str = "urn:tg:extractionTrust";
 const TG_APPROVES: &str = "urn:tg:approves";
@@ -1109,4 +1112,53 @@ fn no_uncited_summary_is_produced() {
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// #74 review round 1: an assertion whose reified `rdf:subject` is a literal is not an RDF
+// statement. `explain` must not fabricate a subject IRI to make it citable, so the assertion
+// answers `no_results` and produces no fact or citation.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_assertion_with_a_literal_subject_answers_no_results() {
+    let (store, digest) = fixture_store();
+    let assertion = "urn:assertion:01JQ8Z000000000000074A";
+    let activity = "urn:activity:t74-literal-subject";
+
+    // Otherwise well-formed: rdf:type, predicate, object, graph and a dated activity. Only the
+    // subject is an `xsd:string` literal, which no RDF statement can have.
+    let mut quads = vec![
+        prov(assertion, RDF_TYPE, named(RDF_STATEMENT)),
+        prov(
+            assertion,
+            RDF_SUBJECT,
+            Term::Literal(Literal::new_typed_literal(
+                "literal-subject",
+                node(XSD_STRING),
+            )),
+        ),
+        prov(assertion, RDF_PREDICATE, named(&iri("verifies"))),
+        prov(assertion, RDF_OBJECT, named(&iri("story-1"))),
+        prov(assertion, DCTERMS_IS_PART_OF, named(DEFAULT_GRAPH)),
+        prov(assertion, PROV_ATTRIBUTED_TO, named(ASSERTOR_NODE)),
+        prov(assertion, PROV_GENERATED_BY, named(activity)),
+    ];
+    quads.extend(activity_quads(activity, VALID_FROM, 5, &[assertion]));
+    commit(&store, &quads, "t74-literal-subject");
+
+    let envelope = explain(&store, &digest, json!({"iri": assertion}));
+    assert_eq!(
+        envelope["status"], "no_results",
+        "a literal `rdf:subject` is not a statement the graph can cite, so explaining that \
+         assertion is no_results: {envelope}"
+    );
+    assert!(
+        fact_texts(&envelope).is_empty() && citations(&envelope).is_empty(),
+        "no_results carries no fact and no citation: {envelope}"
+    );
+    assert!(
+        !fact_texts(&envelope).iter().any(|fact| fact.contains(assertion)),
+        "no fact may cite the unjustifiable assertion: {envelope}"
+    );
 }
