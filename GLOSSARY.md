@@ -147,7 +147,9 @@ Who asserted or derived an **assertion**, from what, and when (PROV-O shapes thi
 _Avoid_: metadata, audit log
 
 **Assertor**:
-The actor responsible for an **assertion**; required on every edge that claims validation.
+The actor responsible for an **assertion**; required on every edge that claims validation. In a
+**pack citation** the assertor is the **pack** entity, standing for the digest-bound snapshot
+rather than an agent.
 _Avoid_: author, source
 
 **Approval**:
@@ -162,6 +164,12 @@ _Avoid_: confidence, score
 An edge whose supporting **assertion** has lapsed or been retracted; reported as stale, never as
 current.
 _Avoid_: dead link, broken reference
+
+**Pack citation**:
+A graph-level **citation** for data loaded from a **pack**, derived from the **graph binding**
+rather than a per-statement **assertion**: the assertor is the pack entity and the validity is
+open. A current per-statement **assertion** takes precedence where one exists.
+_Avoid_: bulk assertion, synthetic assertion
 
 ## Reference-use artefacts (BDD)
 
