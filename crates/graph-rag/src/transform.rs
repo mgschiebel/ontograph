@@ -8,9 +8,8 @@
 use crate::model::{GraphName, Literal, NamedNode, Quad, Term};
 use crate::policy::{PolicyHook, PolicyOutcome, Violation};
 use crate::store::{Store, StoreError, TransformRequest};
-use oxrdf::NamedOrBlankNode;
+use oxrdf::{BlankNode, NamedOrBlankNode};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
@@ -41,6 +40,10 @@ const TG_ASSERT_COUNT: &str = "urn:tg:assertCount";
 const TG_RETRACT_COUNT: &str = "urn:tg:retractCount";
 const TG_VALID_FROM: &str = "urn:tg:validFrom";
 const TG_VALID_TO: &str = "urn:tg:validTo";
+const TG_VIOLATION: &str = "urn:tg:violation";
+const TG_VIOLATION_TYPE: &str = "urn:tg:Violation";
+const TG_SHAPE: &str = "urn:tg:shape";
+const TG_DETAIL: &str = "urn:tg:detail";
 
 const PROV_GRAPH: &str = "urn:graph:provenance";
 const DEFAULT_GRAPH: &str = "urn:graph:default";
@@ -101,10 +104,11 @@ pub fn commit<S: Store>(
         expected_head: transform.expected_head,
         transform_id: transform.client_id,
     };
-    match policy.check(&checked) {
+    let violations = match policy.check(&checked) {
         PolicyOutcome::Reject(violations) => return Err(TransformError::Rejected(violations)),
-        PolicyOutcome::Allow | PolicyOutcome::Warn(_) => {}
-    }
+        PolicyOutcome::Allow => Vec::new(),
+        PolicyOutcome::Warn(violations) => violations,
+    };
 
     // Resolve `None` to the current head so the produced version is known when the activity is
     // built; the store still CASes either way.
@@ -143,15 +147,7 @@ pub fn commit<S: Store>(
         ));
     }
 
-    push_activity(
-        &mut add,
-        &activity,
-        transform,
-        base,
-        version,
-        transform.assert.len() as u64,
-        transform.retract.len() as u64,
-    );
+    push_activity(&mut add, &activity, transform, base, version, &violations);
 
     let request = TransformRequest {
         add: &add,
@@ -170,12 +166,16 @@ pub fn commit<S: Store>(
     })
 }
 
-/// The state at `at`: for each assertion, its latest applicable entry by `since`, ties by commit
-/// order. `generated` entries are current, `invalidated` entries stale. A data quad is current if
-/// at least one of its assertions is current; provenance quads are not returned.
+/// The state at `at`: for each assertion, its latest applicable entry by `(since, commit order)`.
+/// An entry applies when `since <= at` and (`until` absent or `at < until`); a lapsed entry falls
+/// back to the previous applicable one. `generated` entries are current, `invalidated` entries
+/// stale. A data quad is current if at least one of its assertions is current; provenance quads
+/// are not returned.
 pub fn current_quads<S: Store>(store: &S, at: &str) -> Result<Vec<Quad>, TransformError> {
     let snapshot = store.snapshot().map_err(TransformError::Store)?;
     let quads = snapshot.quads().map_err(TransformError::Store)?;
+    // Trust boundary: only quads in the provenance graph may shape the current view.
+    let quads: Vec<&Quad> = quads.iter().filter(|q| in_prov_graph(q)).collect();
 
     let activities: HashSet<&str> = quads
         .iter()
@@ -189,6 +189,8 @@ pub fn current_quads<S: Store>(store: &S, at: &str) -> Result<Vec<Quad>, Transfo
     #[derive(Default)]
     struct Activity<'a> {
         started: Option<&'a str>,
+        valid_from: Option<&'a str>,
+        valid_to: Option<&'a str>,
         order: u64,
         entries: Vec<(&'a str, bool)>,
     }
@@ -206,6 +208,16 @@ pub fn current_quads<S: Store>(store: &S, at: &str) -> Result<Vec<Quad>, Transfo
             PROV_STARTED => {
                 if let Term::Literal(literal) = &q.object {
                     info.started = Some(literal.value());
+                }
+            }
+            TG_VALID_FROM => {
+                if let Term::Literal(literal) = &q.object {
+                    info.valid_from = Some(literal.value());
+                }
+            }
+            TG_VALID_TO => {
+                if let Term::Literal(literal) = &q.object {
+                    info.valid_to = Some(literal.value());
                 }
             }
             TG_HEAD_VERSION => {
@@ -231,6 +243,22 @@ pub fn current_quads<S: Store>(store: &S, at: &str) -> Result<Vec<Quad>, Transfo
         })
         .filter_map(|q| subject_iri(&q.subject))
         .collect();
+
+    // An assertion's creating activity: a `generated` link from a different activity is a
+    // modification entry, not a creation.
+    let mut created_by: HashMap<&str, &str> = HashMap::new();
+    for q in &quads {
+        if q.predicate.as_str() != PROV_GENERATED_BY {
+            continue;
+        }
+        let (Some(subject), Term::NamedNode(activity)) = (subject_iri(&q.subject), &q.object)
+        else {
+            continue;
+        };
+        if statements.contains(subject) {
+            created_by.insert(subject, activity.as_str());
+        }
+    }
 
     #[derive(Default)]
     struct Statement {
@@ -266,16 +294,28 @@ pub fn current_quads<S: Store>(store: &S, at: &str) -> Result<Vec<Quad>, Transfo
 
     struct Entry<'a> {
         since: &'a str,
+        until: Option<&'a str>,
         order: u64,
         generated: bool,
     }
 
     let mut entries: HashMap<&str, Vec<Entry<'_>>> = HashMap::new();
-    for info in activity_info.values() {
-        let since = info.started.unwrap_or("");
+    for (activity, info) in &activity_info {
         for (target, generated) in &info.entries {
+            let creating = *generated && created_by.get(target) == Some(activity);
+            let (since, until) = if creating {
+                // A creation entry starts when it is written and is open-ended; the activity's
+                // `validFrom`/`validTo` is the assertion's truth interval, not the entry interval.
+                (info.started, None)
+            } else {
+                (info.valid_from.or(info.started), info.valid_to)
+            };
+            let Some(since) = since else {
+                continue;
+            };
             entries.entry(target).or_default().push(Entry {
                 since,
+                until,
                 order: info.order,
                 generated: *generated,
             });
@@ -297,7 +337,7 @@ pub fn current_quads<S: Store>(store: &S, at: &str) -> Result<Vec<Quad>, Transfo
         };
         let Some(latest) = entries
             .iter()
-            .filter(|entry| entry.since <= at)
+            .filter(|entry| entry.since <= at && entry.until.is_none_or(|until| at < until))
             .max_by_key(|entry| (entry.since, entry.order))
         else {
             continue;
@@ -314,6 +354,10 @@ pub fn current_quads<S: Store>(store: &S, at: &str) -> Result<Vec<Quad>, Transfo
         }
     }
     Ok(current)
+}
+
+fn in_prov_graph(q: &Quad) -> bool {
+    q.graph_name == GraphName::NamedNode(nn(PROV_GRAPH))
 }
 
 fn push_statement(add: &mut Vec<Quad>, assertion: &str, quad: &Quad, actor: &str, activity: &str) {
@@ -356,9 +400,10 @@ fn push_activity(
     transform: &Transform<'_>,
     base: u64,
     version: u64,
-    assert_count: u64,
-    retract_count: u64,
+    violations: &[Violation],
 ) {
+    let assert_count = transform.assert.len() as u64;
+    let retract_count = transform.retract.len() as u64;
     add.push(prov_quad(
         activity,
         RDF_TYPE,
@@ -400,11 +445,44 @@ fn push_activity(
             typed(valid_to, XSD_DATETIME),
         ));
     }
+    for violation in violations {
+        let record = BlankNode::default();
+        add.push(prov_quad(
+            activity,
+            TG_VIOLATION,
+            Term::BlankNode(record.clone()),
+        ));
+        let subject = NamedOrBlankNode::BlankNode(record);
+        add.push(prov_node_quad(
+            subject.clone(),
+            RDF_TYPE,
+            Term::NamedNode(nn(TG_VIOLATION_TYPE)),
+        ));
+        add.push(prov_node_quad(
+            subject.clone(),
+            TG_SHAPE,
+            simple(&violation.shape),
+        ));
+        add.push(prov_node_quad(
+            subject,
+            TG_DETAIL,
+            simple(&violation.detail),
+        ));
+    }
 }
 
 fn prov_quad(subject: &str, predicate: &str, object: Term) -> Quad {
     Quad::new(
         nn(subject),
+        nn(predicate),
+        object,
+        GraphName::NamedNode(nn(PROV_GRAPH)),
+    )
+}
+
+fn prov_node_quad(subject: NamedOrBlankNode, predicate: &str, object: Term) -> Quad {
+    Quad::new(
+        subject,
         nn(predicate),
         object,
         GraphName::NamedNode(nn(PROV_GRAPH)),
@@ -467,21 +545,20 @@ fn subject_iri(subject: &NamedOrBlankNode) -> Option<&str> {
 }
 
 /// `urn:assertion:` / `urn:activity:` identities use a 26-character Crockford-base32 ULID.
+/// The 80 random bits come from the OS CSPRNG, so identities are collision-safe across processes.
 fn mint_ulid() -> String {
     const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
 
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let millis = (now.as_millis() as u128) & 0x0000_FFFF_FFFF_FFFF;
-    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let seed = (now.subsec_nanos() as u64)
-        ^ (u64::from(std::process::id()) << 32)
-        ^ counter.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let random =
-        (splitmix64(seed) as u128) | ((splitmix64(seed ^ 0xDEAD_BEEF_CAFE_F00D) as u128) << 64);
-    let value = (millis << 80) | (random & ((1u128 << 80) - 1));
+    let millis = now.as_millis() & 0x0000_FFFF_FFFF_FFFF;
+    let mut random = [0u8; 10];
+    getrandom::fill(&mut random).expect("the OS CSPRNG is available");
+    let tail = random
+        .iter()
+        .fold(0u128, |value, byte| (value << 8) | u128::from(*byte));
+    let value = (millis << 80) | tail;
 
     let mut out = [0u8; 26];
     let mut bits = value;
@@ -490,13 +567,6 @@ fn mint_ulid() -> String {
         bits >>= 5;
     }
     String::from_utf8(out.to_vec()).expect("Crockford alphabet is ASCII")
-}
-
-fn splitmix64(state: u64) -> u64 {
-    let mut z = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
 }
 
 #[cfg(test)]
