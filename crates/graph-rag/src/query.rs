@@ -540,10 +540,30 @@ pub(crate) fn execute_dyn(
         .filter(|quad| !managed.contains(quad) || current.contains(quad))
         .collect();
 
-    let solutions = eval_pattern(&query.pattern, &data);
+    // An explicit ORDER BY is the agent's instruction: evaluate and bound as written, then never
+    // re-rank. A bare LIMIT/OFFSET instead bounds the ranked solution, so evaluate without the
+    // slice, rank, and only then apply start/length (owner decision on #31).
+    let ordered = has_order_by(&query.pattern);
+    let (pattern, bound) = match &query.pattern {
+        al::GraphPattern::Slice {
+            inner,
+            start,
+            length,
+        } if !ordered => (inner.as_ref(), Some((*start, *length))),
+        pattern => (pattern, None),
+    };
+    let solutions = eval_pattern(pattern, &data);
     // Never take(MAX_LIMIT): a query with no LIMIT that matches more than the cap is refused
-    // with a narrowing hint, not silently cut (§3.3).
-    if solutions.len() > MAX_LIMIT {
+    // with a narrowing hint, not silently cut (§3.3). A bare bound is a chosen bound, so the cap
+    // applies to the rows it leaves, not to the unbounded ranking input.
+    let matched = match bound {
+        Some((start, length)) => {
+            let available = solutions.len().saturating_sub(start);
+            length.map_or(available, |length| length.min(available))
+        }
+        None => solutions.len(),
+    };
+    if matched > MAX_LIMIT {
         return Err(QueryError::new(
             QueryErrorKind::OverLimit,
             format!(
@@ -573,10 +593,18 @@ pub(crate) fn execute_dyn(
             key,
         ));
     }
-    ranked.sort_by(|(row, key), (other, other_key)| {
-        ranking::compare(key, other_key).then_with(|| row_key(row).cmp(&row_key(other)))
-    });
-    let rows = ranked.into_iter().map(|(row, _)| row).collect();
+    if !ordered {
+        ranked.sort_by(|(row, key), (other, other_key)| {
+            ranking::compare(key, other_key).then_with(|| row_key(row).cmp(&row_key(other)))
+        });
+    }
+    let (start, length) = bound.unwrap_or((0, None));
+    let rows = ranked
+        .into_iter()
+        .skip(start)
+        .take(length.unwrap_or(usize::MAX))
+        .map(|(row, _)| row)
+        .collect();
     Ok(QueryResult {
         rows,
         undeclared_terms: undeclared,
@@ -650,6 +678,18 @@ fn is_builtin(iri: &str) -> bool {
 // ---------------------------------------------------------------------------
 // Evaluation
 // ---------------------------------------------------------------------------
+
+/// True when the query carries an explicit `ORDER BY` at its solution-modifier level.
+fn has_order_by(pattern: &al::GraphPattern) -> bool {
+    match pattern {
+        al::GraphPattern::OrderBy { .. } => true,
+        al::GraphPattern::Slice { inner, .. }
+        | al::GraphPattern::Project { inner, .. }
+        | al::GraphPattern::Distinct { inner }
+        | al::GraphPattern::Reduced { inner } => has_order_by(inner),
+        _ => false,
+    }
+}
 
 fn eval_pattern(pattern: &al::GraphPattern, data: &[Quad]) -> Vec<Solution> {
     match pattern {
