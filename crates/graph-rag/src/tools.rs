@@ -4,7 +4,7 @@
 
 use crate::describe;
 use crate::discover::{PolicyMode, WritePolicy};
-use crate::model::{GraphName, NamedNode, Quad, Term};
+use crate::model::{GraphName, Literal, NamedNode, Quad, Term};
 use crate::page::{PageError, PageStore};
 use crate::policy::DeclaredTerms;
 use crate::query::{self, QueryConfig, QueryError, QueryErrorKind, QueryResult};
@@ -71,7 +71,7 @@ pub fn service_registry<'a>(
     let mut registry = ToolRegistry::new();
     registry.register(QueryTool { store, mode, pages });
     registry.register(DescribeTool { store });
-    registry.register(TraceTool { store });
+    registry.register(TraceTool { store, pages });
     registry.register(TransformTool { store, mode, writes });
     registry
 }
@@ -163,9 +163,11 @@ impl ToolHandler for DescribeTool<'_> {
     }
 }
 
-/// `trace` takes `{"from": "<iri>"}` for an outgoing path or `{"to": "<iri>"}` for a reverse path.
+/// `trace` takes `{"from": "<iri>"}` for an outgoing path or `{"to": "<iri>"}` for a reverse path,
+/// or `{"handle": "...", "cursor": "..."}` to continue a paged path (§3.4).
 struct TraceTool<'a> {
     store: &'a (dyn Store + Send + Sync),
+    pages: &'a Mutex<PageStore>,
 }
 
 #[derive(serde::Deserialize)]
@@ -174,6 +176,10 @@ struct TraceArguments {
     from: Option<String>,
     #[serde(default)]
     to: Option<String>,
+    #[serde(default)]
+    handle: Option<String>,
+    #[serde(default)]
+    cursor: Option<String>,
 }
 
 impl ToolHandler for TraceTool<'_> {
@@ -183,12 +189,25 @@ impl ToolHandler for TraceTool<'_> {
 
     fn handle(&self, request: &ToolRequest) -> Result<ToolResponse, ToolError> {
         let arguments: TraceArguments = arguments(request)?;
+        if let (Some(handle), Some(cursor)) = (&arguments.handle, &arguments.cursor) {
+            return self
+                .pages
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .follow(handle, cursor, now_seconds())
+                .or_else(page_failure);
+        }
         match trace::trace(
             self.store,
             arguments.from.as_deref(),
             arguments.to.as_deref(),
         ) {
-            Ok(response) => Ok(response),
+            Ok(response) => self
+                .pages
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .first_path(response, now_seconds())
+                .or_else(page_failure),
             Err(error) => query_failure(error),
         }
     }
@@ -225,9 +244,23 @@ struct TransformArguments {
 struct AssertionArguments {
     subject: String,
     predicate: String,
-    object: String,
+    object: ObjectArguments,
     #[serde(default)]
     graph: Option<String>,
+}
+
+/// An assertion object is an IRI string, or a literal `{"literal", "datatype"?, "language"?}`.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ObjectArguments {
+    Iri(String),
+    Literal {
+        literal: String,
+        #[serde(default)]
+        datatype: Option<String>,
+        #[serde(default)]
+        language: Option<String>,
+    },
 }
 
 impl ToolHandler for TransformTool<'_> {
@@ -371,10 +404,26 @@ fn assertion_quad(assertion: &AssertionArguments) -> Result<Quad, ToolError> {
         Some(graph) => GraphName::NamedNode(validate_iri(graph)?),
         None => GraphName::DefaultGraph,
     };
+    let object = match &assertion.object {
+        ObjectArguments::Iri(iri) => Term::NamedNode(validate_iri(iri)?),
+        ObjectArguments::Literal {
+            literal,
+            datatype,
+            language,
+        } => Term::Literal(match (datatype, language) {
+            (Some(datatype), _) => Literal::new_typed_literal(literal, validate_iri(datatype)?),
+            (None, Some(language)) => {
+                Literal::new_language_tagged_literal(literal, language).map_err(|error| {
+                    ToolError(format!("invalid literal language {language:?}: {error}"))
+                })?
+            }
+            (None, None) => Literal::new_simple_literal(literal),
+        }),
+    };
     Ok(Quad::new(
         validate_iri(&assertion.subject)?,
         validate_iri(&assertion.predicate)?,
-        Term::NamedNode(validate_iri(&assertion.object)?),
+        object,
         graph,
     ))
 }
@@ -383,7 +432,7 @@ fn validate_iri(value: &str) -> Result<NamedNode, ToolError> {
     NamedNode::new(value).map_err(|error| ToolError(format!("invalid IRI {value:?}: {error}")))
 }
 
-/// The `arguments` object is the handler's input, as compact JSON.
+/// A committed transform is an `ok` with no facts; the activity record carries its provenance.
 fn write_response() -> ToolResponse {
     ToolResponse {
         status: Status::Ok,

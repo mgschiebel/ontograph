@@ -10,8 +10,8 @@
 use crate::describe::term_text;
 use crate::model::{GraphName, NamedNode, Quad, Term};
 use crate::query::{
-    AssertionStatus, QueryError, QueryErrorKind, citation_for, managed_quads, now_rfc3339,
-    store_error,
+    AssertionStatus, Declarations, QueryError, QueryErrorKind, citation_for, declarations,
+    managed_quads, now_rfc3339, store_error,
 };
 use crate::response::{Citation, Completeness, Status, ToolResponse};
 use crate::store::Store;
@@ -19,6 +19,7 @@ use crate::transform;
 use std::collections::HashSet;
 
 const PROVENANCE_GRAPH: &str = "urn:graph:provenance";
+const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 
 /// Validated baseline (service spec §3.4): a trace path is at most four edges.
 pub const MAX_DEPTH: usize = 4;
@@ -86,15 +87,30 @@ pub fn trace(
         .filter(|assertion| assertion.current)
         .filter_map(|assertion| assertion.quad.clone())
         .collect();
+    // ADR-0003: a retraction is a later `invalidated` entry, not a deletion. Keep the reified
+    // quad so the trace can report the edge, but only when no current assertion supports it.
+    let asserted: HashSet<Quad> = folded
+        .iter()
+        .filter_map(|assertion| assertion.quad.clone())
+        .collect();
+    let retracted: HashSet<Quad> = folded
+        .iter()
+        .filter(|assertion| !assertion.current)
+        .filter_map(|assertion| assertion.quad.clone())
+        .filter(|quad| !current.contains(quad))
+        .collect();
     let assertions: AssertionStatus = folded
         .into_iter()
         .map(|assertion| (assertion.iri, (assertion.current, assertion.order)))
         .collect();
     let managed = managed_quads(&provenance);
+    // A trace walks the declared ontology's edges (§3.3: a sanctioned path), so retain a reified
+    // quad when it still has an assertion — current or retracted — to report.
+    let declared = declarations(&all);
     let data: Vec<Quad> = all
         .into_iter()
         .filter(|quad| quad.graph_name != provenance_graph)
-        .filter(|quad| !managed.contains(quad) || current.contains(quad))
+        .filter(|quad| !managed.contains(quad) || asserted.contains(quad))
         .collect();
 
     let mut path = Vec::new();
@@ -107,7 +123,7 @@ pub fn trace(
             // Edges past the bound: refuse, never cut the path short (§3.4).
             if frontier
                 .iter()
-                .any(|node| !edges(&data, node, direction).is_empty())
+                .any(|node| !edges(&data, node, direction, &declared).is_empty())
             {
                 return Err(over_depth());
             }
@@ -115,14 +131,14 @@ pub fn trace(
         }
         let mut next = Vec::new();
         for node in &frontier {
-            for quad in edges(&data, node, direction) {
+            for quad in edges(&data, node, direction, &declared) {
                 let citation = citation_for(quad, &provenance, &assertions)?;
                 let stale = citation
                     .validity
                     .to
                     .as_deref()
                     .is_some_and(|to| to <= read_time.as_str());
-                path.push(entry(quad, stale));
+                path.push(entry(quad, stale, retracted.contains(quad)));
                 citations.push(citation);
                 let target = match direction {
                     Direction::Out => quad.object.clone(),
@@ -138,21 +154,23 @@ pub fn trace(
     }
 
     if path.is_empty() {
-        return Ok(envelope(
-            Status::NoPath,
-            path,
-            citations,
-            Some(format!("no trace edge from <{}>", start.as_str())),
-        ));
+        let note = no_path_note(&data, &start, direction, &declared);
+        return Ok(envelope(Status::NoPath, path, citations, Some(note)));
     }
     Ok(envelope(Status::Ok, path, citations, None))
 }
 
-/// The domain edges out of `node` (or into it, reversed). A predicate in the RDF/RDFS/OWL/XSD
-/// namespaces is schema, not a trace edge, and a literal object is not an entity to walk to.
-fn edges<'a>(data: &'a [Quad], node: &Term, direction: Direction) -> Vec<&'a Quad> {
+/// The domain edges out of `node` (or into it, reversed) on a predicate the installed ontology
+/// declares. Schema predicates are not trace edges, and a literal object is not an entity.
+fn edges<'a>(
+    data: &'a [Quad],
+    node: &Term,
+    direction: Direction,
+    declared: &Declarations,
+) -> Vec<&'a Quad> {
     data.iter()
         .filter(|quad| !structural(quad.predicate.as_str()))
+        .filter(|quad| declared.properties.contains(quad.predicate.as_str()))
         .filter(|quad| match direction {
             Direction::Out => {
                 Term::from(quad.subject.clone()) == *node
@@ -161,6 +179,60 @@ fn edges<'a>(data: &'a [Quad], node: &Term, direction: Direction) -> Vec<&'a Qua
             Direction::In => quad.object == *node,
         })
         .collect()
+}
+
+/// §3.3: `no_path` names the missing type or predicate and points the agent at `describe`.
+fn no_path_note(
+    data: &[Quad],
+    start: &NamedNode,
+    direction: Direction,
+    declared: &Declarations,
+) -> String {
+    let start_term = Term::NamedNode(start.clone());
+    let subject = |quad: &Quad| Term::from(quad.subject.clone());
+    let exists = data
+        .iter()
+        .any(|quad| subject(quad) == start_term || quad.object == start_term);
+    let (preposition, word) = match direction {
+        Direction::Out => ("from", "leaves"),
+        Direction::In => ("into", "reaches"),
+    };
+    let type_name = data
+        .iter()
+        .find(|quad| subject(quad) == start_term && quad.predicate.as_str() == RDF_TYPE)
+        .map(|quad| term_text(&quad.object));
+    let missing = data
+        .iter()
+        .find(|quad| match direction {
+            Direction::Out => subject(quad) == start_term,
+            Direction::In => quad.object == start_term,
+        })
+        .filter(|quad| {
+            !structural(quad.predicate.as_str())
+                && !declared.properties.contains(quad.predicate.as_str())
+        })
+        .map(|quad| quad.predicate.as_str());
+
+    let gap = match (type_name, missing) {
+        (Some(type_name), Some(predicate)) => format!(
+            "the entity is typed {type_name} and its only edge uses undeclared predicate <{predicate}>"
+        ),
+        (Some(type_name), None) => {
+            format!("the entity is typed {type_name} and no declared predicate {word} it")
+        }
+        (None, Some(predicate)) => {
+            format!("its edge uses undeclared predicate <{predicate}>")
+        }
+        (None, None) if exists => {
+            format!("no declared predicate {word} the entity")
+        }
+        (None, None) => "the store has no entity at that IRI".to_owned(),
+    };
+    format!(
+        "no sanctioned path {preposition} <{}>: {gap}; call describe on <{}> to inspect its declared terms",
+        start.as_str(),
+        start.as_str()
+    )
 }
 
 fn structural(predicate: &str) -> bool {
@@ -174,15 +246,18 @@ fn structural(predicate: &str) -> bool {
     .any(|prefix| predicate.starts_with(prefix))
 }
 
-/// One path entry names the triple it carries; a stale edge says so explicitly (§3.2).
-fn entry(quad: &Quad, stale: bool) -> String {
+/// One path entry names the triple it carries; a stale or retracted edge says so explicitly
+/// (§3.2, ADR-0003).
+fn entry(quad: &Quad, stale: bool, retracted: bool) -> String {
     let triple = format!(
         "{} <{}> {}",
         term_text(&Term::from(quad.subject.clone())),
         quad.predicate.as_str(),
         term_text(&quad.object)
     );
-    if stale {
+    if retracted {
+        format!("{triple} [retracted: prov:invalidated]")
+    } else if stale {
         format!("{triple} [stale: validity closed]")
     } else {
         triple
