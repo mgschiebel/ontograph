@@ -101,8 +101,13 @@ _Avoid_: main graph, base graph
 
 **Assertion**:
 A stored RDF statement together with its graph, provenance and **validity interval**; the graph's unit
-of content.
+of content, identified by an **assertion IRI** and never deleted.
 _Avoid_: fact, triple, claim
+
+**Assertion IRI**:
+The stable identity of an **assertion**, minted once as `urn:assertion:<ULID>` and independent of its
+data; citations and `trace` name it.
+_Avoid_: statement id, fact id
 
 **Transform**:
 A single write request carrying its assertions and retractions together with their provenance and
@@ -115,7 +120,8 @@ record lifetime.
 _Avoid_: TTL, expiry, timestamp
 
 **Retraction**:
-Ending an **assertion**'s validity without deleting its record.
+Ending an **assertion**'s validity by adding a retraction annotation; the assertion and its data quad
+remain.
 _Avoid_: deletion, mutation
 
 **Commit version**:
