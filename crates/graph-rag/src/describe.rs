@@ -192,7 +192,14 @@ pub(crate) fn term_text(term: &Term) -> String {
     match term {
         Term::NamedNode(node) => format!("<{}>", node.as_str()),
         Term::BlankNode(node) => format!("_:{}", node.as_str()),
-        Term::Literal(literal) => format!("\"{}\"", literal.value()),
+        Term::Literal(literal) => match literal.language() {
+            Some(language) => format!("\"{}\"@{}", literal.value(), language),
+            // A simple literal is xsd:string by definition; only an explicit datatype is shown.
+            None if literal.datatype().as_str() == "http://www.w3.org/2001/XMLSchema#string" => {
+                format!("\"{}\"", literal.value())
+            }
+            None => format!("\"{}\"^^<{}>", literal.value(), literal.datatype().as_str()),
+        },
     }
 }
 

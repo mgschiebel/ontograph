@@ -3,11 +3,17 @@
 //! What these tests lock down, and nothing more:
 //! - a transform carrying an actor, validity and assertions commits as one atomic version and its
 //!   assertions are readable afterwards through `query`;
-//! - a replayed idempotency id and a stale `expected_head` are rejected cleanly, with no partial
-//!   state and the frame loop still serving;
+//! - an assertion's object is an IRI string (the existing form) or a literal
+//!   `{"literal": "...", "datatype"?: "<iri>", "language"?: "<tag>"}`; a typed literal commits
+//!   atomically and is readable back through `query` with its value and datatype preserved;
+//! - a replayed idempotency id and a stale `expected_head` are refused as results only — a
+//!   `-32603` is a fault, not a rejection — with no partial state and the frame loop still
+//!   serving;
 //! - write mode is off by default, reported as `disabled` in `server/discover`, and `transform` is
 //!   refused while it is off;
 //! - the validation hook rejects a violating transform under a `fail` policy with zero state;
+//! - a genuine store fault during validation is a `-32603` protocol error, never a refusal
+//!   result, and never commits unvalidated (#70);
 //! - approval is not a transform field, is never written onto the transform record, and is asserted
 //!   separately.
 //!
@@ -19,8 +25,9 @@
 //! **Tool arguments are not settled by #53.** These tests fix the shape the primitive implies
 //! (`src/transform.rs`'s `Transform`): `actor`, `client_id`, `expected_head`, `policy`, `at`,
 //! `valid_from`, `valid_to`, `assert`, `retract`, `reinstate`. An assertion is
-//! `{subject, predicate, object, graph?}` with IRI terms. The implementation may keep these names;
-//! this file is the contract the builder makes pass.
+//! `{subject, predicate, object, graph?}`. `object` is an IRI string, or (for a literal, #71) an
+//! object `{"literal": "...", "datatype"?: "<iri>", "language"?: "<tag>"}`. The implementation may
+//! keep these names; this file is the contract the builder makes pass.
 //!
 //! Approval's IRI and shape are `UNRESOLVED` (#32). The separate-approval half of the criterion
 //! therefore uses a test-local placeholder predicate and only asserts separation, never the
@@ -44,6 +51,7 @@ const PROV_GRAPH: &str = "urn:graph:provenance";
 const ACTOR: &str = "urn:actor:alice";
 const AT: &str = "2026-12-13T10:00:00.000Z";
 const UNDECLARED_PREDICATE: &str = "https://graph-rag.example/t37/pack#ghostPredicate";
+const XSD_INTEGER: &str = "http://www.w3.org/2001/XMLSchema#integer";
 /// Placeholder only: #32 owns the service approval shape.
 const APPROVAL_PREDICATE: &str = "urn:ex:approvedBy";
 
@@ -154,20 +162,10 @@ fn tool_envelope(reply: &Value) -> Value {
         .unwrap_or_else(|| panic!("tools/call result carries no §3.3 envelope: {result}"))
 }
 
-/// A duplicate id or a stale CAS may be a `status: refused` result or a typed protocol error;
-/// either is a clean rejection, never a dropped frame or a panic.
+/// A duplicate id or a stale CAS is an agent-correctable refusal result (#70), never a `-32603`
+/// fault: the store's rejection is a decision about the request, not a server failure. A reply
+/// carrying an error frame fails here through [`tool_envelope`].
 fn assert_rejected(reply: &Value, what: &str) {
-    if let Some(error) = reply.get("error") {
-        assert!(
-            reply.get("result").is_none(),
-            "{what}: an error frame carries no result: {reply}"
-        );
-        assert!(
-            error["code"].as_i64().is_some_and(|code| code < 0),
-            "{what}: the error carries a JSON-RPC code: {error}"
-        );
-        return;
-    }
     let envelope = tool_envelope(reply);
     assert_eq!(
         envelope["status"], "refused",
@@ -240,6 +238,16 @@ fn assertion(subject: &str, predicate: &str, object: &str) -> Value {
         "subject": subject,
         "predicate": predicate,
         "object": object,
+    })
+}
+
+/// One assertion whose object is a typed literal (#71 item 4). The IRI form above is unchanged;
+/// a literal object is the nested `{"literal", "datatype"}` shape the file header documents.
+fn literal_assertion(subject: &str, predicate: &str, value: &str, datatype: &str) -> Value {
+    json!({
+        "subject": subject,
+        "predicate": predicate,
+        "object": {"literal": value, "datatype": datatype},
     })
 }
 
@@ -326,6 +334,78 @@ fn ac1_transform_commits_atomically_and_the_assertion_is_queryable() {
             .filter_map(|fact| fact["text"].as_str())
             .any(|text| text.contains(story))),
         "the new assertion appears in the query facts: {query}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Criterion 7 (#71 item 4): a literal-valued assertion commits atomically and reads back through
+// query with its value and datatype preserved.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_literal_valued_assertion_commits_atomically_and_keeps_its_datatype() {
+    let (store, digest) = loaded_store();
+    let config = discover_config(&digest, WritePolicy::Enabled, PolicyMode::Strict);
+    let head = store.commit_version().expect("head version");
+    let before = state(&store);
+    let subject = "urn:ex:t71-literal-story";
+    let satisfies = format!("{FX}satisfies");
+    let value = "42";
+
+    let sparql = format!("SELECT ?o WHERE {{ <{subject}> <{satisfies}> ?o }}");
+    let frames = [
+        tools_call(
+            1,
+            "transform",
+            transform_arguments(
+                "t71-literal",
+                head,
+                json!([literal_assertion(
+                    subject,
+                    &satisfies,
+                    value,
+                    XSD_INTEGER
+                )]),
+            ),
+        ),
+        tools_call(2, "query", json!({"sparql": sparql})),
+    ];
+
+    let replies = serve_frames(&store, &config, &frames);
+    assert_eq!(replies.len(), 2, "one reply per request: {replies:?}");
+
+    let transform = tool_envelope(&replies[0]);
+    assert_eq!(
+        transform["status"], "ok",
+        "a typed-literal object is a legal assertion: {transform}"
+    );
+
+    // "Atomically": a literal-valued transform is still one commit with one activity record.
+    let after = state(&store);
+    assert_eq!(
+        after.head,
+        before.head + 1,
+        "a literal transform is one atomic commit: {after:?}"
+    );
+    assert_eq!(
+        activity_subjects(&after.quads).len(),
+        activity_subjects(&before.quads).len() + 1,
+        "the transform record lands with the literal data: {after:?}"
+    );
+
+    let query = tool_envelope(&replies[1]);
+    assert_eq!(
+        query["status"], "ok",
+        "the literal-valued assertion is readable through query: {query}"
+    );
+    let facts = query["facts"].to_string();
+    assert!(
+        facts.contains(value),
+        "the literal's value survives the read: {query}"
+    );
+    assert!(
+        facts.contains(XSD_INTEGER),
+        "the literal's datatype survives the read, not flattened to a plain string: {query}"
     );
 }
 
@@ -814,7 +894,8 @@ fn warn_policy_commits_a_violating_transform_and_records_the_violation() {
 // The store below is the adversarial shape that exposes the swallow: `commit_transform` succeeds
 // (so an `Allow` really commits), while `snapshot` — the hook's read path — faults. `commits`
 // counts `commit_transform` calls and is the zero-state witness; head bump and effects in a real
-// backend are allocated by that call, so no call means no commit.
+// backend are allocated by that call, so no call means no commit. The fault is genuine, so the
+// wire answer is `-32603`, never a refusal result (#70).
 // ---------------------------------------------------------------------------
 
 struct UnreadableDeclarationsStore {
@@ -844,26 +925,20 @@ impl Store for UnreadableDeclarationsStore {
     }
 }
 
-/// Tolerated non-ok shapes: a `-32603` JSON-RPC fault (a genuine store fault is not an agent-
-/// correctable refusal, and `tools.rs` maps `TransformError::Store` to a `ToolError`) or a
-/// `status: "refused"` / any other non-`ok` envelope if the implementation classifies the fault
-/// as a refusal. Both refuse to answer `ok`; the result carrier is not pinned (#53).
-fn assert_not_ok(reply: &Value, what: &str) {
-    if let Some(error) = reply.get("error") {
-        assert!(
-            reply.get("result").is_none(),
-            "{what}: an error frame carries no result: {reply}"
-        );
-        assert!(
-            error["code"].as_i64().is_some_and(|code| code < 0),
-            "{what}: the fault carries a JSON-RPC error code: {error}"
-        );
-        return;
-    }
-    let envelope = tool_envelope(reply);
-    assert_ne!(
-        envelope["status"], "ok",
-        "{what}: an unvalidated transform must not report success: {envelope}"
+/// A genuine store fault is a `-32603` protocol error, never a `status: refused` result (#70):
+/// the caller cannot correct it, so it must not be presented as a decision about the request.
+fn assert_internal_fault(reply: &Value, what: &str) {
+    let error = reply
+        .get("error")
+        .unwrap_or_else(|| panic!("{what}: expected a -32603 fault, got: {reply}"));
+    assert!(
+        reply.get("result").is_none(),
+        "{what}: an error frame carries no result: {reply}"
+    );
+    assert_eq!(
+        error["code"].as_i64(),
+        Some(-32603),
+        "{what}: a genuine store fault is the internal-error code, not another error: {error}"
     );
 }
 
@@ -897,9 +972,9 @@ fn a_store_fault_during_validation_never_commits_unvalidated() {
         .collect();
 
     assert_eq!(replies.len(), 1, "one reply per request: {replies:?}");
-    assert_not_ok(
+    assert_internal_fault(
         &replies[0],
-        "a store fault while reading declarations is not an allow verdict",
+        "a store fault while reading declarations is a -32603 fault, not a refusal",
     );
     assert_eq!(
         store.commits.load(Ordering::SeqCst),

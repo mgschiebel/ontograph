@@ -611,7 +611,7 @@ pub(crate) fn execute_dyn(
     })
 }
 
-/// The final total tiebreak: the rendered bindings and citation, never a score.
+/// The final total tiebreak: the rendered bindings, never a score.
 fn row_key(row: &Row) -> Vec<(String, (u8, String))> {
     row.bindings
         .iter()

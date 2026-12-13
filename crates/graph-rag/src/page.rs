@@ -71,12 +71,20 @@ impl fmt::Display for PageError {
 
 impl std::error::Error for PageError {}
 
+/// Which ordered vector a result pages: `query` rows live in `facts`, a `trace` path in `path`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Span {
+    Facts,
+    Path,
+}
+
 struct StoredResult {
-    /// The complete result, with its facts in order.
+    /// The complete result, with its facts/path in order.
     response: ToolResponse,
     /// The complete result's serialized size, published on every page.
     full_result_bytes: usize,
     expires_at: u64,
+    span: Span,
 }
 
 /// Owns every full result this server has minted a handle for.
@@ -93,11 +101,29 @@ impl PageStore {
         }
     }
 
-    /// Page 1 of one complete result. Mints a handle only when the result does not fit one page.
+    /// Page 1 of one complete facts result. Mints a handle only when it does not fit one page.
     pub fn first(
         &mut self,
         response: ToolResponse,
         now_seconds: u64,
+    ) -> Result<ToolResponse, PageError> {
+        self.first_span(response, now_seconds, Span::Facts)
+    }
+
+    /// Page 1 of one complete path result: `path` and its parallel `citations` page together.
+    pub fn first_path(
+        &mut self,
+        response: ToolResponse,
+        now_seconds: u64,
+    ) -> Result<ToolResponse, PageError> {
+        self.first_span(response, now_seconds, Span::Path)
+    }
+
+    fn first_span(
+        &mut self,
+        response: ToolResponse,
+        now_seconds: u64,
+        span: Span,
     ) -> Result<ToolResponse, PageError> {
         // Reclaim results whose handle was never followed after expiry.
         self.results
@@ -122,28 +148,30 @@ impl PageStore {
             ));
         }
 
+        let total = span_len(&response, span);
         let full_result_bytes = serialized_len(&response);
-        let complete = page(&response, 0, response.facts.len(), full_result_bytes, None);
+        let complete = page(&response, 0, total, full_result_bytes, None, span);
         if serialized_len(&complete) <= usable {
             return Ok(complete);
         }
 
         let handle = mint_handle();
-        // Refuse up front: a fact that cannot fit a page on its own would be truncated later.
-        for offset in 0..response.facts.len() {
-            let alone = page(&response, offset, 1, full_result_bytes, Some(&handle));
+        // Refuse up front: an entry that cannot fit a page on its own would be truncated later.
+        for offset in 0..total {
+            let alone = page(&response, offset, 1, full_result_bytes, Some(&handle), span);
             if serialized_len(&alone) > usable {
                 return Err(indivisible_fact(usable));
             }
         }
 
-        let first = slice(&response, 0, full_result_bytes, &handle, usable)?;
+        let first = slice(&response, 0, full_result_bytes, &handle, usable, span)?;
         self.results.insert(
             handle,
             StoredResult {
                 response,
                 full_result_bytes,
                 expires_at: now_seconds.saturating_add(self.config.ttl_seconds),
+                span,
             },
         );
         Ok(first)
@@ -174,7 +202,7 @@ impl PageStore {
                 "repeat the original request to page the result again",
             ));
         }
-        let total = stored.response.facts.len();
+        let total = span_len(&stored.response, stored.span);
         let Some(offset) =
             parse_cursor(handle, cursor).filter(|offset| *offset > 0 && *offset < total)
         else {
@@ -190,6 +218,7 @@ impl PageStore {
             stored.full_result_bytes,
             handle,
             self.usable(),
+            stored.span,
         )
     }
 
@@ -198,20 +227,29 @@ impl PageStore {
     }
 }
 
-/// The largest prefix of the remaining facts whose page fits the usable body.
+/// The number of entries the result pages, in the order they arrived.
+fn span_len(response: &ToolResponse, span: Span) -> usize {
+    match span {
+        Span::Facts => response.facts.len(),
+        Span::Path => response.path.len(),
+    }
+}
+
+/// The largest prefix of the remaining entries whose page fits the usable body.
 fn slice(
     full: &ToolResponse,
     offset: usize,
     full_result_bytes: usize,
     handle: &str,
     usable: usize,
+    span: Span,
 ) -> Result<ToolResponse, PageError> {
-    let remaining = full.facts.len() - offset;
+    let remaining = span_len(full, span) - offset;
     let mut low = 0;
     let mut high = remaining;
     while low < high {
         let mid = low + (high - low).div_ceil(2);
-        let candidate = page(full, offset, mid, full_result_bytes, Some(handle));
+        let candidate = page(full, offset, mid, full_result_bytes, Some(handle), span);
         if serialized_len(&candidate) <= usable {
             low = mid;
         } else {
@@ -221,24 +259,48 @@ fn slice(
     if low == 0 {
         return Err(indivisible_fact(usable));
     }
-    Ok(page(full, offset, low, full_result_bytes, Some(handle)))
+    Ok(page(
+        full,
+        offset,
+        low,
+        full_result_bytes,
+        Some(handle),
+        span,
+    ))
 }
 
-/// One page carrying `count` facts from `offset`; a `None` handle means the result is one page.
+/// One page carrying `count` entries from `offset`; a `None` handle means the result is one page.
 fn page(
     full: &ToolResponse,
     offset: usize,
     count: usize,
     full_result_bytes: usize,
     handle: Option<&str>,
+    span: Span,
 ) -> ToolResponse {
-    let total = full.facts.len();
+    let total = span_len(full, span);
     let complete = offset + count >= total;
+    let (facts, path, citations) = match span {
+        Span::Facts => (
+            full.facts[offset..offset + count].to_vec(),
+            full.path.clone(),
+            full.citations.clone(),
+        ),
+        Span::Path => (
+            full.facts.clone(),
+            full.path[offset..offset + count].to_vec(),
+            if full.citations.len() == full.path.len() {
+                full.citations[offset..offset + count].to_vec()
+            } else {
+                full.citations.clone()
+            },
+        ),
+    };
     ToolResponse {
         status: full.status,
-        facts: full.facts[offset..offset + count].to_vec(),
-        citations: full.citations.clone(),
-        path: full.path.clone(),
+        facts,
+        citations,
+        path,
         ontology_terms: full.ontology_terms.clone(),
         completeness: Completeness {
             returned: count,
@@ -253,7 +315,12 @@ fn page(
                 handle.map(|handle| cursor_for(handle, offset + count))
             },
             full_result_bytes: handle.map(|_| full_result_bytes.to_string()),
-            note: handle.map(|_| if complete { FINAL_NOTE } else { PARTIAL_NOTE }.to_owned()),
+            // An unpaged result keeps its own note (`no_path` names its gap); a paged one marks
+            // itself partial.
+            note: handle.map_or_else(
+                || full.completeness.note.clone(),
+                |_| Some(if complete { FINAL_NOTE } else { PARTIAL_NOTE }.to_owned()),
+            ),
         },
     }
 }
