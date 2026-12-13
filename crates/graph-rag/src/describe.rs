@@ -3,14 +3,19 @@
 //! The deep view the compact discover manifest deliberately omits: one class or predicate's
 //! instances/predicate uses as facts, the properties a class's instances use or a predicate's
 //! domain/range, and the graph-level pack citation of each graph the facts were read from.
-//! A term the graph knows nothing about is `no_results`, never an error; a graph with no pack
-//! binding cites nothing instead of an invented digest.
+//! Facts come from the current assertion view (#35/ADR-0003), so a retracted row is neither
+//! counted nor cited. A term the graph knows nothing about is `no_results`, never an error; data
+//! the store cannot cite is the typed `Uncited` refusal, never an `ok` with zero citations.
 
 use crate::model::{GraphName, NamedNode, Quad, Term};
-use crate::query::{citation_for, graph_text};
+use crate::query::{
+    AssertionStatus, QueryError, QueryErrorKind, citation_for, graph_text, managed_quads,
+    now_rfc3339, store_error,
+};
 use crate::response::{Citation, Completeness, ExtractionTrust, Fact, Status, ToolResponse};
-use crate::store::{Store, StoreError};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use crate::store::Store;
+use crate::transform;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 const RDF_PROPERTY: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#Property";
@@ -32,18 +37,14 @@ const PROVENANCE_GRAPH: &str = "urn:graph:provenance";
 /// Describe one class or predicate by absolute IRI. Unknown terms answer `no_results`.
 ///
 /// # Errors
-/// Propagates the store error when no snapshot can be read; an unknown term is not an error.
-pub fn describe(store: &dyn Store, term: &str) -> Result<ToolResponse, StoreError> {
+/// `QueryErrorKind::Store` when no snapshot can be read; `QueryErrorKind::Uncited` naming the
+/// graph when a fact comes from a graph the store cannot cite.
+pub fn describe(store: &dyn Store, term: &str) -> Result<ToolResponse, QueryError> {
     let Ok(name) = NamedNode::new(term) else {
-        return Ok(envelope(
-            Status::NoResults,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            0,
-        ));
+        return Ok(empty());
     };
-    let all = store.snapshot()?.quads()?;
+    let snapshot = store.snapshot().map_err(store_error)?;
+    let all = snapshot.quads().map_err(store_error)?;
     let provenance_graph =
         GraphName::NamedNode(NamedNode::new(PROVENANCE_GRAPH).expect("static IRI is absolute"));
     let provenance: Vec<Quad> = all
@@ -51,10 +52,25 @@ pub fn describe(store: &dyn Store, term: &str) -> Result<ToolResponse, StoreErro
         .filter(|quad| quad.graph_name == provenance_graph)
         .cloned()
         .collect();
+    // The same current-assertion read as `query::execute` (#35): a retracted managed row leaves
+    // the data, and the fold's state is what `citation_for` selects a citation from.
+    let folded = transform::folded_assertions(store, &now_rfc3339())
+        .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
+    let current: HashSet<Quad> = folded
+        .iter()
+        .filter(|assertion| assertion.current)
+        .filter_map(|assertion| assertion.quad.clone())
+        .collect();
+    let assertions: AssertionStatus = folded
+        .into_iter()
+        .map(|assertion| (assertion.iri, (assertion.current, assertion.order)))
+        .collect();
+    let managed = managed_quads(&provenance);
     // Provenance is service structure, not the data a class or predicate describes.
     let data: Vec<Quad> = all
         .into_iter()
         .filter(|quad| quad.graph_name != provenance_graph)
+        .filter(|quad| !managed.contains(quad) || current.contains(quad))
         .collect();
     let term_node = Term::NamedNode(name.clone());
 
@@ -96,7 +112,7 @@ pub fn describe(store: &dyn Store, term: &str) -> Result<ToolResponse, StoreErro
         return Ok(envelope(
             Status::Ok,
             facts,
-            citations(&support, &provenance),
+            citations(&support, &provenance, &assertions)?,
             properties.into_iter().collect(),
             instances.len(),
         ));
@@ -125,19 +141,17 @@ pub fn describe(store: &dyn Store, term: &str) -> Result<ToolResponse, StoreErro
         return Ok(envelope(
             Status::Ok,
             facts,
-            citations(&support, &provenance),
+            citations(&support, &provenance, &assertions)?,
             terms.into_iter().collect(),
             uses.len(),
         ));
     }
 
-    Ok(envelope(
-        Status::NoResults,
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        0,
-    ))
+    Ok(empty())
+}
+
+fn empty() -> ToolResponse {
+    envelope(Status::NoResults, Vec::new(), Vec::new(), Vec::new(), 0)
 }
 
 fn is_about(quad: &Quad, term: &Term) -> bool {
@@ -182,23 +196,23 @@ fn term_text(term: &Term) -> String {
     }
 }
 
-/// One graph-level pack citation per graph the facts were read from (ADR-0004). A graph with no
-/// binding contributes nothing: no invented digest.
-fn citations(support: &[Quad], provenance: &[Quad]) -> Vec<Citation> {
-    // shortcut: describe counts the physical quads, so a retracted transform row still appears;
-    // switch to the current-view read when #35's per-assertion read is shared with describe.
-    let assertions = HashMap::new();
+/// One graph-level pack citation per graph the facts were read from (ADR-0004). A graph the store
+/// cannot cite fails the whole answer with `Uncited`, naming the graph: no invented digest and no
+/// uncited `ok`.
+fn citations(
+    support: &[Quad],
+    provenance: &[Quad],
+    assertions: &AssertionStatus,
+) -> Result<Vec<Citation>, QueryError> {
     let mut by_graph: BTreeMap<String, Citation> = BTreeMap::new();
     for quad in support {
         let graph = graph_text(&quad.graph_name);
         if by_graph.contains_key(&graph) {
             continue;
         }
-        if let Ok(citation) = citation_for(quad, provenance, &assertions) {
-            by_graph.entry(graph).or_insert(citation);
-        }
+        by_graph.insert(graph, citation_for(quad, provenance, assertions)?);
     }
-    by_graph.into_values().collect()
+    Ok(by_graph.into_values().collect())
 }
 
 fn envelope(

@@ -73,7 +73,11 @@ pub struct QueryError {
 }
 
 impl QueryError {
-    fn new(kind: QueryErrorKind, message: impl Into<String>, hint: Option<String>) -> Self {
+    pub(crate) fn new(
+        kind: QueryErrorKind,
+        message: impl Into<String>,
+        hint: Option<String>,
+    ) -> Self {
         Self {
             kind,
             message: message.into(),
@@ -541,7 +545,7 @@ pub fn execute<S: Store>(
     })
 }
 
-fn store_error(error: StoreError) -> QueryError {
+pub(crate) fn store_error(error: StoreError) -> QueryError {
     QueryError::new(QueryErrorKind::Store, error.to_string(), None)
 }
 
@@ -1031,7 +1035,7 @@ fn effective_boolean_value(term: &Term) -> bool {
 /// Per-assertion fold state at the read time: `(current, latest entry commit order)`. An
 /// assertion absent from the map has no dated entry (a hand-written record) and is treated as
 /// current.
-type AssertionStatus = HashMap<String, (bool, u64)>;
+pub(crate) type AssertionStatus = HashMap<String, (bool, u64)>;
 
 fn cite(
     support: &[Quad],
@@ -1258,7 +1262,7 @@ fn literal_at(provenance: &[Quad], statement: &str, predicate: &str) -> Option<S
         })
 }
 
-fn managed_quads(provenance: &[Quad]) -> HashSet<Quad> {
+pub(crate) fn managed_quads(provenance: &[Quad]) -> HashSet<Quad> {
     let statements: Vec<&str> = provenance
         .iter()
         .filter(|candidate| {

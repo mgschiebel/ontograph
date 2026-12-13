@@ -202,8 +202,8 @@ pub(crate) struct FoldedAssertion {
 }
 
 /// The #35 fold shared by `current_quads` and the query citation selector (#46).
-pub(crate) fn folded_assertions<S: Store>(
-    store: &S,
+pub(crate) fn folded_assertions(
+    store: &dyn Store,
     at: &str,
 ) -> Result<Vec<FoldedAssertion>, TransformError> {
     let snapshot = store.snapshot().map_err(TransformError::Store)?;
