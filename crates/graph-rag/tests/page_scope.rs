@@ -23,8 +23,10 @@
 //! through the transport-agnostic `service_registry` with one persistent `PageStore`, exactly as
 //! `tests/trace.rs` and `tests/size_discipline.rs` do.
 //!
-//! A page is measured as the serialized [`ToolResponse`] body; the JSON-RPC envelope is paid for
-//! by `ENVELOPE_RESERVE_BYTES`, so the usable body is `PAGE_CAP_BYTES - ENVELOPE_RESERVE_BYTES`.
+//! A page is measured as the carried `tools/call` result the transport emits (#84): the §3.3
+//! envelope at top level plus one serialized `text` content block and `structuredContent`. The
+//! JSON-RPC envelope rides on top and is paid for by `ENVELOPE_RESERVE_BYTES`, so the usable
+//! carried body is `PAGE_CAP_BYTES - ENVELOPE_RESERVE_BYTES`.
 //!
 //! `explain`'s path form currently runs through `ExplainTool`, which has no `PageStore`: the tool
 //! itself never pages. The last test pages the tool's path result through the public `PageStore`
@@ -435,8 +437,68 @@ fn citations(page: &Value) -> Vec<Citation> {
         .expect("citations are the §3.3 citation objects")
 }
 
-fn body_bytes(page: &Value) -> usize {
-    serde_json::to_vec(page).expect("a page serializes").len()
+/// The `tools/call` result the transport emits (#84): the §3.3 envelope at top level plus the
+/// same envelope as one serialized `text` content block and as `structuredContent`.
+fn carried(page: &Value) -> Value {
+    let text = page.to_string();
+    let structured = page.clone();
+    let mut object = page.clone();
+    object
+        .as_object_mut()
+        .expect("a page is a JSON object")
+        .insert("content".to_owned(), json!([{"type": "text", "text": text}]));
+    object
+        .as_object_mut()
+        .expect("a page is a JSON object")
+        .insert("structuredContent".to_owned(), structured);
+    object
+}
+
+/// The wire-frame size the page cap applies to: the carried result, not the bare envelope.
+fn carried_bytes(page: &Value) -> usize {
+    serde_json::to_vec(&carried(page))
+        .expect("the carried page serializes")
+        .len()
+}
+
+/// The complete, unpaged query result rebuilt from its pages, so the byte-ideal bound uses the
+/// carried payload rather than trusting the pager's own `full_result_bytes`.
+fn carried_full_query_bytes(frames: &[Value], total: usize) -> usize {
+    let mut full_facts = Vec::new();
+    let mut citations = Vec::new();
+    for frame in frames {
+        full_facts.extend(facts(frame));
+        citations.extend(
+            frame["citations"]
+                .as_array()
+                .cloned()
+                .unwrap_or_else(|| panic!("a query page carries its citations: {frame}")),
+        );
+    }
+    // `path` and `ontology_terms` are off-span: they ride whole on every page, not sliced.
+    let path = frames
+        .first()
+        .and_then(|frame| frame["path"].as_array().cloned())
+        .unwrap_or_default();
+    let ontology_terms = frames
+        .first()
+        .and_then(|frame| frame["ontology_terms"].as_array().cloned())
+        .unwrap_or_default();
+    let full = json!({
+        "status": "ok",
+        "facts": full_facts,
+        "citations": citations,
+        "path": path,
+        "ontology_terms": ontology_terms,
+        "completeness": {
+            "returned": total,
+            "offset": 0,
+            "total_matches": total,
+            "remaining": 0,
+            "complete": true,
+        },
+    });
+    carried_bytes(&full)
 }
 
 /// The row index a query fact names: the fixture's subject is `<urn:ex:itemNNN>`.
@@ -544,17 +606,22 @@ fn paged_query_converges_on_bytes_not_one_page_per_row() {
     assert_eq!(total, FIXTURE_LIMIT);
 
     let full_bytes = field(&frames[0], "full_result_bytes")
-        .unwrap_or_else(|| panic!("a paged result publishes full_result_bytes: {}", frames[0]))
-        .parse::<usize>()
-        .expect("full_result_bytes is a byte count");
+        .unwrap_or_else(|| panic!("a paged result publishes full_result_bytes: {}", frames[0]));
+    let carried_full = carried_full_query_bytes(&frames, total);
+    assert_eq!(
+        full_bytes.parse::<usize>().expect("full_result_bytes is a byte count"),
+        carried_full,
+        "full_result_bytes counts the carried payload (#84), not the bare envelope: {}",
+        frames[0]
+    );
     let budget = usable();
-    let ideal = full_bytes.div_ceil(budget);
+    let ideal = carried_full.div_ceil(budget);
 
     assert!(
         frames.len() <= ideal + PAGE_SLACK,
-        "a result of {total} rows and {full_bytes} bytes fits about {ideal} pages of {budget} \
-         usable bytes; the pager took {} pages because every page carries the whole citation \
-         array",
+        "a result of {total} rows and {carried_full} carried bytes fits about {ideal} pages of \
+         {budget} usable bytes; the pager took {} pages because every page carries the whole \
+         citation array",
         frames.len()
     );
     assert!(
@@ -645,10 +712,11 @@ fn paged_query_keeps_the_page_contract_fields_and_rows() {
     let mut offset = 0usize;
     let mut rows = Vec::new();
     for (index, frame) in frames.iter().enumerate() {
-        let body = body_bytes(frame);
+        let body = carried_bytes(frame);
         assert!(
             body <= usable(),
-            "page {} is {body} bytes, over the {} usable under the {PAGE_CAP_BYTES} byte cap",
+            "page {} is {body} carried bytes, over the {} usable under the {PAGE_CAP_BYTES} byte \
+             cap",
             index + 1,
             usable()
         );

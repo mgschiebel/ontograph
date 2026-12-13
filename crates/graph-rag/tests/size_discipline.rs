@@ -58,9 +58,10 @@
 //! impl std::error::Error for PageError {}
 //! ```
 //!
-//! A page is measured as the serialized tool-result body, the JSON `ToolResponse` already
-//! produces (§3.3); the transport adds the JSON-RPC envelope on top, and that is what the
-//! reserve pays for. The pagination fields travel inside `completeness`, as §3.3 writes them.
+//! A page is measured as the carried `tools/call` result the transport emits (#84): the §3.3
+//! envelope at top level plus one serialized `text` content block and `structuredContent`. The
+//! JSON-RPC envelope rides on top, and that is what the reserve pays for. The pagination fields
+//! travel inside `completeness`, as §3.3 writes them.
 //!
 //! The refusals are asserted on `PageError` (kind + hint): mapping a refusal to
 //! `status: "refused"` on the wire is the tool handler's job (#47, #49) and is not re-pinned
@@ -127,9 +128,28 @@ fn full_response(facts: Vec<Fact>) -> ToolResponse {
     serde_json::from_value(value).expect("the fixture is a legal tool result")
 }
 
-fn body_bytes(response: &ToolResponse) -> usize {
-    serde_json::to_vec(response)
-        .expect("the tool result serializes")
+/// The `tools/call` result the transport emits (#84): the §3.3 envelope at top level plus the
+/// same envelope as one serialized `text` content block and as `structuredContent`.
+fn carried(response: &ToolResponse) -> Value {
+    let envelope = serde_json::to_value(response).expect("the tool result serializes");
+    let text = envelope.to_string();
+    let structured = envelope.clone();
+    let mut object = envelope;
+    object
+        .as_object_mut()
+        .expect("a tool result serializes to a JSON object")
+        .insert("content".to_owned(), json!([{"type": "text", "text": text}]));
+    object
+        .as_object_mut()
+        .expect("a tool result serializes to a JSON object")
+        .insert("structuredContent".to_owned(), structured);
+    object
+}
+
+/// The wire-frame size the page cap applies to: the carried result, not the bare envelope.
+fn carried_bytes(response: &ToolResponse) -> usize {
+    serde_json::to_vec(&carried(response))
+        .expect("the carried tool result serializes")
         .len()
 }
 
@@ -227,8 +247,10 @@ fn a_result_that_fits_one_page_is_not_paged_and_mints_no_handle() {
         .expect("a legal result inside the cap is answered, not refused");
 
     assert!(
-        body_bytes(&page) <= usable(PAGE_CAP_BYTES),
-        "a single page still leaves the envelope reserve"
+        carried_bytes(&page) <= usable(PAGE_CAP_BYTES),
+        "a single page's carried wire form still leaves the envelope reserve: {} > {}",
+        carried_bytes(&page),
+        usable(PAGE_CAP_BYTES)
     );
     assert_eq!(
         page.facts, full.facts,
@@ -278,9 +300,9 @@ fn the_page_cap_is_enforced_at_the_declared_size_not_only_at_the_default() {
     assert!(pages.len() > 1, "200 facts do not fit 4 KiB of body");
     for page in &pages {
         assert!(
-            body_bytes(page) <= usable(declared),
-            "every page fits the declared cap minus the reserve: {} > {}",
-            body_bytes(page),
+            carried_bytes(page) <= usable(declared),
+            "every page's carried wire form fits the declared cap minus the reserve: {} > {}",
+            carried_bytes(page),
             usable(declared)
         );
     }
@@ -315,11 +337,11 @@ fn bulk_response(target: usize) -> ToolResponse {
 #[test]
 fn a_779_kb_legal_result_pages_cleanly_with_no_truncated_frame() {
     let full = bulk_response(SPIKE_FULL_RESULT_BYTES);
-    let full_bytes = body_bytes(&full);
+    let full_bytes = carried_bytes(&full);
     let total = full.facts.len();
     assert!(
         full_bytes >= SPIKE_FULL_RESULT_BYTES,
-        "the fixture is at least the 779,431-byte spike result, got {full_bytes}"
+        "the fixture's carried form is at least the 779,431-byte spike result, got {full_bytes}"
     );
 
     let mut store = PageStore::new(config(PAGE_CAP_BYTES));
@@ -355,13 +377,13 @@ fn a_779_kb_legal_result_pages_cleanly_with_no_truncated_frame() {
     let mut offset = 0;
     for (index, page) in pages.iter().enumerate() {
         let body = serde_json::to_vec(page).expect("a page serializes");
-        // The failure #15 found: a declared cap that the frame exceeds because the envelope
-        // was not counted. Every frame must fit the body budget.
+        // The failure #15 found: a declared cap that the frame exceeds because the carrier was
+        // not counted. Every page's carried wire form must fit the body budget.
+        let wire_bytes = carried_bytes(page);
         assert!(
-            body.len() <= usable(PAGE_CAP_BYTES),
-            "page {} is {} bytes, over the {} usable under the 32 KiB cap",
+            wire_bytes <= usable(PAGE_CAP_BYTES),
+            "page {} is {wire_bytes} carried bytes, over the {} usable under the 32 KiB cap",
             index + 1,
-            body.len(),
             usable(PAGE_CAP_BYTES)
         );
 

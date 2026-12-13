@@ -1098,12 +1098,16 @@ fn no_uncited_summary_is_produced() {
         }
 
         // Strip the cited arrays. Any provenance identifier left in the remainder (a summary
-        // field, `completeness.note`, `ontology_terms`, …) is an uncited claim.
+        // field, `completeness.note`, `ontology_terms`, …) is an uncited claim. The `tools/call`
+        // carrier repeats the envelope in `content`/`structuredContent` (#84); those are copies
+        // of the cited arrays, not a summary, so scan the canonical top-level envelope only.
         let mut remainder = envelope.clone();
         if let Some(object) = remainder.as_object_mut() {
             object.remove("facts");
             object.remove("path");
             object.remove("citations");
+            object.remove("content");
+            object.remove("structuredContent");
         }
         let remainder = remainder.to_string();
         for anchor in anchors {

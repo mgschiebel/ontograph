@@ -149,8 +149,13 @@ here. The path form above is the explanation this pack supports today.
 ## Connect a harness
 
 See [docs/quickstart/harness-config.md](docs/quickstart/harness-config.md) for a stdio MCP
-config block. The carrier is documented there: `tools/call` returns the envelope directly under
-`result`. No third-party harness was tested.
+config block. `tools/call` results carry MCP's carrier alongside the envelope, not instead of it:
+the six envelope fields (`status`, `facts`, `citations`, `path`, `ontology_terms`,
+`completeness`) stay at the top level of `result`, `content` is one
+`{"type": "text", "text": "<envelope JSON>"}` block, and `structuredContent` is the same envelope
+object. A plain client reads the top level; a harness that expects the standard carrier reads
+`content`/`structuredContent`. A refusal is still a result (`status: "refused"`, no `isError`); a
+genuine fault stays a JSON-RPC error frame. No third-party harness was tested.
 
 ## Reference
 

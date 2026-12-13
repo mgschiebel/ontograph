@@ -25,9 +25,13 @@ The service is a stdio MCP server. Point a harness at the binary and the store d
 
 ## Result carrier
 
-`tools/call` returns the §3.3 envelope directly as the JSON-RPC `result` object: `status`,
-`facts`, `citations`, `path`, `ontology_terms` and `completeness`. It does not wrap the envelope
-in MCP `content` blocks or `structuredContent`.
+`tools/call` results carry MCP's standard carrier alongside the §3.3 envelope, not instead of
+it: `status`, `facts`, `citations`, `path`, `ontology_terms` and `completeness` stay at the top
+level of the JSON-RPC `result` object, `content` is one `{"type": "text", "text": "<the envelope
+JSON>"}` block, and `structuredContent` is the same envelope object. A plain client can read the
+top level; a harness that expects the standard carrier can read `content`/`structuredContent`.
+Refusals are still results (`status: "refused"`, no `isError`); a genuine fault stays a JSON-RPC
+error frame, and `server/discover` is a plain result with no carrier.
 
 Whether a specific third-party harness accepts that carrier is **untested**. The recorded smoke
 in [transcript.txt](transcript.txt) is the scripted client's run, not a harness run.
