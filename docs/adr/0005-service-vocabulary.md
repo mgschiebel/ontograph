@@ -38,6 +38,13 @@ the service's own data. The choice is hard to reverse once external graphs carry
    A citation that would cover statements with different trusts is split into one citation per
    distinct trust rather than inheriting the first statement's. Decided 2026-12-13 during #62 review.
 
+6. **Service terms are sanctioned in every policy mode.** `query::declarations()` treats the
+   `urn:tg:` service predicates and `urn:tg:Violation` as declared regardless of policy mode — a
+   strict install must still be able to write and trace its own approval, validity and trust. The
+   residual risk is client data asserting a service predicate with a bogus object; ADR-0005's
+   validation criterion below is where that is caught (#54 policy, #44 SHACL), not policy mode.
+   Decided 2026-12-13 during the batch-2 review.
+
 Validation criterion (fixed here, enforced later): exactly one `urn:tg:validFrom`, at most one
 `urn:tg:validTo` ≥ `validFrom`, exactly one `urn:tg:extractionTrust` from the closed pair, and every
 `urn:tg:approves` object resolves to an existing assertion IRI. Violations are policy violations (#54)

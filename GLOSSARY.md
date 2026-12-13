@@ -164,14 +164,6 @@ The actor responsible for an **assertion**; required on every edge that claims v
 rather than an agent.
 _Avoid_: author, source
 
-**Approval**:
-A dated **assertion** by an actor that something is accepted, distinct from a test passing.
-_Avoid_: sign-off, review
-
-**Extraction trust**:
-Whether an **assertion** was machine-extracted or curated.
-_Avoid_: confidence, score
-
 **Stale edge**:
 An edge whose supporting **assertion** has lapsed or been retracted; reported as stale, never as
 current.
