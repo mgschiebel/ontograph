@@ -714,3 +714,156 @@ fn manifest_fields_still_match_the_store() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// #76 review: the #66 binding is the digest authority, not the install sidecar
+// ---------------------------------------------------------------------------
+//
+// Settled on #76: the sidecar supplies id/version/refusals, but the `urn:graph:pack:<hex>`
+// binding is the digest authority. On disagreement, refuse rather than choosing either value.
+
+/// A removed sidecar must not demote a bound, populated store to `sha256:unconfigured`: the
+/// digest still comes from the #66 binding. id/version are the sidecar's half of the identity,
+/// so they may be unconfigured here, but they may not name a different pack than the one bound.
+#[test]
+fn a_missing_sidecar_still_reports_the_binding_digest() {
+    let temp = TempDir::new("missing-sidecar");
+    let store = temp.path().join("store");
+    install(&store, &fixture_pack());
+
+    let manifest_bytes = fs::read(fixture_pack().join("manifest.json")).expect("fixture manifest");
+    let fixture: Value = serde_json::from_slice(&manifest_bytes).expect("fixture manifest JSON");
+    let binding_digest = sha256_hex(&manifest_bytes);
+    let expected_id = fixture["pack"].as_str().expect("fixture pack id");
+    let expected_version = fixture["packVersion"]
+        .as_str()
+        .expect("fixture pack version");
+
+    fs::remove_file(store.join("pack.json")).expect("the sidecar is removable");
+
+    let mut client = spawn_server(&store);
+    let manifest = discover_manifest(&mut client);
+    let pack = &manifest["pack"];
+
+    assert_eq!(
+        digest_hex(&pack["digest"]),
+        binding_digest,
+        "a bound store's digest comes from the #66 binding, not the sidecar: {manifest}"
+    );
+    assert_ne!(
+        pack["digest"], "sha256:unconfigured",
+        "a bound, populated store must not claim to be unbound: {manifest}"
+    );
+
+    let counts = &manifest["counts"];
+    for (field, expected) in ["classes", "properties", "nodes", "edges"]
+        .iter()
+        .zip(FIXTURE_COUNTS)
+    {
+        assert_eq!(
+            counts[*field].as_u64(),
+            Some(expected),
+            "the graph is still the installed fixture, so `counts.{field}` is real: {manifest}"
+        );
+    }
+
+    // id/version may be unconfigured without the sidecar, but must not assert a false pack.
+    for (field, expected) in [("id", expected_id), ("version", expected_version)] {
+        let value = &pack[field];
+        if value.is_null() {
+            continue;
+        }
+        let text = value
+            .as_str()
+            .unwrap_or_else(|| panic!("pack.{field} must be a string or null: {value}"));
+        assert!(
+            text.is_empty()
+                || text.to_ascii_lowercase().contains("unconfigured")
+                || text == expected,
+            "a missing sidecar must not invent a `{field}` ({value}) for the bound pack \
+             {expected_id} {expected_version}: {manifest}"
+        );
+    }
+}
+
+/// On a sidecar/binding disagreement the server refuses rather than publishing either value as
+/// truth. Tolerated shapes: (a) a JSON-RPC error whose message names both digests, because the
+/// protocol has no typed discover refusal; (b) a discover result carrying an explicit mismatch
+/// marker, because the ticket allows a documented mismatch state. Not tolerated: a normal
+/// manifest that silently publishes the tampered sidecar digest as the pack identity.
+#[test]
+fn a_sidecar_digest_that_disagrees_with_the_binding_is_refused() {
+    let temp = TempDir::new("tampered-sidecar");
+    let store = temp.path().join("store");
+    install(&store, &fixture_pack());
+
+    let manifest_bytes = fs::read(fixture_pack().join("manifest.json")).expect("fixture manifest");
+    let binding_digest = sha256_hex(&manifest_bytes);
+
+    let sidecar = store.join("pack.json");
+    let mut record: Value =
+        serde_json::from_slice(&fs::read(&sidecar).expect("sidecar exists")).expect("sidecar JSON");
+    let tampered = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+    record["digest"] = json!(tampered);
+    fs::write(
+        &sidecar,
+        serde_json::to_vec_pretty(&record).expect("sidecar JSON"),
+    )
+    .expect("rewrite the sidecar");
+
+    let mut client = spawn_server(&store);
+    let reply = client
+        .request("server/discover", json!({}))
+        .expect("server/discover over stdio");
+
+    if let Some(error) = &reply.error {
+        // Shape (a): an observable JSON-RPC refusal that names both sides of the disagreement.
+        assert!(
+            reply.result.is_none(),
+            "a refusal must not also publish a manifest: {reply:?}"
+        );
+        let message = error.message.to_ascii_lowercase();
+        assert!(
+            message.contains(&binding_digest),
+            "the refusal must name the binding digest {binding_digest}: {message}"
+        );
+        assert!(
+            message.contains(tampered.trim_start_matches("sha256:")),
+            "the refusal must name the sidecar digest {tampered}: {message}"
+        );
+        return;
+    }
+
+    // Shape (b): an explicit mismatch state, never a normal pack identity.
+    let result = reply
+        .result
+        .expect("a reply carries either an error or a result");
+    let manifest = &result["_meta"][MANIFEST_KEY];
+    assert!(!manifest.is_null(), "the manifest key survives a refusal: {result}");
+    let pack = &manifest["pack"];
+    let marked = |value: &Value, field: &str| {
+        value[field]
+            .as_str()
+            .is_some_and(|text| text.to_ascii_lowercase().contains("mismatch"))
+    };
+    assert!(
+        pack.is_null()
+            || pack["configured"] == Value::Bool(false)
+            || marked(pack, "status")
+            || marked(pack, "digest")
+            || marked(manifest, "status"),
+        "a sidecar/binding disagreement must be an explicit mismatch state, not a normal \
+         manifest: {manifest}"
+    );
+    let digest = &pack["digest"];
+    if !digest.is_null() {
+        let text = digest
+            .as_str()
+            .unwrap_or_else(|| panic!("pack.digest must be a string or null: {digest}"));
+        assert!(
+            text.to_ascii_lowercase().contains("mismatch")
+                || text.to_ascii_lowercase().contains("unconfigured"),
+            "the tampered sidecar digest must never be published as the pack identity: {manifest}"
+        );
+    }
+}
