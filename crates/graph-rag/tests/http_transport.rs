@@ -810,3 +810,190 @@ fn local_stdio_is_unchanged_and_http_is_operator_configuration() {
         "the same deployment configuration answers over both transports"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Criterion: a page refusal answers on the wire, it is not a protocol error.
+//
+// §3.4 and the closed #48 contract: an over-cap result, an unknown state handle or an expired
+// one is "a refusal with a narrowing hint, not a partial answer". `size_discipline.rs` pins the
+// refusal on `PageError` and leaves the wire mapping to the tool handler; these tests pin that
+// mapping through `POST /mcp`.
+// ---------------------------------------------------------------------------
+
+/// One legal fact larger than the usable page body, so `query` cannot page it without cutting.
+fn over_cap_quads() -> Vec<Quad> {
+    let mut quads = vec![Quad::new(
+        node("urn:ex:body"),
+        node(RDF_TYPE),
+        Term::NamedNode(node(OWL_DATATYPE_PROPERTY)),
+        GraphName::DefaultGraph,
+    )];
+    quads.push(Quad::new(
+        node("urn:ex:document"),
+        node("urn:ex:body"),
+        Term::Literal(Literal::new_simple_literal("y".repeat(PAGE_CAP_BYTES))),
+        GraphName::DefaultGraph,
+    ));
+    quads.extend(binding_quads());
+    quads
+}
+
+fn completeness_note(envelope: &Value) -> String {
+    envelope["completeness"]["note"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a refusal carries no completeness.note hint: {envelope}"))
+        .to_owned()
+}
+
+#[test]
+fn an_unknown_state_handle_is_a_refused_result_with_a_recovery_hint() {
+    // `large_quads` is paged here only for a realistic server; the handle below was never minted.
+    let server = spawn_http("unknown-handle", large_quads());
+
+    let reply = post(
+        server.port,
+        "tools/call",
+        &json!({
+            "name": "query",
+            "arguments": {
+                "handle": "not-a-minted-handle",
+                "cursor": "not-a-minted-handle.000000000001"
+            }
+        }),
+        Some("query"),
+    );
+    assert_eq!(reply.status, 200, "tools/call query: {}", reply.body);
+    assert_no_session(&reply);
+
+    // `tool_envelope` asserts the reply is a JSON-RPC result: today the handler maps the page
+    // error to `-32603`, which is exactly what this test must catch.
+    let envelope = tool_envelope(&reply);
+    assert_eq!(
+        envelope["status"], "refused",
+        "an unknown handle is a refusal the caller can recover from, not a protocol fault: \
+         {envelope}"
+    );
+    let note = completeness_note(&envelope);
+    assert!(
+        note.to_lowercase().contains("repeat"),
+        "the refusal tells the caller how to recover (repeat the query for a fresh result), \
+         got {note:?}"
+    );
+}
+
+#[test]
+fn a_query_whose_single_fact_exceeds_a_page_is_refused_with_a_narrowing_hint() {
+    let server = spawn_http("over-cap-fact", over_cap_quads());
+
+    let reply = post(
+        server.port,
+        "tools/call",
+        &json!({
+            "name": "query",
+            "arguments": {
+                "sparql": "SELECT ?s ?o WHERE { ?s <urn:ex:body> ?o } LIMIT 100"
+            }
+        }),
+        Some("query"),
+    );
+    assert_eq!(reply.status, 200, "tools/call query: {}", reply.body);
+    assert_no_session(&reply);
+
+    let envelope = tool_envelope(&reply);
+    assert_eq!(
+        envelope["status"], "refused",
+        "one fact over the usable page body is a refusal, not `-32603`: {envelope}"
+    );
+    let note = completeness_note(&envelope);
+    assert!(
+        note.to_lowercase().contains("narrow"),
+        "the refusal carries the narrowing hint §3.4 requires, got {note:?}"
+    );
+    // A refusal is not a partial answer: no clipped fact may ride along as a page.
+    let facts = envelope["facts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the refusal has no facts array: {envelope}"));
+    assert!(
+        facts.is_empty(),
+        "an over-cap refusal must not emit a truncated page of facts: {envelope}"
+    );
+}
+
+#[test]
+fn ordinary_paging_across_separate_posts_returns_ok_and_every_row_once() {
+    let server = spawn_http("paging-guard", large_quads());
+
+    let mut arguments = json!({
+        "sparql": "SELECT ?s ?o WHERE { ?s <urn:ex:label> ?o } LIMIT 100"
+    });
+    let mut texts: Vec<String> = Vec::new();
+    let mut expected_total = None;
+    let mut pages = 0usize;
+
+    loop {
+        let reply = post(
+            server.port,
+            "tools/call",
+            &json!({"name": "query", "arguments": arguments}),
+            Some("query"),
+        );
+        assert_eq!(reply.status, 200, "tools/call query page: {}", reply.body);
+        let envelope = tool_envelope(&reply);
+        pages += 1;
+        assert_eq!(
+            envelope["status"], "ok",
+            "an ordinary page is still answered, page {pages}: {envelope}"
+        );
+
+        let completeness = &envelope["completeness"];
+        let total = completeness["total_matches"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("page {pages} has no total_matches: {envelope}"))
+            as usize;
+        match expected_total {
+            Some(expected) => assert_eq!(total, expected, "paging keeps one total"),
+            None => expected_total = Some(total),
+        }
+        for fact in envelope["facts"]
+            .as_array()
+            .unwrap_or_else(|| panic!("page {pages} has no facts: {envelope}"))
+        {
+            texts.push(
+                fact["text"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("page {pages} fact has no text: {fact}"))
+                    .to_owned(),
+            );
+        }
+
+        if completeness["complete"] == json!(true) {
+            break;
+        }
+        let handle = completeness["handle"]
+            .as_str()
+            .or_else(|| envelope["handle"].as_str())
+            .unwrap_or_else(|| panic!("page {pages} mints no handle: {envelope}"));
+        let cursor = completeness["next_cursor"]
+            .as_str()
+            .or_else(|| envelope["next_cursor"].as_str())
+            .unwrap_or_else(|| panic!("page {pages} has no next_cursor: {envelope}"));
+        arguments = json!({"handle": handle, "cursor": cursor});
+        assert!(pages < 40, "paging never converged: {pages} pages");
+    }
+
+    assert!(pages > 1, "the fixture must page, got {pages} page(s)");
+    let mut unique = texts.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        texts.len(),
+        "a row arrived more than once across separate POSTs: {texts:?}"
+    );
+    assert_eq!(
+        Some(texts.len()),
+        expected_total,
+        "every row arrived exactly once across {} pages",
+        pages
+    );
+}
