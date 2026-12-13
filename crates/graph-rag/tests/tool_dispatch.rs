@@ -18,8 +18,9 @@
 //!
 //! The tool argument shapes are the ones #51 pins: `query` takes `{"sparql": "..."}`,
 //! `describe` takes `{"iri": "..."}` (research #22: tool arguments take IRIs), and a subsequent
-//! page takes only `{"handle": "...", "cursor": "..."}` (service spec §3.4, #15). The result may
-//! be the §3.3 envelope directly or wrapped the way the #15 client accepted it.
+//! page takes only `{"handle": "...", "cursor": "..."}` (service spec §3.4, #15). The result
+//! carries the §3.3 envelope alongside MCP's `content`/`structuredContent` carrier, pinned by
+//! `tests/mcp_carrier.rs` (#84); the helper's other shapes are historical tolerance.
 
 use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
 use graph_rag::pack::load_pack;

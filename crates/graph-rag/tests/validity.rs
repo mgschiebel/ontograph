@@ -20,8 +20,9 @@
 //!
 //! The seam is `tools/call` over the existing newline JSON-RPC transport
 //! (`graph_rag::transport::serve`), exactly as `tests/transform_tool.rs` and `tests/trace.rs`
-//! drive it. `query`/`trace` answers are the §3.3 envelope, tolerated directly, as
-//! `structuredContent`, or as a serialized text block; no tool-specific carrier is pinned.
+//! drive it. `query`/`trace` answers carry the §3.3 envelope at the top level alongside MCP's
+//! `content`/`structuredContent` carrier, pinned by `tests/mcp_carrier.rs` (#84); the helper also
+//! accepts the older direct and text-block shapes for historical tolerance.
 //!
 //! The transform argument names are the ones `tests/transform_tool.rs` pins, and the assertion
 //! node is the `rdf:Statement` ADR-0003 already writes. Stored-quad assertions read the service's

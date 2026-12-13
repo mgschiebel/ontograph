@@ -19,8 +19,9 @@
 //!
 //! The seam is `tools/call` over the existing newline JSON-RPC transport
 //! (`graph_rag::transport::serve`), exactly as `tests/tool_dispatch.rs` and
-//! `tests/tool_refusals.rs` drive it. The result carrier is the same tolerant §3.3 envelope:
-//! direct, `structuredContent`, or a serialized text block.
+//! `tests/tool_refusals.rs` drive it. The result carries the §3.3 envelope plus MCP's
+//! `content`/`structuredContent` carrier, pinned by `tests/mcp_carrier.rs` (#84); the helper's
+//! older direct and text-block shapes remain for historical tolerance.
 //!
 //! **Tool arguments are not settled by #53.** These tests fix the shape the primitive implies
 //! (`src/transform.rs`'s `Transform`): `actor`, `client_id`, `expected_head`, `policy`, `at`,
