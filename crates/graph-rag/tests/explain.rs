@@ -24,9 +24,10 @@
 //! If #59 chooses different names, rename the arguments in the helpers below; the criteria do not
 //! depend on the spelling.
 //!
-//! **The result carrier is not pinned.** The `tools/call` result may be the §3.3 envelope
-//! directly, as `structuredContent`, or as a serialized text block — the three shapes the #15
-//! client accepted and `tests/tool_dispatch.rs` tolerates.
+//! **The result carrier is pinned (#84).** A `tools/call` result carries the §3.3 envelope at the
+//! top level alongside MCP's `content` (one text block) and `structuredContent`, as
+//! `tests/mcp_carrier.rs` locks down. The helper below also accepts the three historical shapes
+//! for tolerance, not because the carrier is unknown.
 //!
 //! **The approval shape is ADR-0005's, with one part it leaves open.** ADR-0005 pins the predicate
 //! `urn:tg:approves`, the object (the approved assertion IRI), the asserting actor

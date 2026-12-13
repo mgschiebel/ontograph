@@ -26,7 +26,8 @@
 //!
 //! `trust` is absent => `curated`; present => one value of the closed pair. A per-assertion
 //! `trust` field is the alternative; these tests would need only the helper changed, not the
-//! criteria. The response carrier is the tolerant §3.3 envelope the other tool tests use.
+//! criteria. The response carrier is the §3.3 envelope plus MCP's `content`/`structuredContent`,
+//! pinned by `tests/mcp_carrier.rs` (#84); the helper's older shapes are historical tolerance.
 //!
 //! **Storage carrier note.** ADR-0005 says one trust literal per *assertion*, while ADR-0004 makes
 //! the graph binding the citation unit for bulk-loaded pack data (no per-quad assertion nodes).

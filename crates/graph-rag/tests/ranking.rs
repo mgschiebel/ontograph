@@ -33,8 +33,9 @@
 //! assertion is driven through `tools/call` over the newline JSON-RPC transport, so ranking is
 //! exercised as external behaviour on fixture data through the §3.3 envelope.
 //!
-//! The envelope may be the result directly or wrapped the way the #15 client accepted; the
-//! helper below accepts the same three carriers as `tests/tool_refusals.rs`.
+//! The result carries the §3.3 envelope at the top level alongside MCP's `content` and
+//! `structuredContent`, pinned by `tests/mcp_carrier.rs` (#84); the helper below still accepts the
+//! same three historical shapes as `tests/tool_refusals.rs`, for tolerance rather than uncertainty.
 
 use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};

@@ -34,9 +34,10 @@
 //! entity's outgoing path (forward), `{"to": "<entity IRI>"}` walks into it from the
 //! things that depend on it (reverse). That choice is the test's, not a contract.
 //!
-//! The result carrier shape is likewise not settled, so these tests assert only the
-//! §3.3 envelope's landed fields — `status`, `path`, `citations` — and never a
-//! trace-specific structure. A path entry is expected to name the triple it carries;
+//! The result carrier is pinned (#84): the §3.3 envelope plus MCP's `content`/
+//! `structuredContent`, as `tests/mcp_carrier.rs` locks down. These tests assert only the
+//! envelope's landed fields — `status`, `path`, `citations` — and never a trace-specific
+//! structure. A path entry is expected to name the triple it carries;
 //! citations are expected to be parallel to the path, one per triple (as `query`'s
 //! rows and citations are parallel).
 //!
