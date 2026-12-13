@@ -9,6 +9,7 @@ pub mod model {
 
 pub mod discover;
 pub mod pack;
+pub mod page;
 pub mod policy;
 pub mod query;
 pub mod response;

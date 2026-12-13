@@ -62,6 +62,7 @@ pub enum QueryErrorKind {
     Unsupported,
     UndeclaredTerm,
     Uncited,
+    OverLimit,
     Store,
 }
 
@@ -524,11 +525,23 @@ pub fn execute<S: Store>(
         .filter(|quad| !managed.contains(quad) || current.contains(quad))
         .collect();
 
+    let solutions = eval_pattern(&query.pattern, &data);
+    // Never take(MAX_LIMIT): a query with no LIMIT that matches more than the cap is refused
+    // with a narrowing hint, not silently cut (§3.3).
+    if solutions.len() > MAX_LIMIT {
+        return Err(QueryError::new(
+            QueryErrorKind::OverLimit,
+            format!(
+                "query matches more than the row cap of {MAX_LIMIT}; refusing to drop the rows past it"
+            ),
+            Some(format!(
+                "add LIMIT {MAX_LIMIT} or fewer to choose a bound, or narrow the pattern with a FILTER"
+            )),
+        ));
+    }
+
     let mut rows = Vec::new();
-    for solution in eval_pattern(&query.pattern, &data)
-        .into_iter()
-        .take(MAX_LIMIT)
-    {
+    for solution in solutions {
         let citation = cite(&solution.support, &data, &provenance, &folded)?;
         rows.push(Row {
             bindings: solution.bindings.into_iter().collect(),
