@@ -216,8 +216,8 @@ fn assertion_quads(
     quads
 }
 
-/// One dated `prov:Activity`: its entry interval and the `generated`/`invalidated` entries it
-/// makes. `headVersion` is the commit order the fold compares.
+/// One dated `prov:Activity`: its record time (`prov:startedAtTime`) and the
+/// `generated`/`invalidated` entries it makes. `headVersion` is the commit order the fold compares.
 fn activity_quads(
     activity: &str,
     at: &str,

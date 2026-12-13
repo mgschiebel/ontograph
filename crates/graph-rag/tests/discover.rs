@@ -5,8 +5,10 @@
 //! defaults a missing `ttlMs`/`cacheScope`/`resultType`, so a payload that leans on the client
 //! looks connected but is not conformant.
 //!
-//! Pack identity is supplied by the deployment (the pack loader is ticket #41); counts come from
-//! the graph at call time, so an empty store still yields a valid discover result.
+//! Pack identity is derived at call time (#76: the #66 binding is the digest authority, the
+//! install sidecar supplies `id`/`version`, and `unconfigured`/`mismatch` are explicit states);
+//! counts come from the graph at call time, so an empty store still yields a valid discover
+//! result.
 
 use graph_rag::discover::{
     CacheScope, DiscoverConfig, DiscoverManifest, MANIFEST_KEY, ManifestCapabilities, PackCounts,

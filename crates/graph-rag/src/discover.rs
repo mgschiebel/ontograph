@@ -3,8 +3,10 @@
 //! Every MUST field is populated by the server itself, because the client SDK silently defaults
 //! a missing `ttlMs`/`cacheScope`/`resultType` (#15). The manifest is published under
 //! `_meta[MANIFEST_KEY]` by the JSON layer (#42); this module only builds the typed payload.
-//! Pack identity comes from the deployment configuration (the loader is ticket #41); counts are
-//! read from a store snapshot at call time, so an empty store still discovers.
+//! Pack identity is derived at call time (settled on #76): the #66 binding is the digest
+//! authority, the install sidecar supplies `id`/`version`, and `unconfigured`/`mismatch` are
+//! explicit states. Counts are read from a store snapshot at call time, so an empty store still
+//! discovers.
 
 use crate::model::{Quad, Term};
 use crate::response::{PAGE_CAP_BYTES, STATE_HANDLE_TTL_SECONDS};
@@ -32,7 +34,8 @@ pub enum Validation {
     Validated,
 }
 
-/// Deployment-supplied pack identity; the loader (#41) supplies the real values.
+/// Pack identity derived at call time (#76): the #66 binding supplies the digest, the install
+/// sidecar `id`/`version`, and `unconfigured`/`mismatch` are explicit states.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackIdentity {
     pub id: String,

@@ -277,8 +277,10 @@ fn created_assertion(
     quads
 }
 
-/// ADR-0005: approval is its own dated assertion in `urn:graph:provenance` whose object is the
-/// approved assertion IRI. The subject is the approving actor; the ADR does not pin it.
+/// ADR-0005 item 3: approval is its own dated assertion whose object is the approved assertion
+/// IRI. Its data quad lives in the graph it asserts into (the default graph here); only its
+/// reified `rdf:Statement` is in `urn:graph:provenance`. The subject is the approving actor; the
+/// ADR does not pin it.
 fn approval_quads(
     approved: &str,
     approval: &str,
