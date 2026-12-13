@@ -56,6 +56,25 @@ const PACK_IRI_PREFIX: &str = "urn:graph:pack:";
 const TG_VALID_FROM: &str = "urn:tg:validFrom";
 const TG_VALID_TO: &str = "urn:tg:validTo";
 
+/// ADR-0005 service vocabulary plus the transform record fields (#30). The service mints these
+/// itself, so they are sanctioned whatever the installed pack declares, in every policy mode.
+const SERVICE_PROPERTIES: &[&str] = &[
+    "urn:tg:approves",
+    "urn:tg:extractionTrust",
+    TG_VALID_FROM,
+    TG_VALID_TO,
+    "urn:tg:clientId",
+    "urn:tg:baseVersion",
+    "urn:tg:headVersion",
+    "urn:tg:policy",
+    "urn:tg:assertCount",
+    "urn:tg:retractCount",
+    "urn:tg:violation",
+    "urn:tg:shape",
+    "urn:tg:detail",
+];
+const SERVICE_CLASSES: &[&str] = &["urn:tg:Violation"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryErrorKind {
     Service,
@@ -658,6 +677,9 @@ pub(crate) fn declarations(quads: &[Quad]) -> Declarations {
             _ => {}
         }
     }
+    // Service vocabulary is declared by the service, not by the installed pack (ADR-0005).
+    classes.extend(SERVICE_CLASSES.iter().map(|term| (*term).to_owned()));
+    properties.extend(SERVICE_PROPERTIES.iter().map(|term| (*term).to_owned()));
     Declarations {
         classes,
         properties,
