@@ -11,12 +11,14 @@ use crate::discover::{
     self, CacheScope, DiscoverConfig, DiscoverManifest, DiscoverResult, MANIFEST_KEY, PolicyMode,
     ResultType, UndeclaredTerms, Validation, WritePolicy,
 };
-use crate::response::ENVELOPE_RESERVE_BYTES;
+use crate::page::{PageConfig, PageStore};
+use crate::response::{ENVELOPE_RESERVE_BYTES, PAGE_CAP_BYTES, STATE_HANDLE_TTL_SECONDS};
 use crate::store::Store;
 use crate::tools::{self, ToolRegistry, ToolRequest};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 
 /// The only MCP revision this service speaks (#15).
 pub const PROTOCOL_VERSION: &str = "2026-07-28";
@@ -186,7 +188,11 @@ pub fn serve(
     mut reader: impl BufRead,
     mut writer: impl Write,
 ) -> std::io::Result<()> {
-    let registry = tools::service_registry(store, config.mode);
+    let pages = Mutex::new(PageStore::new(PageConfig {
+        page_bytes: PAGE_CAP_BYTES,
+        ttl_seconds: STATE_HANDLE_TTL_SECONDS,
+    }));
+    let registry = tools::service_registry(store, config.mode, &pages);
     let mut line = String::new();
     loop {
         line.clear();
@@ -208,7 +214,7 @@ pub fn serve(
     }
 }
 
-fn handle_request(
+pub(crate) fn handle_request(
     store: &(dyn Store + Send + Sync),
     config: &DiscoverConfig,
     registry: &ToolRegistry<'_>,

@@ -4,10 +4,13 @@
 
 use crate::describe;
 use crate::discover::PolicyMode;
+use crate::page::{PageError, PageStore};
 use crate::query::{self, QueryConfig, QueryError, QueryErrorKind, QueryResult};
 use crate::response::{Completeness, ExtractionTrust, Fact, Status, ToolResponse};
 use crate::store::Store;
 use crate::trace;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct ToolRequest {
     pub tool: String,
@@ -53,27 +56,37 @@ impl<'a> ToolRegistry<'a> {
     }
 }
 
-/// The tools this slice serves: `query`, `describe` and `trace` (service spec §3.2).
+/// The tools this slice serves: `query`, `describe` and `trace` (service spec §3.2). `pages` is
+/// the server's one page store, shared by every transport so a handle minted on one connection can
+/// be followed on the next (§3.4).
 pub fn service_registry<'a>(
     store: &'a (dyn Store + Send + Sync),
     mode: PolicyMode,
+    pages: &'a Mutex<PageStore>,
 ) -> ToolRegistry<'a> {
     let mut registry = ToolRegistry::new();
-    registry.register(QueryTool { store, mode });
+    registry.register(QueryTool { store, mode, pages });
     registry.register(DescribeTool { store });
     registry.register(TraceTool { store });
     registry
 }
 
-/// `query` takes the pinned `{"sparql": "..."}` arguments (#51).
+/// `query` takes the pinned `{"sparql": "..."}` arguments (#51), or a follow-up page's
+/// `{"handle": "...", "cursor": "..."}` with no `sparql` (§3.4, #15).
 struct QueryTool<'a> {
     store: &'a (dyn Store + Send + Sync),
     mode: PolicyMode,
+    pages: &'a Mutex<PageStore>,
 }
 
 #[derive(serde::Deserialize)]
 struct QueryArguments {
-    sparql: String,
+    #[serde(default)]
+    sparql: Option<String>,
+    #[serde(default)]
+    handle: Option<String>,
+    #[serde(default)]
+    cursor: Option<String>,
 }
 
 impl ToolHandler for QueryTool<'_> {
@@ -83,15 +96,42 @@ impl ToolHandler for QueryTool<'_> {
 
     fn handle(&self, request: &ToolRequest) -> Result<ToolResponse, ToolError> {
         let arguments: QueryArguments = arguments(request)?;
-        let query = match query::parse(&arguments.sparql) {
+        // A page frame is routed by its handle before any `sparql` parsing: it carries neither
+        // `sparql` nor the original query, only the state the server minted.
+        if let (Some(handle), Some(cursor)) = (&arguments.handle, &arguments.cursor) {
+            return self
+                .pages
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .follow(handle, cursor, now_seconds())
+                .or_else(page_failure);
+        }
+        let Some(sparql) = arguments.sparql else {
+            return Err(ToolError(
+                "query arguments: missing `sparql` or a `handle` with `cursor`".to_owned(),
+            ));
+        };
+        let query = match query::parse(&sparql) {
             Ok(query) => query,
             Err(error) => return query_failure(error),
         };
-        match query::execute_dyn(self.store, &query, &QueryConfig { mode: self.mode }) {
-            Ok(result) => Ok(query_response(result)),
-            Err(error) => query_failure(error),
-        }
+        let result = match query::execute_dyn(self.store, &query, &QueryConfig { mode: self.mode }) {
+            Ok(result) => result,
+            Err(error) => return query_failure(error),
+        };
+        self.pages
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .first(query_response(result), now_seconds())
+            .or_else(page_failure)
     }
+}
+
+fn now_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 /// `describe` takes the pinned `{"iri": "..."}` arguments (#51, research #22).
@@ -192,13 +232,23 @@ fn named_terms(error: &QueryError) -> Vec<String> {
         .collect()
 }
 
+/// A page refusal is an answer the caller can correct (§3.4, #48): an over-cap result or a dead
+/// handle yields the refusal carrier with its recovery hint, never a truncated page or `-32603`.
+fn page_failure(error: PageError) -> Result<ToolResponse, ToolError> {
+    Ok(refusal(error.hint(), Vec::new()))
+}
+
 fn refusal_response(error: &QueryError) -> ToolResponse {
+    refusal(error.hint(), named_terms(error))
+}
+
+fn refusal(hint: Option<&str>, ontology_terms: Vec<String>) -> ToolResponse {
     ToolResponse {
         status: Status::Refused,
         facts: Vec::new(),
         citations: Vec::new(),
         path: Vec::new(),
-        ontology_terms: named_terms(error),
+        ontology_terms,
         completeness: Completeness {
             returned: 0,
             offset: 0,
@@ -208,7 +258,7 @@ fn refusal_response(error: &QueryError) -> ToolResponse {
             handle: None,
             next_cursor: None,
             full_result_bytes: None,
-            note: error.hint().map(str::to_owned),
+            note: hint.map(str::to_owned),
         },
     }
 }
