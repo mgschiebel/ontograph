@@ -9,8 +9,9 @@
 //! the graph at call time, so an empty store still yields a valid discover result.
 
 use graph_rag::discover::{
-    CacheScope, DiscoverConfig, MANIFEST_KEY, ManifestCapabilities, PackCounts, PackIdentity,
-    PolicyMode, ResultType, SUPPORTED_VERSIONS, UndeclaredTerms, WritePolicy, discover,
+    CacheScope, DiscoverConfig, DiscoverManifest, MANIFEST_KEY, ManifestCapabilities, PackCounts,
+    PackIdentity, PolicyMode, ResultType, SUPPORTED_VERSIONS, UndeclaredTerms, WritePolicy,
+    discover,
 };
 use graph_rag::model::{GraphName, NamedNode, Quad};
 use graph_rag::response::PAGE_CAP_BYTES;
@@ -18,6 +19,7 @@ use graph_rag::store::{MemoryStore, Store, TransformRequest};
 use graph_rag::transport::StdioClient;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -69,6 +71,45 @@ fn seeded_store() -> MemoryStore {
         })
         .expect("seed three quads");
     store
+}
+
+/// The tools the server actually serves (settled 2026-12-13 on #76): `discover` advertises only
+/// what the registry serves. `ask`/`as_of`/`validate` join the list with their slices.
+const SERVED_TOOLS: [&str; 5] = ["query", "describe", "trace", "explain", "transform"];
+
+fn assert_manifest_advertises_served_tools(manifest: &DiscoverManifest) {
+    let tools = &manifest.tools;
+    let names: Vec<&str> = tools.iter().map(|tool| tool.name).collect();
+
+    let advertised: BTreeSet<&str> = names.iter().copied().collect();
+    let served: BTreeSet<&str> = SERVED_TOOLS.into_iter().collect();
+    assert_eq!(
+        advertised, served,
+        "the manifest lists exactly the served tools (settled 2026-12-13): {names:?}"
+    );
+
+    for tool in tools {
+        assert!(
+            !tool.semantics.trim().is_empty(),
+            "{} ships a one-line semantic description",
+            tool.name
+        );
+    }
+
+    for unserved in ["ask", "as_of", "validate"] {
+        assert!(
+            !names.contains(&unserved),
+            "{unserved} is not served yet, so the manifest must not advertise it: {names:?}"
+        );
+    }
+    assert!(
+        !names.contains(&"update"),
+        "there is no Update tool (service spec §3.2)"
+    );
+    assert!(
+        !manifest.capabilities.as_of,
+        "capabilities.as_of is true only once `as_of` is advertised and served (#55)"
+    );
 }
 
 #[test]
@@ -159,43 +200,10 @@ fn manifest_reports_counts_from_the_graph() {
 }
 
 #[test]
-fn manifest_lists_all_eight_tools_with_semantics() {
+fn manifest_lists_the_served_tools_with_semantics() {
     let result = discover(&open_store(), &sample_config()).expect("discover succeeds");
 
-    let names: Vec<&str> = result.manifest.tools.iter().map(|tool| tool.name).collect();
-    assert_eq!(names.len(), 8, "service spec §3.2: eight tools");
-    for expected in [
-        "ask",
-        "query",
-        "describe",
-        "trace",
-        "explain",
-        "as_of",
-        "validate",
-        "transform",
-    ] {
-        assert!(
-            names.contains(&expected),
-            "the tool list is missing {expected}: {names:?}"
-        );
-    }
-    assert!(
-        !names.contains(&"update"),
-        "there is no Update tool (service spec §3.2)"
-    );
-
-    let semantics: Vec<&str> = result
-        .manifest
-        .tools
-        .iter()
-        .map(|tool| tool.semantics)
-        .collect();
-    for (name, semantics) in names.iter().zip(&semantics) {
-        assert!(
-            !semantics.trim().is_empty(),
-            "{name} ships a one-line semantic description"
-        );
-    }
+    assert_manifest_advertises_served_tools(&result.manifest);
 }
 
 #[test]
@@ -314,7 +322,7 @@ fn empty_store_still_returns_a_valid_discover_result() {
     assert_eq!(result.manifest.counts.nodes, 0);
     assert_eq!(result.manifest.counts.edges, 0);
     assert_eq!(result.manifest.pack, sample_config().pack);
-    assert_eq!(result.manifest.tools.len(), 8);
+    assert_manifest_advertises_served_tools(&result.manifest);
     assert!(
         !result.instructions.is_empty(),
         "guidance does not depend on graph contents"
