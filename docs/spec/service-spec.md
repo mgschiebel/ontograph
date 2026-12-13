@@ -238,9 +238,10 @@ Rules:
 
 - **Ranked deterministically** by validity, then recency, then specificity. No invented confidence
   score; extraction trust and validity carry the uncertainty (#8).
-- **Lapsed and retracted rows are marked, never silently current.** A fact whose validity interval
-  has closed, or whose assertion was retracted, carries a stale/retracted marker in its fact text
-  (the same marker vocabulary `trace` uses): `query` still returns it, and says so (#32, #61).
+- **Lapsed rows are marked; retracted rows leave the view.** A fact whose validity interval has
+  closed is still returned by `query`, carrying the `[stale: …]` marker vocabulary `trace` uses.
+  An assertion whose only support is retracted is not current evidence and yields no row (#46);
+  `trace` still reports such an edge, marked (#71, glossary *stale edge*).
 - **Trust aggregation is conservative.** A fact aggregated from several statements is
   `machine-extracted` if any of them is; a citation covering mixed trusts is split per distinct trust,
   so a curated citation never stands in for extracted data (#32, ADR-0005).
