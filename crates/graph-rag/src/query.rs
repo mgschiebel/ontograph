@@ -8,6 +8,7 @@
 
 use crate::discover::PolicyMode;
 use crate::model::{GraphName, NamedNode, Quad, Term};
+use crate::ranking;
 use crate::response::{Citation, Validity};
 use crate::store::{Store, StoreError};
 use crate::transform;
@@ -45,6 +46,7 @@ const PROV_DERIVED_FROM: &str = "http://www.w3.org/ns/prov#wasDerivedFrom";
 const PROV_VALUE: &str = "http://www.w3.org/ns/prov#value";
 const PROV_ATTRIBUTED_TO: &str = "http://www.w3.org/ns/prov#wasAttributedTo";
 const PROV_GENERATED_BY: &str = "http://www.w3.org/ns/prov#wasGeneratedBy";
+const PROV_STARTED: &str = "http://www.w3.org/ns/prov#startedAtTime";
 
 const PROVENANCE_GRAPH: &str = "urn:graph:provenance";
 const DEFAULT_GRAPH: &str = "urn:graph:default";
@@ -553,18 +555,40 @@ pub(crate) fn execute_dyn(
         ));
     }
 
-    let mut rows = Vec::new();
+    let hierarchy = ranking::Hierarchy::from_quads(&data);
+    let mut ranked = Vec::new();
     for solution in solutions {
-        let citation = cite(&solution.support, &data, &provenance, &folded)?;
-        rows.push(Row {
-            bindings: solution.bindings.into_iter().collect(),
-            citation,
-        });
+        let specificity = ranking::specificity(&solution.support, &hierarchy);
+        let (citation, asserted_at) = cite(&solution.support, &data, &provenance, &folded)?;
+        let key = ranking::RankKey {
+            current: ranking::is_current(&citation.validity, &read_time),
+            asserted_at,
+            specificity,
+        };
+        ranked.push((
+            Row {
+                bindings: solution.bindings.into_iter().collect(),
+                citation,
+            },
+            key,
+        ));
     }
+    ranked.sort_by(|(row, key), (other, other_key)| {
+        ranking::compare(key, other_key).then_with(|| row_key(row).cmp(&row_key(other)))
+    });
+    let rows = ranked.into_iter().map(|(row, _)| row).collect();
     Ok(QueryResult {
         rows,
         undeclared_terms: undeclared,
     })
+}
+
+/// The final total tiebreak: the rendered bindings and citation, never a score.
+fn row_key(row: &Row) -> Vec<(String, (u8, String))> {
+    row.bindings
+        .iter()
+        .map(|(name, term)| (name.clone(), term_key(term)))
+        .collect()
 }
 
 pub(crate) fn store_error(error: StoreError) -> QueryError {
@@ -1064,7 +1088,7 @@ fn cite(
     data: &[Quad],
     provenance: &[Quad],
     assertions: &AssertionStatus,
-) -> Result<Citation, QueryError> {
+) -> Result<(Citation, Option<String>), QueryError> {
     let mut support = support.to_vec();
     if support.is_empty() {
         support = data.to_vec();
@@ -1072,8 +1096,8 @@ fn cite(
     support.sort_by_key(quad_key);
     let mut first_error = None;
     for quad in &support {
-        match citation_for(quad, provenance, assertions) {
-            Ok(citation) => return Ok(citation),
+        match citation_with_time(quad, provenance, assertions) {
+            Ok(found) => return Ok(found),
             Err(error) => {
                 if first_error.is_none() {
                     first_error = Some(error);
@@ -1095,6 +1119,14 @@ pub(crate) fn citation_for(
     provenance: &[Quad],
     assertions: &AssertionStatus,
 ) -> Result<Citation, QueryError> {
+    citation_with_time(quad, provenance, assertions).map(|(citation, _)| citation)
+}
+
+fn citation_with_time(
+    quad: &Quad,
+    provenance: &[Quad],
+    assertions: &AssertionStatus,
+) -> Result<(Citation, Option<String>), QueryError> {
     let graph = graph_text(&quad.graph_name);
     let graph_term = graph_as_term(&quad.graph_name);
 
@@ -1210,26 +1242,49 @@ pub(crate) fn citation_for(
         }
     }
 
-    let Some((_, _, assertor, validity)) = selected else {
+    let Some((statement, _, assertor, validity)) = selected else {
         // ADR-0004: a graph bound to a pack cites its binding at graph level. The pack entity
         // is the only stable assertor a bulk import can defend; validity is open because a
         // pack payload carries no business truth interval (the load activity records lifetime).
-        return Ok(Citation {
-            graph,
-            assertor: pack.as_str().to_owned(),
-            validity: Validity {
-                from: None,
-                to: None,
+        return Ok((
+            Citation {
+                graph,
+                assertor: pack.as_str().to_owned(),
+                validity: Validity {
+                    from: None,
+                    to: None,
+                },
+                pack_digest: digest,
             },
-            pack_digest: digest,
-        });
+            None,
+        ));
     };
-    Ok(Citation {
-        graph,
-        assertor,
-        validity,
-        pack_digest: digest,
-    })
+    let asserted_at = assertion_started_at(provenance, statement);
+    Ok((
+        Citation {
+            graph,
+            assertor,
+            validity,
+            pack_digest: digest,
+        },
+        asserted_at,
+    ))
+}
+
+/// The selected assertion's creation time: `prov:wasGeneratedBy` to its activity's
+/// `prov:startedAtTime`. Ranking reads this; it never invents a timestamp.
+fn assertion_started_at(provenance: &[Quad], statement: &str) -> Option<String> {
+    let statement = oxrdf_named(&named(statement));
+    let activity = provenance
+        .iter()
+        .find(|candidate| {
+            candidate.subject == statement && candidate.predicate.as_str() == PROV_GENERATED_BY
+        })
+        .and_then(|candidate| match &candidate.object {
+            Term::NamedNode(activity) => Some(activity.as_str().to_owned()),
+            _ => None,
+        })?;
+    literal_at(provenance, &activity, PROV_STARTED)
 }
 
 /// The read's `T` in the RFC 3339 UTC shape the store compares (whole seconds, `Z`).
