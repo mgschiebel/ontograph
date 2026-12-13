@@ -249,11 +249,12 @@ fn manifest_capabilities_follow_the_served_tools() {
     assert_eq!(
         disabled.manifest.capabilities,
         ManifestCapabilities {
-            as_of: true,
+            as_of: false,
             trace: true,
             transform: false,
         },
-        "writes are off by default, so transform is not advertised as available"
+        "a capability is true only while its tool is advertised and served: as_of waits for #55, \
+         trace is served, and transform is unavailable while writes are off"
     );
 
     let writes_on = DiscoverConfig {
