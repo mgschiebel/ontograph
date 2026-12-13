@@ -84,6 +84,21 @@
 //! `urn:tg:` interim validity terms). A row whose graph has no binding — or whose quad has no
 //! assertion node — is `Uncited`, naming what is missing: the service refuses rather than
 //! invent a graph/assertor/validity/digest.
+//!
+//! Review blockers (#46), pinned below:
+//!
+//! - **Citation currency.** A quad may carry several assertion nodes. The engine selects the
+//!   one **current at the read time**, not the lexicographically first IRI: a retracted
+//!   assertion never supplies the assertor/validity of a row whose other assertion is current.
+//!   Where more than one assertion is current, selection is deterministic by validity then
+//!   recency. A quad whose every assertion is retracted is not in the current view, so it
+//!   yields no row and no citation.
+//! - **Read time.** `execute` folds at the read's `T`, never at a fixed `9999-12-31`. Future
+//!   assertion and invalidation entries do not apply at the read time. Proposed seam: the
+//!   builder adds either `as_of: Option<String>` to `QueryConfig` (setting `as_of: None` in the
+//!   `config` helper below) or an additive read-time parameter to `execute`; the default means
+//!   "the time of this read" and `Some(T)` pins an as-of read (#18). These tests pin the
+//!   default against a 2000 past entry and a 2999 future entry.
 
 use graph_rag::discover::PolicyMode;
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
@@ -115,6 +130,15 @@ const PROV_ATTRIBUTED_TO: &str = "http://www.w3.org/ns/prov#wasAttributedTo";
 // #32 owns the validity vocabulary; the `urn:tg:` spike terms are the interim stand-ins.
 const TG_VALID_FROM: &str = "urn:tg:validFrom";
 const TG_VALID_TO: &str = "urn:tg:validTo";
+
+// #43 activity vocabulary needed to make an assertion *managed* (and therefore folded) by
+// `transform::current_quads`. Hand-written statements without these stay outside the fold.
+const PROV_ACTIVITY: &str = "http://www.w3.org/ns/prov#Activity";
+const PROV_STARTED: &str = "http://www.w3.org/ns/prov#startedAtTime";
+const PROV_GENERATED_BY: &str = "http://www.w3.org/ns/prov#wasGeneratedBy";
+const PROV_GENERATED: &str = "http://www.w3.org/ns/prov#generated";
+const PROV_INVALIDATED: &str = "http://www.w3.org/ns/prov#invalidated";
+const TG_HEAD_VERSION: &str = "urn:tg:headVersion";
 
 const ASSERTOR: &str = "did:example:pack-authority";
 const VALID_FROM: &str = "2026-12-12T22:00:00Z";
@@ -256,6 +280,77 @@ fn assertion_quads(
         quads.push(Quad::new(statement, node(TG_VALID_TO), literal(to), graph));
     }
     quads
+}
+
+fn prov(subject: &str, predicate: &str, object: Term) -> Quad {
+    Quad::new(node(subject), node(predicate), object, provenance())
+}
+
+fn data_quad(subject: &str, predicate: &str, object: &str) -> Quad {
+    Quad::new(
+        node(subject),
+        node(predicate),
+        Term::NamedNode(node(object)),
+        GraphName::DefaultGraph,
+    )
+}
+
+/// One `prov:Activity` with its `startedAtTime`/`validFrom` interval and the entries it decides.
+/// A creation entry's `since` is `startedAtTime`; a modification entry's is `validFrom`; both use
+/// `headVersion` as the commit order, exactly as `transform::commit` writes them.
+fn activity_quads(
+    activity: &str,
+    at: &str,
+    version: u64,
+    generated: &[&str],
+    invalidated: &[&str],
+) -> Vec<Quad> {
+    let mut quads = vec![
+        prov(activity, RDF_TYPE, Term::NamedNode(node(PROV_ACTIVITY))),
+        prov(activity, PROV_STARTED, literal(at)),
+        prov(activity, TG_VALID_FROM, literal(at)),
+        prov(activity, TG_HEAD_VERSION, literal(&version.to_string())),
+    ];
+    for target in generated {
+        quads.push(prov(
+            activity,
+            PROV_GENERATED,
+            Term::NamedNode(node(target)),
+        ));
+    }
+    for target in invalidated {
+        quads.push(prov(
+            activity,
+            PROV_INVALIDATED,
+            Term::NamedNode(node(target)),
+        ));
+    }
+    quads
+}
+
+/// A managed assertion: its #35 reification plus the activity that created it, so the #43 fold
+/// treats the assertion (and its data quad) as managed rather than passing it through.
+fn created_assertion(
+    data: &Quad,
+    assertion: &str,
+    activity: &str,
+    assertor: &str,
+    at: &str,
+    version: u64,
+) -> Vec<Quad> {
+    let mut quads = assertion_quads(data, assertion, assertor, at, None);
+    quads.push(prov(
+        assertion,
+        PROV_GENERATED_BY,
+        Term::NamedNode(node(activity)),
+    ));
+    quads.extend(activity_quads(activity, at, version, &[assertion], &[]));
+    quads
+}
+
+/// The dated retraction of a managed assertion (`prov:invalidated` on a later activity).
+fn retracted_assertion(assertion: &str, activity: &str, at: &str, version: u64) -> Vec<Quad> {
+    activity_quads(activity, at, version, &[], &[assertion])
 }
 
 /// The fixture pack plus an assertion node for every quad it put in the default graph, so
@@ -853,6 +948,255 @@ fn a_row_whose_quad_has_no_assertion_node_is_refused_not_invented() {
     assert!(
         message.contains(&iri("story-1")) || message.contains(DEFAULT_GRAPH),
         "the refusal must name the uncited quad or its graph: {message}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AC: citation currency. A row cites the assertion that is current at the read
+// time; a retracted assertion never supplies its assertor/validity just because
+// its IRI sorts first.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_row_cites_the_current_assertion_not_the_lexicographically_first() {
+    let store = memory();
+    let quad = Quad::new(
+        node(&iri("story-1")),
+        node(RDF_TYPE),
+        Term::NamedNode(node(&iri("Story"))),
+        GraphName::DefaultGraph,
+    );
+    // A sorts before B, but A was retracted; B is the current assertion.
+    let retracted = "urn:assertion:01JQ8Z0000000000000000A";
+    let current = "urn:assertion:01JQ8Z9999999999999999B";
+    let mut quads = vec![quad.clone()];
+    quads.extend(binding_quads(DEFAULT_GRAPH, &"0".repeat(64)));
+    quads.extend(created_assertion(
+        &quad,
+        retracted,
+        "urn:activity:assert-a",
+        "did:example:retracted",
+        "2020-01-01T00:00:00Z",
+        1,
+    ));
+    quads.extend(created_assertion(
+        &quad,
+        current,
+        "urn:activity:assert-b",
+        "did:example:current",
+        "2020-06-01T00:00:00Z",
+        3,
+    ));
+    quads.extend(retracted_assertion(
+        retracted,
+        "urn:activity:retract-a",
+        "2020-03-01T00:00:00Z",
+        2,
+    ));
+    commit(&store, &quads, "query-citation-currency");
+
+    let result = run(
+        &store,
+        &format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Story }}"),
+        &config(PolicyMode::Lenient),
+    );
+    assert_eq!(
+        result.rows.len(),
+        1,
+        "the quad has exactly one current assertion, so one row"
+    );
+    let citation = &result.rows[0].citation;
+    assert_eq!(
+        citation.assertor, "did:example:current",
+        "the row must cite B's assertor, not the retracted A's (A's IRI sorts first)"
+    );
+    assert_eq!(
+        citation.validity.from.as_deref(),
+        Some("2020-06-01T00:00:00Z"),
+        "the row must cite B's validity, not the retracted A's"
+    );
+    assert_eq!(
+        citation.pack_digest,
+        format!("sha256:{}", "0".repeat(64)),
+        "the graph's #66 digest is still read from the store"
+    );
+}
+
+#[test]
+fn a_row_prefers_the_latest_current_assertion_by_validity_then_recency() {
+    let store = memory();
+    let quad = Quad::new(
+        node(&iri("story-1")),
+        node(RDF_TYPE),
+        Term::NamedNode(node(&iri("Story"))),
+        GraphName::DefaultGraph,
+    );
+    // Both assertions are current; only validity then recency can choose between them,
+    // and both oppose the lexicographic order.
+    let older = "urn:assertion:01JQ8Z0000000000000000A";
+    let newer = "urn:assertion:01JQ8Z9999999999999999B";
+    let mut quads = vec![quad.clone()];
+    quads.extend(binding_quads(DEFAULT_GRAPH, &"0".repeat(64)));
+    quads.extend(created_assertion(
+        &quad,
+        older,
+        "urn:activity:assert-older",
+        "did:example:older",
+        "2020-01-01T00:00:00Z",
+        1,
+    ));
+    quads.extend(created_assertion(
+        &quad,
+        newer,
+        "urn:activity:assert-newer",
+        "did:example:newer",
+        "2020-06-01T00:00:00Z",
+        2,
+    ));
+    commit(&store, &quads, "query-citation-recency");
+
+    let result = run(
+        &store,
+        &format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Story }}"),
+        &config(PolicyMode::Lenient),
+    );
+    assert_eq!(result.rows.len(), 1, "one row for the one current quad");
+    let citation = &result.rows[0].citation;
+    assert_eq!(
+        citation.assertor, "did:example:newer",
+        "among current assertions the later validity/recency wins, not the first IRI"
+    );
+    assert_eq!(
+        citation.validity.from.as_deref(),
+        Some("2020-06-01T00:00:00Z"),
+        "the citation carries the selected assertion's validity"
+    );
+}
+
+#[test]
+fn a_quad_whose_only_assertion_is_retracted_is_not_a_current_row() {
+    let store = memory();
+    let quad = Quad::new(
+        node(&iri("story-1")),
+        node(RDF_TYPE),
+        Term::NamedNode(node(&iri("Story"))),
+        GraphName::DefaultGraph,
+    );
+    let assertion = assertion_iri(0);
+    let mut quads = vec![quad.clone()];
+    quads.extend(binding_quads(DEFAULT_GRAPH, &"0".repeat(64)));
+    quads.extend(created_assertion(
+        &quad,
+        &assertion,
+        "urn:activity:assert-only",
+        ASSERTOR,
+        "2020-01-01T00:00:00Z",
+        1,
+    ));
+    quads.extend(retracted_assertion(
+        &assertion,
+        "urn:activity:retract-only",
+        "2020-03-01T00:00:00Z",
+        2,
+    ));
+    commit(&store, &quads, "query-retracted-only");
+
+    let result = run(
+        &store,
+        &format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Story }}"),
+        &config(PolicyMode::Lenient),
+    );
+    assert!(
+        result.rows.is_empty(),
+        "a quad whose only assertion is retracted is not current: no row, no citation"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AC: read time. `execute` folds at the read's T, so an entry dated after the
+// read does not apply. A fixed `9999-12-31` would make both of these pass early.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_future_assertion_is_not_current_at_the_read_time() {
+    let store = memory();
+    let past = data_quad("urn:ex:past", "urn:ex:p", "urn:ex:o");
+    let future = data_quad("urn:ex:future", "urn:ex:p", "urn:ex:o");
+    let mut quads = vec![past.clone(), future.clone()];
+    quads.extend(binding_quads(DEFAULT_GRAPH, &"0".repeat(64)));
+    quads.extend(created_assertion(
+        &past,
+        "urn:assertion:past",
+        "urn:activity:past",
+        ASSERTOR,
+        "2000-01-01T00:00:00Z",
+        1,
+    ));
+    // Dated centuries ahead of the read (but still before a `9999-12-31` constant).
+    quads.extend(created_assertion(
+        &future,
+        "urn:assertion:future",
+        "urn:activity:future",
+        ASSERTOR,
+        "2999-01-01T00:00:00Z",
+        2,
+    ));
+    commit(&store, &quads, "query-future-assertion");
+
+    let result = run(
+        &store,
+        "SELECT ?s WHERE { ?s <urn:ex:p> ?o }",
+        &config(PolicyMode::Lenient),
+    );
+    assert_eq!(
+        canonical_rows(&result),
+        vec![vec![("s".to_owned(), "urn:ex:past".to_owned())]],
+        "only the assertion whose entry is at or before the read time is current"
+    );
+}
+
+#[test]
+fn a_future_retraction_does_not_apply_at_the_read_time() {
+    let store = memory();
+    let quad = data_quad("urn:ex:current", "urn:ex:p", "urn:ex:o");
+    let assertion = "urn:assertion:current";
+    let mut quads = vec![quad.clone()];
+    quads.extend(binding_quads(DEFAULT_GRAPH, &"0".repeat(64)));
+    quads.extend(created_assertion(
+        &quad,
+        assertion,
+        "urn:activity:assert-current",
+        ASSERTOR,
+        "2000-01-01T00:00:00Z",
+        1,
+    ));
+    // A retraction dated after the read must not hide the current row.
+    quads.extend(retracted_assertion(
+        assertion,
+        "urn:activity:retract-later",
+        "2999-01-01T00:00:00Z",
+        2,
+    ));
+    commit(&store, &quads, "query-future-retraction");
+
+    let result = run(
+        &store,
+        "SELECT ?s WHERE { ?s <urn:ex:p> ?o }",
+        &config(PolicyMode::Lenient),
+    );
+    assert_eq!(
+        canonical_rows(&result),
+        vec![vec![("s".to_owned(), "urn:ex:current".to_owned())]],
+        "a retraction dated after the read time is not yet applicable"
+    );
+    assert_eq!(
+        result.rows[0].citation.assertor, ASSERTOR,
+        "the row still cites the assertion that is current now"
+    );
+    assert_eq!(
+        result.rows[0].citation.validity.from.as_deref(),
+        Some("2000-01-01T00:00:00Z"),
+        "the citation validity is the current assertion's, not the future retraction's"
     );
 }
 
