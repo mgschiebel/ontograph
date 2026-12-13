@@ -4,8 +4,9 @@
 //! What these tests lock down, and nothing more:
 //! - an install whose pack carries no SHACL shapes reports **unvalidated**, in the typed
 //!   discover manifest, on the `server/discover` wire, and in the install report;
-//! - an install that does hold a `sh:NodeShape` is not reported as unvalidated (the disclosure is
-//!   derived, not hardcoded);
+//! - an install that does hold a `sh:NodeShape` is still not claimed validated: a shape triple is
+//!   not a validation result, and the store is writable, so the disclosure cannot be flipped by
+//!   asserting one (#44 owns the eventual validated state);
 //! - the strict/lenient undeclared-predicate policy is visible in discover and enforced in query:
 //!   strict refuses and names the term, lenient answers and flags it;
 //! - write mode and the `as_of`/`trace`/`transform` capabilities are reported honestly on both
@@ -161,19 +162,42 @@ fn no_shapes_install_is_unvalidated_in_discover() {
 }
 
 #[test]
-fn an_installed_shape_marks_the_install_validated() {
-    let result = discover(&installed_store_with_a_shape(), &config(PolicyMode::Strict))
-        .expect("an installed graph discovers");
+fn an_installed_shape_is_not_claimed_validated() {
+    let store = installed_store_with_a_shape();
+    let installed = config(PolicyMode::Strict);
+    let discovered = discover(&store, &installed).expect("an installed graph discovers");
+    let report = install_report(&store, &installed).expect("an install report is produced");
 
     assert_eq!(
-        result.manifest.validation,
-        Validation::Validated,
-        "the disclosure is derived from the installed shapes, not hardcoded to unvalidated"
-    );
-    assert_ne!(
-        result.manifest.validation,
+        discovered.manifest.validation,
         Validation::Unvalidated,
-        "an install that holds a sh:NodeShape is not a shape-less install"
+        "a bare sh:NodeShape quad is not a validation result (#44), so discover must not claim \
+         the graph was checked"
+    );
+    assert_eq!(
+        report.validation,
+        Validation::Unvalidated,
+        "the install report must not claim validation from the presence of a shape triple"
+    );
+
+    let mut output = Vec::new();
+    transport::serve(
+        &store,
+        &installed,
+        discover_request().as_bytes(),
+        &mut output,
+    )
+    .expect("the server answers one discover frame");
+    let reply: Value = serde_json::from_slice(&output).expect("the reply is one JSON document");
+    let manifest = &reply["result"]["_meta"]["graph-rag/manifest"];
+    let wire = manifest.to_string().to_lowercase();
+    assert!(
+        wire.contains("unvalidated"),
+        "the wire manifest must say the graph is unvalidated: {manifest}"
+    );
+    assert!(
+        !wire.contains("\"validated\":true") && !wire.contains("\"validated\": true"),
+        "the wire manifest must not claim validation on a shape triple alone: {manifest}"
     );
 }
 
