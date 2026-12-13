@@ -17,16 +17,17 @@
 //! current_quads(store: &S, at: &str) -> Result<Vec<Quad>, TransformError>  // #35 as-of rule
 //! ```
 //!
-//! **Per-entry since/until.** The settled #35 reversibility extension makes each modification an
-//! immutable dated entry. A transform that retracts or reinstates an existing assertion is that
-//! modification's entry: the entry is applicable when `valid_from <= T` and (`valid_to` is absent
-//! or `T < valid_to`), and `valid_to` is recorded on its activity. The latest applicable entry by
-//! `(valid_from, commit order)` decides: `generated` is current, `invalidated` stale. A lapsed
-//! entry stops applying, so the previous entry decides again — no reverse transform required.
-//! On an assertion-creating transform the same fields are the assertion's **truth** interval;
-//! they are recorded on the creating activity and are never read as the creation entry's since
-//! (that is `at`). The two intervals stay separate: a retraction never rewrites the assertion's
-//! validity and the assertion's validity never dates the modification.
+//! **Per-entry record time.** The settled #35 reversibility extension makes each modification an
+//! immutable entry dated by its record time, the activity's `at` (`prov:startedAtTime`). A
+//! transform that retracts or reinstates an existing assertion is that modification's entry: it is
+//! applicable from `at` onward, and any `valid_from`/`valid_to` copied onto the activity is record
+//! metadata, never its applicability. The latest applicable entry by `(at, commit order)` decides:
+//! `generated` is current, `invalidated` stale. An entry never lapses on its own, so undoing a
+//! retraction requires the reverse transform.
+//! On an assertion-creating transform `valid_from`/`valid_to` are the assertion's **truth**
+//! interval; they are recorded on the creating activity and never date the creation entry (that is
+//! `at`). The two intervals stay separate: a retraction never rewrites the assertion's validity
+//! and the assertion's validity never dates the modification.
 //!
 //! **Provenance trust.** `current_quads` reads statement records and activities only from
 //! `urn:graph:provenance`. A user quad in a data graph typed `rdf:Statement` or `prov:Activity`,
@@ -1244,10 +1245,10 @@ fn the_record_chain_and_the_current_state_survive_reopen_on_redb() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// ---------------------------------------------------------------- #43 review: per-entry intervals
+// ---------------------------------------------------------------- #43 review: per-entry record time
 
 #[test]
-fn a_modification_entry_carries_its_own_since_and_until_and_current_reads_use_them() {
+fn a_modification_entry_is_dated_by_record_time_not_the_activitys_validity_copy() {
     let store = MemoryStore::open(Path::new(".")).expect("memory store opens");
     let quads = [data()];
     let asserted = commit(
@@ -1281,12 +1282,12 @@ fn a_modification_entry_carries_its_own_since_and_until_and_current_reads_use_th
     assert_eq!(
         value(&view, &retracted.activity, TG_VALID_FROM),
         Some(dt(T0_30)),
-        "the modification entry records its own since, not the assertion's validFrom"
+        "the activity records the validFrom copy as metadata; applicability still comes from at"
     );
     assert_eq!(
         value(&view, &retracted.activity, TG_VALID_TO),
         Some(dt(T2)),
-        "the modification entry records its own until"
+        "the activity records the validTo copy as metadata, not an entry end"
     );
     assert_eq!(
         value(&view, &asserted.activity, TG_VALID_TO),
@@ -1296,7 +1297,7 @@ fn a_modification_entry_carries_its_own_since_and_until_and_current_reads_use_th
     assert_eq!(
         value(&view, &statement, TG_VALID_TO),
         None,
-        "the entry interval is written on the entry, not on the assertion"
+        "the activity's truth-interval copy is not written on the assertion"
     );
 
     let current = |at: &str| {
@@ -1306,33 +1307,33 @@ fn a_modification_entry_carries_its_own_since_and_until_and_current_reads_use_th
     };
     assert!(
         current(T0),
-        "before the retraction entry starts, the assertion is current"
+        "before the retraction's record time, the assertion is current"
     );
     assert!(
-        !current(T0_30),
-        "the entry's own since starts the retraction, before its commit time"
+        current(T0_30),
+        "a validFrom copy earlier than the record time does not apply the retraction"
     );
     assert!(
         !current(T1_30),
-        "inside the closed entry interval the assertion is stale"
+        "the retraction applies from its record time (at = T1)"
     );
     assert!(
-        current(T2),
-        "at the entry's until the entry has lapsed: current again"
+        !current(T2),
+        "the activity's validTo copy does not end the entry's applicability"
     );
     assert!(
-        current(T2_30),
-        "after the entry lapses the assertion is current without a reverse"
+        !current(T2_30),
+        "past the validTo copy the retraction still applies: no reverse transform was written"
     );
 
     assert_eq!(
         activities(&view).len(),
         2,
-        "no reverse activity was needed to bring the assertion back"
+        "no reverse activity was written, so the retraction remains in effect"
     );
     assert!(
         view.iter().any(|q| q == &quads[0]),
-        "the lapsed retraction still never deletes the data quad"
+        "the still-applicable retraction never deletes the data quad"
     );
 }
 
@@ -1381,7 +1382,7 @@ fn the_assertion_truth_interval_does_not_set_the_creation_entry_date() {
 }
 
 #[test]
-fn entries_with_different_intervals_resolve_as_of_before_and_after_each_entry() {
+fn entries_resolve_as_of_by_record_time_not_the_activitys_validity_copy() {
     let store = MemoryStore::open(Path::new(".")).expect("memory store opens");
     let quads = [data()];
     let asserted = commit(
@@ -1436,25 +1437,28 @@ fn entries_with_different_intervals_resolve_as_of_before_and_after_each_entry() 
             .contains(&quads[0])
     };
     assert!(current(T0_30), "only the creation entry applies");
-    assert!(!current(T1_30), "the retraction entry applies until T3");
     assert!(
-        current(T2),
-        "the reverse entry, later since, applies from T2"
+        !current(T1_30),
+        "the retraction applies from its record time T1; its validTo copy T3 does not end it"
     );
     assert!(
-        !current(T2_30),
-        "the reverse entry has lapsed while the retraction entry still applies"
+        current(T2),
+        "the reverse entry's record time T2 is later, so it applies from T2"
+    );
+    assert!(
+        current(T2_30),
+        "the reverse entry's validTo copy does not end it: still current at T2_30"
     );
     assert!(
         current(T3_30),
-        "the retraction entry has lapsed too: the creation entry decides again"
+        "the reverse entry remains applicable past the retraction's validTo: current at T3_30"
     );
 
     let view = snapshot_quads(&store);
     assert_eq!(
         activities(&view).len(),
         3,
-        "each interval belongs to its own immutable entry"
+        "each entry stays immutable, dated by its own record time"
     );
 }
 
