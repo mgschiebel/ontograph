@@ -120,9 +120,23 @@ record lifetime.
 _Avoid_: TTL, expiry, timestamp
 
 **Retraction**:
-Ending an **assertion**'s validity by adding a retraction annotation; the assertion and its data quad
-remain.
+Ending an **assertion**'s validity by adding a retraction **modification annotation**; the assertion and
+its data quad remain.
 _Avoid_: deletion, mutation
+
+**Modification annotation**:
+A dated **Transform** activity that asserts, retracts or reverses an **assertion**; entries are
+immutable, and the current state is the latest applicable entry at the read time.
+_Avoid_: edit, patch, undo record
+
+**Reverse**:
+A **modification annotation** that re-asserts a retracted **assertion**; an addition, never a deletion.
+_Avoid_: undo, revert
+
+**Current**:
+An **assertion** whose latest applicable **modification annotation** at the read time is an assert or
+reverse, not a retraction.
+_Avoid_: live, active
 
 **Commit version**:
 An immutable snapshot identifier; a read may pin one, so it cannot observe half a commit.
