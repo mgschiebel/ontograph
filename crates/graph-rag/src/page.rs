@@ -101,13 +101,20 @@ impl PageStore {
         }
     }
 
-    /// Page 1 of one complete facts result. Mints a handle only when it does not fit one page.
+    /// Page 1 of one complete result. Mints a handle only when it does not fit one page.
     pub fn first(
         &mut self,
         response: ToolResponse,
         now_seconds: u64,
     ) -> Result<ToolResponse, PageError> {
-        self.first_span(response, now_seconds, Span::Facts)
+        // A result with no facts and a path is `trace`'s path result; paging it as facts would
+        // return a complete page with nothing on it.
+        let span = if response.facts.is_empty() && !response.path.is_empty() {
+            Span::Path
+        } else {
+            Span::Facts
+        };
+        self.first_span(response, now_seconds, span)
     }
 
     /// Page 1 of one complete path result: `path` and its parallel `citations` page together.
@@ -283,13 +290,13 @@ fn page(
     let (facts, path, citations) = match span {
         Span::Facts => (
             full.facts[offset..offset + count].to_vec(),
-            // A facts page pages facts only: carrying the result's path would pay for it twice.
-            Vec::new(),
+            // Only the span is scoped; the off-span vector passes through as the producer
+            // supplied it.
+            full.path.clone(),
             citations_for(&full.citations, full.facts.len(), offset, count),
         ),
         Span::Path => (
-            // A path page pages the path only; `trace` results carry no facts.
-            Vec::new(),
+            full.facts.clone(),
             full.path[offset..offset + count].to_vec(),
             citations_for(&full.citations, full.path.len(), offset, count),
         ),
@@ -325,8 +332,9 @@ fn page(
 
 /// The citations of the entries this page returns, when they are parallel to the span.
 ///
-/// shortcut: a non-parallel citation array cannot be paired with a page's entries, so it is kept
-/// whole; pair or refuse it once a tool ships facts whose citations differ in length.
+/// A non-parallel array is kept whole. That shape is settled, not pending: `describe` emits one
+/// fact per instance while its citations split per `(graph, extractionTrust)` (ADR-0005 item 5),
+/// so the citations are deliberately not parallel to the facts and stay whole when paged.
 fn citations_for(
     citations: &[Citation],
     entries: usize,
