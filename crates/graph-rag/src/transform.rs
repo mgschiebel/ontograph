@@ -54,7 +54,8 @@ pub struct Transform<'a> {
     pub client_id: &'a str,
     pub expected_head: Option<u64>,
     pub policy: &'a str,
-    /// `prov:startedAtTime`; also the `since` of every generated/invalidated entry.
+    /// `prov:startedAtTime`; creation entries use it as `since`; modification entries use
+    /// `valid_from`/`valid_to` as their entry interval.
     pub at: &'a str,
     pub valid_from: &'a str,
     pub valid_to: Option<&'a str>,

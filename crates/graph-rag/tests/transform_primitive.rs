@@ -39,7 +39,7 @@
 //! The adapter is generic over [`Store`]; nothing here names redb or its internals.
 //!
 //! **Explicit delegation.** `kill -9` durability and no-partial-state are owned by the store
-//! substrate (#27 `Durability::Immediate`, its seven crash points, `validate()` clean; #30's
+//! substrate (#27 `Durability::Immediate`, `validate()` clean; #30's seven crash points and
 //! atomicity gate), not by this service seam. What this suite pins is the seam precondition:
 //! exactly one `commit_transform` call per transform, nothing reaching the store before policy
 //! allows it, no use of the store's retract parameter, and a failed CAS/duplicate leaving the head
