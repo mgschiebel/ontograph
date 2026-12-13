@@ -183,6 +183,17 @@ impl ToolHandler for TransformTool<'_> {
         }
         let arguments: TransformArguments = serde_json::from_value(raw)
             .map_err(|error| ToolError(format!("transform arguments: {error}")))?;
+        // `policy` is free-form JSON; only the settled values may reach the hook. Anything else
+        // (`quarantine` is §8 fog, a typo is not `warn`) is an agent-correctable refusal.
+        if !matches!(arguments.policy.as_str(), "fail" | "warn") {
+            return Ok(refusal_response(
+                Some(format!(
+                    "unsupported policy {:?}: use \"fail\" or \"warn\"",
+                    arguments.policy
+                )),
+                Vec::new(),
+            ));
+        }
 
         let assert: Vec<Quad> = arguments
             .assert

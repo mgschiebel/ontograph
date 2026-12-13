@@ -19,6 +19,8 @@ pub enum PolicyOutcome {
     Allow,
     Warn(Vec<Violation>),
     Reject(Vec<Violation>),
+    /// The hook could not read its validation input; the transform must not commit.
+    Fault(String),
 }
 
 impl PolicyOutcome {
@@ -56,9 +58,10 @@ impl<'a> DeclaredTerms<'a> {
 
 impl PolicyHook for DeclaredTerms<'_> {
     fn check(&self, request: &TransformRequest<'_>) -> PolicyOutcome {
-        // A store fault is the commit's to report; it is not a policy verdict.
-        let Ok(quads) = self.store.snapshot().and_then(|snapshot| snapshot.quads()) else {
-            return PolicyOutcome::Allow;
+        // The trust boundary fails closed: an unreadable validation input is never an allow.
+        let quads = match self.store.snapshot().and_then(|snapshot| snapshot.quads()) {
+            Ok(quads) => quads,
+            Err(error) => return PolicyOutcome::Fault(error.to_string()),
         };
         let declared = query::declarations(&quads);
         let mut violations = Vec::new();

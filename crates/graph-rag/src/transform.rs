@@ -107,6 +107,9 @@ pub fn commit<S: Store + ?Sized>(
     };
     let violations = match policy.check(&checked) {
         PolicyOutcome::Reject(violations) => return Err(TransformError::Rejected(violations)),
+        PolicyOutcome::Fault(detail) => {
+            return Err(TransformError::Store(StoreError::Backend(detail)));
+        }
         PolicyOutcome::Allow => Vec::new(),
         PolicyOutcome::Warn(violations) => violations,
     };
