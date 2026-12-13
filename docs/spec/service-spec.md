@@ -145,10 +145,23 @@ an assertor and validity on every edge; **executable ≠ requirement-bearing**, 
 requirement only when an assertor says so (#1, #19, #24). No interchange format carries link
 staleness, so staleness is structural in this service, not a file convention (#23, #24).
 
-Exact IRIs and shapes for the three minted terms (including approval) are not settled by #6; #30
-implements `urn:tg:validFrom`, `urn:tg:validTo`, `urn:tg:policy`, `urn:tg:clientId`,
-`urn:tg:baseVersion` and `urn:tg:headVersion` on the Transform record. The service vocabulary
-namespace/version and the approval shape are `UNRESOLVED` (see §8).
+**Service vocabulary (settled, #32, ADR-0005).** One namespace, `urn:tg:`, unversioned; a breaking
+change adds `urn:tg:v2:` terms alongside rather than retracting these. Exactly the three minted
+terms of §2.2, and no more; #30's Transform fields (`urn:tg:policy`, `urn:tg:clientId`,
+`urn:tg:baseVersion`, `urn:tg:headVersion`) sit in the same namespace but are record fields, not
+semantic terms.
+
+| Term | IRI(s) | Shape |
+|---|---|---|
+| Validity | `urn:tg:validFrom`, `urn:tg:validTo` | `xsd:dateTime` literals **on the assertion statement** (`urn:assertion:<ULID>`); the Transform activity keeps record lifetime only. An absent `validTo` means open-ended |
+| Approval | `urn:tg:approves` | Its own assertion in `urn:graph:provenance` whose object is the approved **assertion IRI**, carrying the asserting actor (`prov:wasAttributedTo`) and a dated validity interval; separable from the approved record and independently retractable |
+| Extraction trust | `urn:tg:extractionTrust` | One literal on the assertion, closed vocabulary `"curated"` / `"machine-extracted"`; pack data defaults to `curated`; the envelope's `extractionTrust` carries the same value per fact |
+
+Validation criterion: every managed assertion carries exactly one `urn:tg:validFrom`
+(`xsd:dateTime`), at most one `urn:tg:validTo` not earlier than `validFrom`, and exactly one
+`urn:tg:extractionTrust` from the closed pair; every `urn:tg:approves` object resolves to an existing
+assertion IRI. Violations are policy violations (#54) and, where shapes are supplied, validation
+failures (#44).
 
 ### 2.4 The graph is the artefact
 
@@ -349,8 +362,8 @@ is a build improvement, not a decision (#30).
 - **Quads**, with named graphs (#20, #30).
 - **Provenance graph** `urn:graph:provenance` holds Transform activities; view data is the default
   graph in #30, and named-graph views are not yet implemented (#30).
-- **Service-minted terms**: approval, validity, extraction trust (#6). Their IRIs and shapes are
-  `UNRESOLVED`; #30 fixes only the `urn:tg:` Transform fields above.
+- **Service-minted terms**: approval, validity, extraction trust (#6); IRIs and shapes settled by
+  #32 (§2.3, ADR-0005).
 - **Pack digest** recorded on every ingested graph (#28).
 - **Skolemised blank nodes**; permanent, string-compared IRIs (#20, #22).
 
@@ -516,7 +529,7 @@ forces it; none blocks §§1–3.
 |---|---|---|---|
 | 1 | **Assertion-identity encoding:** RDF 1.1 reification (stable, extra triples) vs RDF 1.2 triple terms (draft, compact, quad-API only) | #30 caveat; map fog; #7 vs #30 | Before implementing the Transform record or `trace`. Must support the trace query shape and, if SPARQL is exposed, not depend on the quoted-triple gap. |
 | 2 | **SPARQL quoted-triple gap:** constant triple term returns zero rows in SPARQL object position on this build; resolve it or make `trace` bypass SPARQL | #30 | If `query` exposes SPARQL over provenance, or `trace` is built on SPARQL. |
-| 3 | **Service vocabulary IRIs/shapes:** namespace/version, and the exact predicates/shapes for approval, validity and extraction trust | #6 names the terms; #30 fixes only `urn:tg:` Transform fields | Before the first Transform/approval write. `UNRESOLVED` today. |
+| 3 | ~~**Service vocabulary IRIs/shapes**~~ **Decided (#32, ADR-0005):** `urn:tg:` unversioned; validity `urn:tg:validFrom`/`validTo` on the assertion statement; approval is its own `urn:tg:approves` assertion; extraction trust is a literal on the assertion, `"curated"`/`"machine-extracted"` | #6, #30 | Settled 2026-12-13 |
 | 4 | **Named-graph assertion identity and whole-dataset as-of** after restart: one graph term per assertion in the record; replay/history table vs in-process snapshot | #30 limits; #27 R6 limits | When the fixture uses named graphs, or `as_of` must survive a restart. |
 | 5 | **Full SHACL / quarantine semantics:** a real SHACL engine or a documented subset; what `quarantine` commits; policy selection per installation | #18, #30 | Before `validate`/`transform` ships to an installer with shapes. |
 | 6 | **Pack refusal semantics:** a listed refusal is "loadable with a caveat" vs "incomplete"; is an unused refusal entry an error? | #29 surprise; #6 | Before the pack loader is declared production-ready. |
