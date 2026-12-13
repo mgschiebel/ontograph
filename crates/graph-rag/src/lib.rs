@@ -9,6 +9,7 @@ pub mod model {
 
 pub mod describe;
 pub mod discover;
+pub mod explain;
 pub mod http;
 pub mod install;
 pub mod oauth;

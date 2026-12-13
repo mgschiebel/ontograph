@@ -4,6 +4,7 @@
 
 use crate::describe;
 use crate::discover::{PolicyMode, WritePolicy};
+use crate::explain;
 use crate::model::{GraphName, Literal, NamedNode, Quad, Term};
 use crate::page::{PageError, PageStore};
 use crate::policy::DeclaredTerms;
@@ -59,9 +60,9 @@ impl<'a> ToolRegistry<'a> {
     }
 }
 
-/// The tools this slice serves: `query`, `describe` and `trace` (service spec §3.2). `pages` is
-/// the server's one page store, shared by every transport so a handle minted on one connection can
-/// be followed on the next (§3.4).
+/// The tools this slice serves: `query`, `describe`, `trace` and `explain` (service spec §3.2).
+/// `pages` is the server's one page store, shared by every transport so a handle minted on one
+/// connection can be followed on the next (§3.4).
 pub fn service_registry<'a>(
     store: &'a (dyn Store + Send + Sync),
     mode: PolicyMode,
@@ -72,6 +73,7 @@ pub fn service_registry<'a>(
     registry.register(QueryTool { store, mode, pages });
     registry.register(DescribeTool { store });
     registry.register(TraceTool { store, pages });
+    registry.register(ExplainTool { store });
     registry.register(TransformTool { store, mode, writes });
     registry
 }
@@ -208,6 +210,38 @@ impl ToolHandler for TraceTool<'_> {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .first_path(response, now_seconds())
                 .or_else(page_failure),
+            Err(error) => query_failure(error),
+        }
+    }
+}
+
+/// `explain` takes `{"iri": "<iri>"}` for a node or assertion, or `{"from": "<iri>"}` for a path
+/// (service spec §3.2, #59).
+struct ExplainTool<'a> {
+    store: &'a (dyn Store + Send + Sync),
+}
+
+#[derive(serde::Deserialize)]
+struct ExplainArguments {
+    #[serde(default)]
+    iri: Option<String>,
+    #[serde(default)]
+    from: Option<String>,
+}
+
+impl ToolHandler for ExplainTool<'_> {
+    fn name(&self) -> &'static str {
+        "explain"
+    }
+
+    fn handle(&self, request: &ToolRequest) -> Result<ToolResponse, ToolError> {
+        let arguments: ExplainArguments = arguments(request)?;
+        match explain::explain(
+            self.store,
+            arguments.iri.as_deref(),
+            arguments.from.as_deref(),
+        ) {
+            Ok(response) => Ok(response),
             Err(error) => query_failure(error),
         }
     }
