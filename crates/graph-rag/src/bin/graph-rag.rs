@@ -5,7 +5,7 @@
 
 use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
 use graph_rag::store::{RedbStore, Store};
-use graph_rag::{http, install, transport};
+use graph_rag::{http, install, pack, transport};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
@@ -76,7 +76,7 @@ fn finish(result: Result<(), Box<dyn std::error::Error>>) -> ExitCode {
 
 fn run_server(path: &Path, address: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let store = RedbStore::open(path)?;
-    let config = config_for(path);
+    let config = config_for(&store, path)?;
     match address {
         Some(address) => {
             // No TLS and no auth yet: bind loopback only so the listener cannot be exposed.
@@ -93,24 +93,39 @@ fn run_server(path: &Path, address: Option<&str>) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
-/// The installed pack's identity from the store sidecar; an un-installed store says so explicitly
-/// instead of claiming a fake pack identity (#76).
-fn config_for(path: &Path) -> DiscoverConfig {
-    let pack = match install::stored_record(path) {
-        Some(record) => PackIdentity {
-            id: record.id,
-            version: record.version,
-            digest: record.digest,
+/// The installed pack's identity: the #66 binding is the digest authority, the sidecar supplies
+/// `id`/`version`, and a disagreement is an explicit mismatch rather than a published digest
+/// (#76). An un-installed store says so instead of claiming a fake pack identity.
+fn config_for(
+    store: &RedbStore,
+    path: &Path,
+) -> Result<DiscoverConfig, Box<dyn std::error::Error>> {
+    let binding = pack::stored_pack_digest(store)?.map(|hex| format!("sha256:{hex}"));
+    let record = install::stored_record(path);
+    let pack = match (binding, record) {
+        (Some(binding), Some(record)) if record.digest != binding => PackIdentity {
+            id: "mismatch".to_owned(),
+            version: "mismatch".to_owned(),
+            digest: "sha256:mismatch".to_owned(),
         },
-        None => PackIdentity {
+        (Some(binding), record) => PackIdentity {
+            id: record
+                .as_ref()
+                .map_or_else(|| "unconfigured".to_owned(), |record| record.id.clone()),
+            version: record
+                .as_ref()
+                .map_or_else(|| "unconfigured".to_owned(), |record| record.version.clone()),
+            digest: binding,
+        },
+        (None, _) => PackIdentity {
             id: "unconfigured".to_owned(),
             version: "unconfigured".to_owned(),
             digest: "sha256:unconfigured".to_owned(),
         },
     };
-    DiscoverConfig {
+    Ok(DiscoverConfig {
         pack,
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Strict,
-    }
+    })
 }

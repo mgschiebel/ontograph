@@ -444,8 +444,10 @@ fn binding_quads(digest: &str) -> [Quad; 7] {
     ]
 }
 
-/// The digest already bound to the default graph in `urn:graph:provenance`, if any.
-fn stored_pack_digest<S: Store>(store: &S) -> Result<Option<String>, PackError> {
+/// The digest already bound to the default graph in `urn:graph:provenance`, if any. The #66
+/// binding is the digest authority (#76), so the server reads its pack digest here rather than
+/// trusting the install sidecar.
+pub fn stored_pack_digest<S: Store>(store: &S) -> Result<Option<String>, PackError> {
     let subject = oxrdf::NamedOrBlankNode::NamedNode(named(DEFAULT_GRAPH));
     let provenance = GraphName::NamedNode(named(PROVENANCE_GRAPH));
     let mut digest: Option<String> = None;
