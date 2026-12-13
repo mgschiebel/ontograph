@@ -21,6 +21,17 @@ pub const MANIFEST_KEY: &str = "graph-rag/manifest";
 const DISCOVER_TTL_MS: u64 = 60_000;
 
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+const SH_NODE_SHAPE: &str = "http://www.w3.org/ns/shacl#NodeShape";
+
+/// Whether the install carries SHACL shapes (service spec §4.4). Shapes are deployment data,
+/// not configuration: the disclosure is derived from the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Validation {
+    /// No SHACL shapes are installed, so nothing checks the graph.
+    Unvalidated,
+    /// SHACL shapes are installed; the graph is subject to them.
+    Validated,
+}
 
 /// Deployment-supplied pack identity; the loader (#41) supplies the real values.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +124,7 @@ pub struct DiscoverManifest {
     pub limits: ManifestLimits,
     pub policies: ManifestPolicies,
     pub capabilities: ManifestCapabilities,
+    pub validation: Validation,
 }
 
 /// Deployment inputs the caller owns; the service derives everything else.
@@ -183,7 +195,8 @@ kept.";
 /// # Errors
 /// Propagates the store error when no snapshot can be read.
 pub fn discover(store: &dyn Store, config: &DiscoverConfig) -> Result<DiscoverResult, StoreError> {
-    let counts = counts_from(&store.snapshot()?.quads()?);
+    let quads = store.snapshot()?.quads()?;
+    let counts = counts_from(&quads);
     let writes_enabled = config.writes == WritePolicy::Enabled;
     Ok(DiscoverResult {
         supported_versions: SUPPORTED_VERSIONS
@@ -216,8 +229,21 @@ pub fn discover(store: &dyn Store, config: &DiscoverConfig) -> Result<DiscoverRe
                 trace: true,
                 transform: writes_enabled,
             },
+            validation: validation_from(&quads),
         },
     })
+}
+
+fn validation_from(quads: &[Quad]) -> Validation {
+    let has_shapes = quads.iter().any(|quad| {
+        quad.predicate.as_str() == RDF_TYPE
+            && matches!(&quad.object, Term::NamedNode(node) if node.as_str() == SH_NODE_SHAPE)
+    });
+    if has_shapes {
+        Validation::Validated
+    } else {
+        Validation::Unvalidated
+    }
 }
 
 fn counts_from(quads: &[Quad]) -> PackCounts {
