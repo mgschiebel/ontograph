@@ -1,20 +1,57 @@
-//! Machine-readable install report (service spec §4.4, tickets #64/#50): the disclosure half of
-//! an install. It is derived from the same discover pass the server publishes, so the report and
-//! `server/discover` cannot disagree.
+//! First-run install, rollback and the machine-readable install report (service spec §2.2, §3.5,
+//! §6.2; tickets #64/#50; ADR-0002, ADR-0005).
+//!
+//! The install runs the #41 loader against a **fresh** store, so a failed or refused load never
+//! touches the live graph: build-validate-swap, previous snapshot kept beside the store, never in
+//! place. The report is derived from the same discover pass the server publishes, so it cannot
+//! disagree with `server/discover`.
 
 use crate::discover::{
-    self, DiscoverConfig, ManifestCapabilities, ManifestPolicies, PackIdentity, Validation,
+    self, DiscoverConfig, ManifestCapabilities, ManifestPolicies, PackCounts, PackIdentity,
+    PolicyMode, Validation, WritePolicy,
 };
-use crate::store::{Store, StoreError};
+use crate::pack::load_pack;
+use crate::store::{RedbStore, Store, StoreError};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Sidecar in the store directory: the pack identity the #66 binding does not carry.
+const RECORD_FILE: &str = "pack.json";
+const DEFAULT_GRAPH: &str = "urn:graph:default";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub iri: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackRecord {
+    pub id: String,
+    pub version: String,
+    pub digest: String,
+    #[serde(default)]
+    pub entries: Vec<String>,
+    #[serde(default)]
+    pub refusals: Vec<Refusal>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallReport {
     pub pack: PackIdentity,
+    pub counts: PackCounts,
     pub validation: Validation,
     pub policies: ManifestPolicies,
     pub capabilities: ManifestCapabilities,
+    pub refusals: Vec<Refusal>,
 }
 
+/// The disclosure half of an install: derived from the same pass `server/discover` publishes.
+///
 /// # Errors
 /// Propagates the store error when no snapshot can be read.
 pub fn install_report(
@@ -24,8 +61,241 @@ pub fn install_report(
     let manifest = discover::discover(store, config)?.manifest;
     Ok(InstallReport {
         pack: manifest.pack,
+        counts: manifest.counts,
         validation: manifest.validation,
         policies: manifest.policies,
         capabilities: manifest.capabilities,
+        refusals: Vec::new(),
     })
+}
+
+/// One machine-readable report object: pack identity, counts, validation state and refusals.
+pub fn report_json(report: &InstallReport) -> Value {
+    json!({
+        "pack": {
+            "id": report.pack.id,
+            "version": report.pack.version,
+            "digest": report.pack.digest,
+        },
+        "counts": {
+            "classes": report.counts.classes,
+            "properties": report.counts.properties,
+            "nodes": report.counts.nodes,
+            "edges": report.counts.edges,
+        },
+        "validation": match report.validation {
+            Validation::Unvalidated => "unvalidated",
+            Validation::Validated => "validated",
+        },
+        "refusals": report.refusals,
+    })
+}
+
+/// The installed pack identity, if this store was created by `install`.
+pub fn stored_record(store_dir: &Path) -> Option<PackRecord> {
+    let bytes = fs::read(store_dir.join(RECORD_FILE)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Install `pack_dir` into `store_dir` from a fresh staging store, keeping the previous snapshot.
+///
+/// # Errors
+/// Any pack verification refusal, store failure, or a different digest for the same graph.
+pub fn install(
+    store_dir: &Path,
+    pack_dir: &Path,
+) -> Result<InstallReport, Box<dyn std::error::Error>> {
+    let (record, manifest_digest) = read_manifest(pack_dir)?;
+    let config = config_for(&record);
+
+    if store_dir.exists()
+        && let Some(existing) = stored_record(store_dir)
+    {
+        if existing.digest == record.digest {
+            // Idempotent: the loader still verifies every pin, then sees the same binding and
+            // commits nothing.
+            let store = RedbStore::open(store_dir)?;
+            load_pack(pack_dir, &store)?;
+            let mut report = install_report(&store, &config)?;
+            report.refusals = existing.refusals;
+            return Ok(report);
+        }
+        if existing.entries == record.entries {
+            return Err(format!(
+                "refused rebind of <{DEFAULT_GRAPH}>: installed pack {} {} ({}) would be replaced \
+                 by {} {} ({}); a different digest for the same graph requires migration, not install",
+                existing.id,
+                existing.version,
+                existing.digest,
+                record.id,
+                record.version,
+                record.digest,
+            )
+            .into());
+        }
+    }
+
+    let staging = sibling(store_dir, &format!(".installing-{}", std::process::id()))?;
+    let _ = fs::remove_dir_all(&staging);
+    let outcome = stage_and_swap(
+        store_dir,
+        &staging,
+        pack_dir,
+        &manifest_digest,
+        &record,
+        &config,
+    );
+    if outcome.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    outcome
+}
+
+/// Restore the snapshot kept beside the store by the most recent install.
+///
+/// # Errors
+/// No previous snapshot, or the swap failed.
+pub fn rollback(store_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let previous = sibling(store_dir, ".previous")?;
+    if !previous.exists() {
+        return Err(format!("no previous snapshot at {}", previous.display()).into());
+    }
+    let discarded = sibling(store_dir, &format!(".rollback-{}", std::process::id()))?;
+    let _ = fs::remove_dir_all(&discarded);
+    if store_dir.exists() {
+        fs::rename(store_dir, &discarded)?;
+    }
+    if let Err(error) = fs::rename(&previous, store_dir) {
+        if !store_dir.exists() && discarded.exists() {
+            let _ = fs::rename(&discarded, store_dir);
+        }
+        return Err(error.into());
+    }
+    let _ = fs::remove_dir_all(&discarded);
+    Ok(())
+}
+
+fn stage_and_swap(
+    store_dir: &Path,
+    staging: &Path,
+    pack_dir: &Path,
+    manifest_digest: &str,
+    record: &PackRecord,
+    config: &DiscoverConfig,
+) -> Result<InstallReport, Box<dyn std::error::Error>> {
+    let report = {
+        let store = RedbStore::open(staging)?;
+        // The #41 loader verifies every payload pin, resolves imports/refusals and writes the
+        // #66 binding in the same commit as the data.
+        let loaded = load_pack(pack_dir, &store)?;
+        if loaded.pack_digest != manifest_digest {
+            return Err(format!(
+                "pack digest mismatch: manifest bytes hash to {manifest_digest}, loader loaded {}",
+                loaded.pack_digest
+            )
+            .into());
+        }
+        let mut report = install_report(&store, config)?;
+        report.refusals = record.refusals.clone();
+        report
+    };
+
+    fs::write(
+        staging.join(RECORD_FILE),
+        serde_json::to_vec_pretty(record)?,
+    )?;
+
+    let previous = sibling(store_dir, ".previous")?;
+    if store_dir.exists() {
+        if previous.exists() {
+            fs::remove_dir_all(&previous)?;
+        }
+        fs::rename(store_dir, &previous)?;
+    }
+    if let Err(error) = fs::rename(staging, store_dir) {
+        if !store_dir.exists() && previous.exists() {
+            let _ = fs::rename(&previous, store_dir);
+        }
+        return Err(error.into());
+    }
+    Ok(report)
+}
+
+fn config_for(record: &PackRecord) -> DiscoverConfig {
+    DiscoverConfig {
+        pack: PackIdentity {
+            id: record.id.clone(),
+            version: record.version.clone(),
+            digest: record.digest.clone(),
+        },
+        writes: WritePolicy::Disabled,
+        mode: PolicyMode::Strict,
+    }
+}
+
+fn read_manifest(dir: &Path) -> Result<(PackRecord, String), Box<dyn std::error::Error>> {
+    let bytes = fs::read(dir.join("manifest.json"))?;
+    let manifest_digest = sha256_hex(&bytes);
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("malformed pack manifest: {error}"))?;
+    let string = |key: &str| -> Result<String, Box<dyn std::error::Error>> {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("pack manifest is missing string field {key}").into())
+    };
+    let entries = value
+        .get("entries")
+        .and_then(Value::as_array)
+        .ok_or("pack manifest is missing entries")?
+        .iter()
+        .filter_map(|entry| entry.get("iri").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    let refusals = value
+        .get("refusals")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|refusal| {
+            Some(Refusal {
+                iri: refusal.get("iri")?.as_str()?.to_owned(),
+                reason: refusal
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            })
+        })
+        .collect();
+    Ok((
+        PackRecord {
+            id: string("pack")?,
+            version: string("packVersion")?,
+            digest: format!("sha256:{manifest_digest}"),
+            entries,
+            refusals,
+        },
+        manifest_digest,
+    ))
+}
+
+/// `<store-dir><suffix>` beside the store: staging/discard suffixes carry a pid, `.previous` is
+/// stable so a later `rollback` process finds it.
+fn sibling(store_dir: &Path, suffix: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let name = store_dir
+        .file_name()
+        .ok_or_else(|| format!("store path {} has no file name", store_dir.display()))?;
+    let mut sibling = name.to_os_string();
+    sibling.push(suffix);
+    Ok(store_dir.with_file_name(sibling))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    hex
 }

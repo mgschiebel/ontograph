@@ -1,39 +1,71 @@
-//! Deliverable binary (ticket #36/#39/#51): opens the store at the given path and serves
+//! Deliverable binary (ticket #36/#39/#51/#64): opens the store at the given path and serves
 //! newline-delimited JSON-RPC over stdio (service spec §3.1/§3.5), or Streamable HTTP when the
-//! operator passes `--http <address>`.
+//! operator passes `--http <address>`. `install` builds a fresh store and swaps it into place;
+//! `rollback` restores the snapshot kept beside it.
 
 use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
 use graph_rag::store::{RedbStore, Store};
-use graph_rag::{http, transport};
+use graph_rag::{http, install, transport};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: graph-rag <store-dir> [--http 127.0.0.1:<port>]";
+const USAGE: &str = "usage: graph-rag <store-dir> [--http 127.0.0.1:<port>]\n       \
+                     graph-rag install <store-dir> <pack-dir>\n       \
+                     graph-rag rollback <store-dir>";
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    let Some(path) = args.next() else {
+    let mut args = std::env::args_os().skip(1);
+    let Some(first) = args.next() else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let mut address = None;
-    while let Some(argument) = args.next() {
-        match argument.as_str() {
-            "--http" => match args.next() {
-                Some(value) => address = Some(value),
-                None => {
-                    eprintln!("{USAGE}");
-                    return ExitCode::from(2);
-                }
-            },
-            _ => {
+    match first.to_str() {
+        Some("install") => {
+            let (Some(store), Some(pack), None) = (args.next(), args.next(), args.next()) else {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);
+            };
+            finish(
+                install::install(Path::new(&store), Path::new(&pack)).and_then(|report| {
+                    println!("{}", serde_json::to_string(&install::report_json(&report))?);
+                    Ok(())
+                }),
+            )
+        }
+        Some("rollback") => {
+            let (Some(store), None) = (args.next(), args.next()) else {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            };
+            finish(install::rollback(Path::new(&store)))
+        }
+        _ => {
+            let mut address = None;
+            while let Some(argument) = args.next() {
+                match argument.to_str() {
+                    Some("--http") => {
+                        match args.next().and_then(|value| value.into_string().ok()) {
+                            Some(value) => address = Some(value),
+                            None => {
+                                eprintln!("{USAGE}");
+                                return ExitCode::from(2);
+                            }
+                        }
+                    }
+                    _ => {
+                        eprintln!("{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
             }
+            finish(run_server(Path::new(&first), address.as_deref()))
         }
     }
-    match run(Path::new(&path), address.as_deref()) {
+}
+
+fn finish(result: Result<(), Box<dyn std::error::Error>>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("graph-rag: {error}");
@@ -42,18 +74,9 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(path: &Path, address: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+fn run_server(path: &Path, address: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let store = RedbStore::open(path)?;
-    // Deployment inputs; the pack loader (#41) supplies the real identity.
-    let config = DiscoverConfig {
-        pack: PackIdentity {
-            id: "urn:graph-rag:store".to_owned(),
-            version: "0".to_owned(),
-            digest: "sha256:unconfigured".to_owned(),
-        },
-        writes: WritePolicy::Disabled,
-        mode: PolicyMode::Strict,
-    };
+    let config = config_for(path);
     match address {
         Some(address) => {
             // No TLS and no auth yet: bind loopback only so the listener cannot be exposed.
@@ -63,9 +86,31 @@ fn run(path: &Path, address: Option<&str>) -> Result<(), Box<dyn std::error::Err
             if !parsed.ip().is_loopback() {
                 return Err(format!("--http address {address} is not loopback").into());
             }
-            http::serve(&store, &config, &address)?;
+            http::serve(&store, &config, address)?;
         }
         None => transport::serve(&store, &config, std::io::stdin().lock(), std::io::stdout())?,
     }
     Ok(())
+}
+
+/// The installed pack's identity from the store sidecar; an un-installed store keeps the
+/// deployment placeholder the server has always published.
+fn config_for(path: &Path) -> DiscoverConfig {
+    let pack = match install::stored_record(path) {
+        Some(record) => PackIdentity {
+            id: record.id,
+            version: record.version,
+            digest: record.digest,
+        },
+        None => PackIdentity {
+            id: "urn:graph-rag:store".to_owned(),
+            version: "0".to_owned(),
+            digest: "sha256:unconfigured".to_owned(),
+        },
+    };
+    DiscoverConfig {
+        pack,
+        writes: WritePolicy::Disabled,
+        mode: PolicyMode::Strict,
+    }
 }
