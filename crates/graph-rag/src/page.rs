@@ -19,10 +19,6 @@ const PARTIAL_NOTE: &str =
 /// The last page of a paged result: it closes the result but came from a state handle.
 const FINAL_NOTE: &str = "final page of a paged result: every fact has now been returned";
 
-/// A page is bounded by bytes *and* rows: the §3.4 baseline row budget (`query` LIMIT ≤ 100).
-/// Row count alone never sizes a page; it only caps one that the byte budget would let grow.
-const PAGE_MAX_FACTS: usize = 100;
-
 /// Page cap and state-handle lifetime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageConfig {
@@ -35,6 +31,8 @@ pub struct PageConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageErrorKind {
     OverCap,
+    /// `first` was handed a result that is already a fragment.
+    AlreadyPartial,
     StateHandleExpired,
     UnknownStateHandle,
     UnknownCursor,
@@ -101,6 +99,17 @@ impl PageStore {
         response: ToolResponse,
         now_seconds: u64,
     ) -> Result<ToolResponse, PageError> {
+        // Reclaim results whose handle was never followed after expiry.
+        self.results
+            .retain(|_, stored| stored.expires_at >= now_seconds);
+        if response.completeness.is_partial() {
+            return Err(PageError::new(
+                PageErrorKind::AlreadyPartial,
+                "the result handed to `first` is already partial: paging it would present a fragment as the whole",
+                "pass the complete result; a partial result already carries its handle and cursor",
+            ));
+        }
+
         let usable = self.usable();
         if usable == 0 {
             return Err(PageError::new(
@@ -115,7 +124,7 @@ impl PageStore {
 
         let full_result_bytes = serialized_len(&response);
         let complete = page(&response, 0, response.facts.len(), full_result_bytes, None);
-        if response.facts.len() <= PAGE_MAX_FACTS && serialized_len(&complete) <= usable {
+        if serialized_len(&complete) <= usable {
             return Ok(complete);
         }
 
@@ -199,7 +208,7 @@ fn slice(
 ) -> Result<ToolResponse, PageError> {
     let remaining = full.facts.len() - offset;
     let mut low = 0;
-    let mut high = remaining.min(PAGE_MAX_FACTS);
+    let mut high = remaining;
     while low < high {
         let mid = low + (high - low).div_ceil(2);
         let candidate = page(full, offset, mid, full_result_bytes, Some(handle));
@@ -276,4 +285,72 @@ fn indivisible_fact(usable: usize) -> PageError {
         format!("one fact is larger than the {usable} byte usable page body"),
         "narrow the request or use shorter text so one fact fits, or raise the page size",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::response::{ExtractionTrust, Fact, Status};
+
+    /// `facts` facts of a `total_matches` result starting at `offset`.
+    fn response(facts: usize, total_matches: usize, offset: usize) -> ToolResponse {
+        let facts: Vec<Fact> = (0..facts)
+            .map(|index| Fact {
+                text: format!("fact {index:05}"),
+                extraction_trust: ExtractionTrust::Curated,
+            })
+            .collect();
+        let remaining = total_matches - offset - facts.len();
+        ToolResponse {
+            status: Status::Ok,
+            completeness: Completeness {
+                returned: facts.len(),
+                offset,
+                total_matches,
+                remaining,
+                complete: remaining == 0,
+                handle: None,
+                next_cursor: None,
+                full_result_bytes: None,
+                note: None,
+            },
+            facts,
+            citations: Vec::new(),
+            path: Vec::new(),
+            ontology_terms: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn first_evicts_expired_results_even_when_they_are_never_followed() {
+        let mut store = PageStore::new(PageConfig {
+            page_bytes: 8 * 1024,
+            ttl_seconds: 30,
+        });
+        store
+            .first(response(200, 200, 0), 1_000)
+            .expect("200 facts do not fit 4 KiB, so a handle is minted");
+        assert_eq!(store.results.len(), 1);
+
+        store
+            .first(response(200, 200, 0), 1_031)
+            .expect("the second result mints its own handle");
+        assert_eq!(
+            store.results.len(),
+            1,
+            "the first handle expired and was reclaimed without being followed"
+        );
+    }
+
+    #[test]
+    fn first_refuses_an_already_partial_response() {
+        let mut store = PageStore::new(PageConfig {
+            page_bytes: 8 * 1024,
+            ttl_seconds: 30,
+        });
+        let error = store
+            .first(response(1, 2, 0), 1_000)
+            .expect_err("a fragment must not be re-labelled as the whole result");
+        assert_eq!(error.kind(), PageErrorKind::AlreadyPartial);
+    }
 }
