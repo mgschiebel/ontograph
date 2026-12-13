@@ -786,3 +786,207 @@ fn describe_and_trace_expose_the_same_trust_as_query() {
         "trace must distinguish a curated pack edge, not just omit trust: {curated_trace}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Criterion 7: a mixed-trust instance fact is machine-extracted (ADR-0005 item 5, spec §3.3).
+//
+// `describe` builds one fact per instance out of all its currently applicable statements, so the
+// instance's trust is the trust of *any* constituent: one machine-extracted statement makes the
+// whole fact machine-extracted. The defect is that the label is taken from
+// `statements.first()` (src/describe.rs:104), which is the curated pack row in this repro.
+// ---------------------------------------------------------------------------
+
+const STORY_1: &str = "https://graph-rag.example/t37/pack#story-1";
+const REQUIREMENT_2: &str = "https://graph-rag.example/t37/pack#requirement-2";
+
+fn mixed_instance_store() -> (MemoryStore, DiscoverConfig) {
+    let (store, digest) = loaded_store();
+    let config = discover_config(&digest, WritePolicy::Enabled);
+    (store, config)
+}
+
+/// The repro write: `fx:story-1 fx:satisfies fx:requirement-2` as `machine-extracted`, leaving the
+/// pack's other `fx:story-1` statements curated.
+fn mixed_instance_transform(id: u64, head: u64) -> Value {
+    tools_call(
+        id,
+        "transform",
+        transform_arguments(
+            "t62-mixed-instance",
+            head,
+            Some("machine-extracted"),
+            json!([assertion(
+                STORY_1,
+                &format!("{FX}satisfies"),
+                REQUIREMENT_2,
+            )]),
+        ),
+    )
+}
+
+fn citation_trusts(envelope: &Value) -> HashSet<String> {
+    envelope["citations"]
+        .as_array()
+        .unwrap_or_else(|| panic!("envelope carries no citations array: {envelope}"))
+        .iter()
+        .map(|citation| {
+            citation["extractionTrust"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("every citation carries a string extractionTrust: {citation}")
+                })
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn a_mixed_instance_fact_is_machine_extracted() {
+    let (store, config) = mixed_instance_store();
+    let head = store.commit_version().expect("head version");
+    let satisfies = format!("{FX}satisfies");
+
+    let frames = [
+        mixed_instance_transform(1, head),
+        tools_call(2, "describe", json!({"iri": STORY})),
+    ];
+    let replies = serve_frames(&store, &config, &frames);
+    assert_eq!(
+        tool_envelope(&replies[0])["status"],
+        "ok",
+        "the mixed-trust transform commits: {}",
+        tool_envelope(&replies[0])
+    );
+
+    let describe = tool_envelope(&replies[1]);
+    assert_eq!(
+        describe["status"], "ok",
+        "describe answers for fx:Story: {describe}"
+    );
+    let fact = fact_for_subject(&describe, STORY_1);
+
+    // Identity: the fact really is the aggregate that contains the transform-written triple.
+    let text = fact["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a fact carries text: {fact}"));
+    assert!(
+        text.contains(&format!("<{satisfies}>")) && text.contains(&format!("<{REQUIREMENT_2}>")),
+        "the fx:story-1 fact aggregates all its current statements, including the \
+         transform-written fx:satisfies fx:requirement-2 triple: {fact}"
+    );
+
+    assert_eq!(
+        fact_trust(&fact, "mixed fx:story-1 fact"),
+        "machine-extracted",
+        "a fact aggregated from any machine-extracted statement is machine-extracted, not the \
+         first statement's trust (ADR-0005 item 5, spec §3.3): {fact}"
+    );
+}
+
+#[test]
+fn a_mixed_instance_cite_is_split_per_trust() {
+    let (store, config) = mixed_instance_store();
+    let head = store.commit_version().expect("head version");
+    let satisfies = format!("{FX}satisfies");
+
+    let frames = [
+        mixed_instance_transform(1, head),
+        tools_call(2, "describe", json!({"iri": STORY})),
+        tools_call(
+            3,
+            "query",
+            json!({"sparql": format!(
+                "SELECT ?s WHERE {{ ?s <{satisfies}> <{REQUIREMENT_2}> }}"
+            )}),
+        ),
+    ];
+    let replies = serve_frames(&store, &config, &frames);
+    assert_eq!(tool_envelope(&replies[0])["status"], "ok");
+
+    let describe = tool_envelope(&replies[1]);
+    assert_eq!(
+        describe["status"], "ok",
+        "describe answers for fx:Story: {describe}"
+    );
+
+    // The query isolates the transform-written triple: one row, its citation names the graph.
+    let query = tool_envelope(&replies[2]);
+    let machine_row = fact_for_subject(&query, STORY_1);
+    assert_eq!(
+        fact_trust(&machine_row, "query machine row"),
+        "machine-extracted",
+        "the transform-written triple is machine-extracted: {machine_row}"
+    );
+    let machine_graph = query["citations"]
+        .as_array()
+        .and_then(|citations| citations.first())
+        .and_then(|citation| citation["graph"].as_str())
+        .unwrap_or_else(|| panic!("the queried machine row names its graph: {query}"))
+        .to_owned();
+
+    let trusts = citation_trusts(&describe);
+    assert!(
+        trusts.contains("curated") && trusts.contains("machine-extracted"),
+        "a citation covering a mixed-trust instance is split into one citation per distinct \
+         trust present, never inheriting the first statement's trust; describe cites only \
+         {trusts:?}: {describe}"
+    );
+
+    let describe_citations = describe["citations"].as_array().expect("citations array");
+    assert!(
+        describe_citations.iter().any(|citation| {
+            citation["graph"].as_str() == Some(machine_graph.as_str())
+                && citation["extractionTrust"].as_str() == Some("machine-extracted")
+        }),
+        "the machine-extracted row in <{machine_graph}> is covered by a machine-extracted \
+         citation, never only by a curated one: {describe}"
+    );
+}
+
+#[test]
+fn query_and_describe_agree_on_a_mixed_instance() {
+    let (store, config) = mixed_instance_store();
+    let head = store.commit_version().expect("head version");
+    let satisfies = format!("{FX}satisfies");
+
+    let frames = [
+        mixed_instance_transform(1, head),
+        tools_call(
+            2,
+            "query",
+            json!({"sparql": format!(
+                "SELECT ?s WHERE {{ ?s <{satisfies}> <{REQUIREMENT_2}> }}"
+            )}),
+        ),
+        tools_call(3, "describe", json!({"iri": STORY})),
+    ];
+    let replies = serve_frames(&store, &config, &frames);
+    assert_eq!(tool_envelope(&replies[0])["status"], "ok");
+
+    let query = tool_envelope(&replies[1]);
+    let query_fact = fact_for_subject(&query, STORY_1);
+    let query_trust = fact_trust(&query_fact, "query machine row");
+    assert_eq!(
+        query_trust, "machine-extracted",
+        "query labels the transform-written triple machine-extracted: {query_fact}"
+    );
+
+    let describe = tool_envelope(&replies[2]);
+    assert_eq!(
+        describe["status"], "ok",
+        "describe answers for the same assertion: {describe}"
+    );
+    let describe_fact = fact_for_subject(&describe, STORY_1);
+    let describe_trust = fact_trust(&describe_fact, "describe mixed instance fact");
+    assert_eq!(
+        describe_trust, query_trust,
+        "query and describe must agree about a mixed instance: the transform-written triple is \
+         machine-extracted, while the aggregated fact currently inherits another statement's \
+         trust. query fact {query_fact}; describe fact {describe_fact}"
+    );
+    assert_eq!(
+        describe_trust, "machine-extracted",
+        "the conservative rule makes the aggregated fact machine-extracted whenever any \
+         constituent is (ADR-0005 item 5): {describe_fact}"
+    );
+}
