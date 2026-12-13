@@ -145,12 +145,9 @@ pub struct DiscoverResult {
     pub manifest: DiscoverManifest,
 }
 
-/// The eight tools (service spec §3.2); there is no Update tool.
-const TOOLS: [ToolDescriptor; 8] = [
-    ToolDescriptor {
-        name: "ask",
-        semantics: "Natural-language question to ranked facts, citations and an explanation path.",
-    },
+/// The served tools (settled 2026-12-13 on #76); there is no Update tool. `ask`/`as_of`/`validate`
+/// join the list with their slices.
+const TOOLS: [ToolDescriptor; 5] = [
     ToolDescriptor {
         name: "query",
         semantics: "Bounded, read-only SPARQL query; no Update.",
@@ -166,14 +163,6 @@ const TOOLS: [ToolDescriptor; 8] = [
     ToolDescriptor {
         name: "explain",
         semantics: "Provenance and derivation for a node, assertion or path.",
-    },
-    ToolDescriptor {
-        name: "as_of",
-        semantics: "State at a pinned commit version or validity time.",
-    },
-    ToolDescriptor {
-        name: "validate",
-        semantics: "Conformance of supplied data against the installed shapes and policy.",
     },
     ToolDescriptor {
         name: "transform",
@@ -224,7 +213,7 @@ pub fn discover(store: &dyn Store, config: &DiscoverConfig) -> Result<DiscoverRe
                 },
             },
             capabilities: ManifestCapabilities {
-                as_of: true,
+                as_of: false,
                 trace: true,
                 transform: writes_enabled,
             },

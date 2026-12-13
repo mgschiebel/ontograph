@@ -93,8 +93,8 @@ fn run_server(path: &Path, address: Option<&str>) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
-/// The installed pack's identity from the store sidecar; an un-installed store keeps the
-/// deployment placeholder the server has always published.
+/// The installed pack's identity from the store sidecar; an un-installed store says so explicitly
+/// instead of claiming a fake pack identity (#76).
 fn config_for(path: &Path) -> DiscoverConfig {
     let pack = match install::stored_record(path) {
         Some(record) => PackIdentity {
@@ -103,8 +103,8 @@ fn config_for(path: &Path) -> DiscoverConfig {
             digest: record.digest,
         },
         None => PackIdentity {
-            id: "urn:graph-rag:store".to_owned(),
-            version: "0".to_owned(),
+            id: "unconfigured".to_owned(),
+            version: "unconfigured".to_owned(),
             digest: "sha256:unconfigured".to_owned(),
         },
     };
