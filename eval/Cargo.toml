@@ -1,0 +1,17 @@
+[package]
+name = "eval-harness"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone evaluation crate: the harness must run without the production
+# service workspace or its pack loader (#45). The fixture-backed test server is
+# supplied by the tests, not by the service.
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+sha2 = "0.10"
