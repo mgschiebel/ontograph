@@ -14,7 +14,20 @@
 //!   never as current (§3.2: "reports stale edges explicitly rather than leaving
 //!   validity to the consumer");
 //! - a retracted edge (ADR-0003: a dated `prov:invalidated` entry; the data quad and
-//!   the assertion are not deleted) is not reported as current.
+//!   the assertion are not deleted) is reported, marked stale/retracted, and never
+//!   presented as current (GLOSSARY *stale edge*);
+//! - an answer with no path carries `no_path`, names the missing type or predicate and points
+//!   at `describe`; it is not `no_results` (§3.3);
+//! - a trace result larger than the page cap pages through an explicit handle and cursor, marks
+//!   every partial page, and never truncates; a single entry over the usable body is refused
+//!   with a narrowing hint (§3.3–§3.4).
+//!
+//! Paging follows §3.4 and the #48 contract: page bytes are bounded by `PAGE_CAP_BYTES` minus
+//! `ENVELOPE_RESERVE_BYTES`, and a continuation frame carries only `{"handle", "cursor"}`
+//! (the shape `tests/http_transport.rs` pins for `query`). Because `transport::serve` mints a
+//! fresh page store per invocation, the paging tests drive the transport-agnostic
+//! `service_registry` with the server's one `PageStore`, the seam `tests/size_discipline.rs`
+//! pins.
 //!
 //! The tool arguments are **not settled by #58**. The shape asserted here is the one
 //! §3.2's "Path from/to an entity" implies: `{"from": "<entity IRI>"}` walks the
@@ -44,11 +57,14 @@
 use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
-use graph_rag::response::{Citation, Validity};
+use graph_rag::page::{PageConfig, PageStore};
+use graph_rag::response::{Citation, Validity, PAGE_CAP_BYTES, STATE_HANDLE_TTL_SECONDS};
 use graph_rag::store::{MemoryStore, Store, TransformRequest};
-use graph_rag::transport;
+use graph_rag::tools::{ToolRequest, service_registry};
+use graph_rag::transport::{self, usable_payload_bytes};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 const FX: &str = "https://graph-rag.example/t37/pack#";
 const DEFAULT_GRAPH: &str = "urn:graph:default";
@@ -390,6 +406,112 @@ fn trace_to(store: &MemoryStore, digest: &str, local: &str) -> Value {
 }
 
 // ---------------------------------------------------------------------------
+// Paging seam and fixtures (§3.3–§3.4)
+// ---------------------------------------------------------------------------
+
+/// A page count no honest pager needs; a runaway loop fails here instead of hanging the suite.
+const MAX_PAGES: usize = 200;
+
+fn fresh_pages() -> Mutex<PageStore> {
+    Mutex::new(PageStore::new(PageConfig {
+        page_bytes: PAGE_CAP_BYTES,
+        ttl_seconds: STATE_HANDLE_TTL_SECONDS,
+    }))
+}
+
+/// One `trace` call on the transport-agnostic registry with the server's one page store. A paging
+/// refusal must be a result (with a hint), never a protocol fault (§3.4, #70).
+fn dispatch_trace(store: &MemoryStore, pages: &Mutex<PageStore>, arguments: Value) -> Value {
+    let store: &(dyn Store + Send + Sync) = store;
+    let registry = service_registry(store, PolicyMode::Lenient, pages, WritePolicy::Disabled);
+    let request = ToolRequest {
+        tool: "trace".to_owned(),
+        input: arguments.to_string(),
+    };
+    match registry.dispatch(&request) {
+        Some(Ok(response)) => serde_json::to_value(response).expect("a trace result serializes"),
+        Some(Err(error)) => panic!(
+            "trace pagination must answer with a refusal result, not a fault: {error}"
+        ),
+        None => panic!("trace is registered"),
+    }
+}
+
+fn text_field(value: &Value, field: &str) -> Option<String> {
+    value[field].as_str().map(str::to_owned)
+}
+
+/// An entity that exists and is typed, with its only outgoing edge on an undeclared predicate:
+/// no predicate the installed ontology declares leads anywhere from it.
+fn store_with_orphan_entity() -> (MemoryStore, String) {
+    let (store, digest) = fixture_store();
+    let quads = vec![
+        Quad::new(
+            node("urn:ex:t71-orphan"),
+            node(RDF_TYPE),
+            named(&iri("Story")),
+            GraphName::DefaultGraph,
+        ),
+        Quad::new(
+            node("urn:ex:t71-orphan"),
+            node(&iri("relatesTo")),
+            named(&iri("requirement-1")),
+            GraphName::DefaultGraph,
+        ),
+    ];
+    commit(&store, &quads, "trace-orphan-entity");
+    (store, digest)
+}
+
+/// A forward path with a fan-out past one page: many declared `fx:satisfies` edges from the
+/// fixture story, each to an entity with a long IRI.
+fn fan_out_store(edges: usize, width: usize) -> (MemoryStore, String, Vec<String>) {
+    let (store, digest) = fixture_store();
+    let mut quads = Vec::new();
+    let mut leaves = Vec::new();
+    for index in 0..edges {
+        let leaf = format!("urn:ex:t71-requirement-{index:04}-{}", "x".repeat(width));
+        quads.push(Quad::new(
+            node(&leaf),
+            node(RDF_TYPE),
+            named(&iri("Requirement")),
+            GraphName::DefaultGraph,
+        ));
+        quads.push(Quad::new(
+            node(&iri("story-1")),
+            node(&iri("satisfies")),
+            named(&leaf),
+            GraphName::DefaultGraph,
+        ));
+        leaves.push(leaf);
+    }
+    commit(&store, &quads, "trace-fan-out");
+    (store, digest, leaves)
+}
+
+/// One declared path entry whose object IRI is larger than the whole page cap.
+fn over_cap_trace_store() -> (MemoryStore, String) {
+    let (store, digest) = fixture_store();
+    let huge = format!("urn:ex:t71-huge-{}", "y".repeat(PAGE_CAP_BYTES));
+    let quads = [
+        Quad::new(
+            node(&huge),
+            node(RDF_TYPE),
+            named(&iri("Requirement")),
+            GraphName::DefaultGraph,
+        ),
+        Quad::new(
+            node(&iri("story-1")),
+            node(&iri("satisfies")),
+            named(&huge),
+            GraphName::DefaultGraph,
+        ),
+    ];
+    commit(&store, &quads, "trace-over-cap-entry");
+    (store, digest)
+}
+
+// ---------------------------------------------------------------------------
 // AC: a forward trace from an entity along the fixture path returns the path
 // triples in order.
 // ---------------------------------------------------------------------------
@@ -609,7 +731,7 @@ fn store_with_retracted_edge() -> (MemoryStore, String) {
 }
 
 #[test]
-fn a_retracted_edge_is_not_reported_as_current() {
+fn a_retracted_edge_is_reported_stale_and_never_current() {
     let (store, digest) = store_with_retracted_edge();
 
     let envelope = trace_from(&store, &digest, "test-1");
@@ -618,10 +740,243 @@ fn a_retracted_edge_is_not_reported_as_current() {
         "a retracted edge is an answer about the graph, not a fault: {envelope}"
     );
 
-    let reported = reports_edge(&envelope, "story-1", "requirement-1");
     assert!(
-        !reported || marked_stale(&envelope),
-        "the retracted edge must not be reported as a current path triple; it may be \
-         omitted or marked stale/retracted: {envelope}"
+        reports_edge(&envelope, "story-1", "requirement-1"),
+        "the retracted edge must still be reported, never silently dropped: {envelope}"
+    );
+    assert!(
+        marked_stale(&envelope),
+        "the retracted edge must carry an explicit stale/retracted marker, never be presented \
+         as current: {envelope}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AC: `no_path` names the missing type or predicate and points at `describe` (§3.3), and is
+// distinct from `no_results`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn no_path_names_the_gap_and_points_at_describe() {
+    let (store, digest) = store_with_orphan_entity();
+
+    let envelope = trace(&store, &digest, json!({"from": "urn:ex:t71-orphan"}));
+    assert_eq!(
+        envelope["status"], "no_path",
+        "no declared predicate leads from the entity, so the answer is no_path: {envelope}"
+    );
+    assert_ne!(
+        envelope["status"], "no_results",
+        "the entity exists; no_results would say the graph has nothing: {envelope}"
+    );
+
+    let note = envelope["completeness"]["note"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no_path must carry a note naming the gap: {envelope}"));
+    assert!(
+        note.contains("Story") || note.contains("relatesTo"),
+        "the note must name the missing type or predicate (fx:Story or fx:relatesTo), \
+         got {note:?}"
+    );
+    assert!(
+        note.to_lowercase().contains("describe"),
+        "the note must point the agent at `describe`, got {note:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AC: a trace larger than the page cap pages server-side; every partial page is marked and
+// nothing is truncated (§3.3–§3.4).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_trace_larger_than_the_page_cap_pages_without_truncation() {
+    let (store, _digest, leaves) = fan_out_store(140, 180);
+    let pages = fresh_pages();
+
+    let first = dispatch_trace(&store, &pages, json!({"from": iri("test-1")}));
+    assert_eq!(
+        first["status"], "ok",
+        "the fan-out path is a legal answer: {first}"
+    );
+    let mut frames = vec![first];
+    while frames.last().unwrap()["completeness"]["complete"] != json!(true) {
+        assert!(
+            frames.len() < MAX_PAGES,
+            "paging stopped making progress after {} pages",
+            frames.len()
+        );
+        let completeness = &frames.last().unwrap()["completeness"];
+        let handle = text_field(completeness, "handle")
+            .unwrap_or_else(|| panic!("a partial trace mints a state handle: {completeness}"));
+        let cursor = text_field(completeness, "next_cursor")
+            .unwrap_or_else(|| panic!("a partial trace carries its next cursor: {completeness}"));
+        frames.push(dispatch_trace(
+            &store,
+            &pages,
+            json!({"handle": handle, "cursor": cursor}),
+        ));
+    }
+
+    assert!(
+        frames.len() > 1,
+        "a result past the page cap must page, got {} page(s)",
+        frames.len()
+    );
+    let handle = text_field(&frames[0]["completeness"], "handle")
+        .expect("page 1 of a partial result mints a handle");
+    let total = frames[0]["completeness"]["total_matches"]
+        .as_u64()
+        .expect("page 1 reports total_matches") as usize;
+    let full_bytes = text_field(&frames[0]["completeness"], "full_result_bytes")
+        .expect("page 1 publishes the full result's size");
+    assert!(
+        full_bytes
+            .parse::<usize>()
+            .is_ok_and(|bytes| bytes > PAGE_CAP_BYTES),
+        "the complete result is larger than one page: {full_bytes}"
+    );
+
+    let mut offset = 0usize;
+    let mut entries = Vec::new();
+    for (index, frame) in frames.iter().enumerate() {
+        let body = serde_json::to_vec(frame).expect("every page serializes");
+        let parsed: Value =
+            serde_json::from_slice(&body).expect("every page frame parses as JSON");
+        assert_eq!(parsed, *frame, "page {} round-trips", index + 1);
+        assert!(
+            body.len() <= usable_payload_bytes(PAGE_CAP_BYTES),
+            "page {} is {} bytes, over the {} usable under the {PAGE_CAP_BYTES} byte cap \
+             (the envelope reserve is held back)",
+            index + 1,
+            body.len(),
+            usable_payload_bytes(PAGE_CAP_BYTES)
+        );
+
+        let completeness = &frame["completeness"];
+        let returned = completeness["returned"]
+            .as_u64()
+            .expect("returned") as usize;
+        let page_offset = completeness["offset"]
+            .as_u64()
+            .expect("offset") as usize;
+        let remaining = completeness["remaining"]
+            .as_u64()
+            .expect("remaining") as usize;
+        let page_total = completeness["total_matches"]
+            .as_u64()
+            .expect("total_matches") as usize;
+
+        assert_eq!(page_total, total, "page {} reports the whole result", index + 1);
+        assert_eq!(
+            page_offset,
+            offset,
+            "page {} starts where the previous page stopped",
+            index + 1
+        );
+        assert_eq!(
+            returned + page_offset + remaining,
+            total,
+            "page {} counts add up: returned + offset + remaining = total_matches",
+            index + 1
+        );
+        assert_eq!(
+            text_field(completeness, "full_result_bytes"),
+            Some(full_bytes.clone()),
+            "page {} publishes the full result's size",
+            index + 1
+        );
+        assert!(
+            text_field(completeness, "note").is_some_and(|note| !note.is_empty()),
+            "page {} carries the partial-result note",
+            index + 1
+        );
+
+        let path = path_entries(frame);
+        assert_eq!(
+            path.len(),
+            returned,
+            "page {} returns the path entries it counts",
+            index + 1
+        );
+        let citations = citations(frame);
+        assert_eq!(
+            citations.len(),
+            path.len(),
+            "page {} cites every path entry it returns",
+            index + 1
+        );
+        entries.extend(path);
+
+        let last = index + 1 == frames.len();
+        assert_eq!(
+            completeness["complete"],
+            json!(last),
+            "page {} marks itself complete only when it is the last page",
+            index + 1
+        );
+        if last {
+            assert_eq!(remaining, 0, "the final page has nothing remaining");
+            assert!(
+                text_field(completeness, "next_cursor").is_none(),
+                "the final page offers no further cursor"
+            );
+        } else {
+            assert!(remaining > 0, "an intermediate page leaves a remainder");
+            assert_eq!(
+                text_field(completeness, "handle"),
+                Some(handle.clone()),
+                "page {} names the same minted handle",
+                index + 1
+            );
+            assert!(
+                text_field(completeness, "next_cursor").is_some(),
+                "an intermediate page carries the next cursor"
+            );
+        }
+        offset += returned;
+    }
+
+    assert_eq!(
+        entries.len(),
+        total,
+        "{} of {total} path entries came back",
+        entries.len()
+    );
+    for leaf in &leaves {
+        let count = entries.iter().filter(|entry| entry.contains(leaf)).count();
+        assert_eq!(
+            count, 1,
+            "the fan-out edge to {leaf} must arrive exactly once, got {count}: {entries:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AC: a single path entry that cannot fit a page is refused with a narrowing hint, never cut
+// (§3.4).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_single_trace_entry_over_the_page_cap_is_refused_with_a_narrowing_hint() {
+    let (store, _digest) = over_cap_trace_store();
+    let pages = fresh_pages();
+
+    let envelope = dispatch_trace(&store, &pages, json!({"from": iri("test-1")}));
+    assert_eq!(
+        envelope["status"], "refused",
+        "one path entry over the usable page body is a refusal, not `ok` and not `-32603`: \
+         {envelope}"
+    );
+    let note = envelope["completeness"]["note"]
+        .as_str()
+        .unwrap_or_else(|| panic!("an over-cap refusal carries a narrowing hint: {envelope}"));
+    assert!(
+        note.to_lowercase().contains("narrow") || note.to_lowercase().contains("shorter"),
+        "the refusal tells the caller how to narrow the request, got {note:?}"
+    );
+    assert!(
+        path_entries(&envelope).is_empty(),
+        "a refusal is not a partial answer: no clipped path entry may ride along: {envelope}"
     );
 }
