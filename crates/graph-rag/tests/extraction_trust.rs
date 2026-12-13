@@ -10,9 +10,9 @@
 //!   dependence on row order;
 //! - no result invents `confidence`, `score` or `certainty`, and trust never travels as a number;
 //! - a trust value outside the closed pair is refused with zero state;
-//! - `describe` and `trace` expose the same trust as `query` for the same assertion. `trace` has
-//!   no per-fact carrier today, so its test only requires that the machine-extracted token appears
-//!   in its serialized result; the carrier itself is deliberately not pinned.
+//! - `describe` and `trace` expose the same trust as `query` for the same assertion. `trace`
+//!   carries trust on its citations (ADR-0005: every citation carries `extractionTrust`), so the
+//!   test parses `citations[].extractionTrust` instead of scanning the serialized envelope.
 //!
 //! **Assumed write argument shape (not settled by #62).** The smallest addition to the existing
 //! flat transform schema is one optional top-level field:
@@ -772,8 +772,9 @@ fn describe_and_trace_expose_the_same_trust_as_query() {
         "trace reaches the machine-extracted edge: {machine_trace}"
     );
     assert!(
-        machine_trace.to_string().contains(&query_trust),
-        "trace must carry the same machine-extracted trust as query for the same edge; it currently drops trust from its result: {machine_trace}"
+        citation_trusts(&machine_trace).contains(&query_trust),
+        "trace must carry the same machine-extracted trust as query for the same edge, on the \
+         parsed citation (ADR-0005): {machine_trace}"
     );
 
     let curated_trace = tool_envelope(&replies[4]);
@@ -782,7 +783,7 @@ fn describe_and_trace_expose_the_same_trust_as_query() {
         "trace reaches the curated pack edge: {curated_trace}"
     );
     assert!(
-        curated_trace.to_string().contains("curated"),
+        citation_trusts(&curated_trace).contains("curated"),
         "trace must distinguish a curated pack edge, not just omit trust: {curated_trace}"
     );
 }
@@ -836,6 +837,27 @@ fn citation_trusts(envelope: &Value) -> HashSet<String> {
                     panic!("every citation carries a string extractionTrust: {citation}")
                 })
                 .to_owned()
+        })
+        .collect()
+}
+
+/// The `(graph, extractionTrust)` identities of a set of citations. ADR-0005 item 5 splits a
+/// citation per distinct trust, so this is the shape to compare across tools.
+fn citation_pairs(envelope: &Value) -> HashSet<(String, String)> {
+    envelope["citations"]
+        .as_array()
+        .unwrap_or_else(|| panic!("envelope carries no citations array: {envelope}"))
+        .iter()
+        .map(|citation| {
+            let graph = citation["graph"]
+                .as_str()
+                .unwrap_or_else(|| panic!("every citation names its graph: {citation}"));
+            let trust = citation["extractionTrust"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("every citation carries a string extractionTrust: {citation}")
+                });
+            (graph.to_owned(), trust.to_owned())
         })
         .collect()
 }
@@ -940,6 +962,69 @@ fn a_mixed_instance_cite_is_split_per_trust() {
         }),
         "the machine-extracted row in <{machine_graph}> is covered by a machine-extracted \
          citation, never only by a curated one: {describe}"
+    );
+}
+
+/// A multi-triple query row aggregates support quads from different assertions. Its fact folds
+/// conservatively (machine-extracted if any constituent is) and its citations split per distinct
+/// trust, exactly as `describe` splits them (ADR-0005 items 4–5, spec §3.3).
+#[test]
+fn a_multi_triple_query_row_folds_trust_conservatively_and_splits_citations_like_describe() {
+    let (store, config) = mixed_instance_store();
+    let head = store.commit_version().expect("head version");
+    let satisfies = format!("{FX}satisfies");
+    let requirement_1 = format!("{FX}requirement-1");
+
+    let frames = [
+        mixed_instance_transform(1, head),
+        tools_call(2, "describe", json!({"iri": STORY})),
+        tools_call(
+            3,
+            "query",
+            json!({"sparql": format!(
+                "SELECT ?s WHERE {{ ?s <{satisfies}> <{REQUIREMENT_2}> . ?s <{satisfies}> <{requirement_1}> }}"
+            )}),
+        ),
+    ];
+    let replies = serve_frames(&store, &config, &frames);
+    assert_eq!(
+        tool_envelope(&replies[0])["status"],
+        "ok",
+        "the machine-extracted triple commits"
+    );
+
+    let describe = tool_envelope(&replies[1]);
+    assert_eq!(describe["status"], "ok", "describe answers for fx:Story: {describe}");
+
+    let query = tool_envelope(&replies[2]);
+    assert_eq!(
+        query["status"], "ok",
+        "the join produces one row out of both statements: {query}"
+    );
+    let facts = query["facts"].as_array().expect("facts array");
+    assert_eq!(facts.len(), 1, "one row, one fact: {query}");
+    assert_eq!(
+        fact_trust(&facts[0], "multi-triple query row"),
+        "machine-extracted",
+        "a row aggregated from any machine-extracted support quad is machine-extracted, never \
+         under-reported as curated (ADR-0005 item 5): {query}"
+    );
+
+    let expected: HashSet<(String, String)> = HashSet::from([
+        (DEFAULT_GRAPH.to_owned(), "curated".to_owned()),
+        (DEFAULT_GRAPH.to_owned(), "machine-extracted".to_owned()),
+    ]);
+    assert_eq!(
+        citation_pairs(&query),
+        expected,
+        "a query row covering statements with different trusts cites one citation per distinct \
+         trust, in the same default graph: {query}"
+    );
+    assert_eq!(
+        citation_pairs(&query),
+        citation_pairs(&describe),
+        "query must split a mixed-trust row exactly as describe splits a mixed-trust instance: \
+         query {query}; describe {describe}"
     );
 }
 

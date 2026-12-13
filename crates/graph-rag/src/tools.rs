@@ -508,17 +508,36 @@ fn query_response(result: QueryResult) -> ToolResponse {
     let facts: Vec<Fact> = result
         .rows
         .iter()
-        .map(|row| Fact {
-            text: row
+        .map(|row| {
+            let mut text = row
                 .bindings
                 .iter()
                 .map(|(name, term)| format!("?{name} = {}", describe::term_text(term)))
                 .collect::<Vec<_>>()
-                .join(" ; "),
-            extraction_trust: row.citation.extraction_trust,
+                .join(" ; ");
+            if row.stale {
+                text.push_str(" [stale: validity closed]");
+            }
+            Fact {
+                // ADR-0005 item 5: any machine-extracted support makes the row so.
+                extraction_trust: if row
+                    .citations
+                    .iter()
+                    .any(|citation| citation.extraction_trust == ExtractionTrust::MachineExtracted)
+                {
+                    ExtractionTrust::MachineExtracted
+                } else {
+                    ExtractionTrust::Curated
+                },
+                text,
+            }
         })
         .collect();
-    let citations = result.rows.iter().map(|row| row.citation.clone()).collect();
+    let citations = result
+        .rows
+        .iter()
+        .flat_map(|row| row.citations.iter().cloned())
+        .collect();
     let total_matches = result.rows.len();
     let returned = facts.len();
     ToolResponse {

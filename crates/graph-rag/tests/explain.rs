@@ -65,9 +65,14 @@ const PROV_ATTRIBUTED_TO: &str = "http://www.w3.org/ns/prov#wasAttributedTo";
 const PROV_GENERATED_BY: &str = "http://www.w3.org/ns/prov#wasGeneratedBy";
 const PROV_GENERATED: &str = "http://www.w3.org/ns/prov#generated";
 const PROV_STARTED: &str = "http://www.w3.org/ns/prov#startedAtTime";
+const PROV_DERIVED_FROM: &str = "http://www.w3.org/ns/prov#wasDerivedFrom";
+const PROV_VALUE: &str = "http://www.w3.org/ns/prov#value";
 const TG_VALID_FROM: &str = "urn:tg:validFrom";
 const TG_VALID_TO: &str = "urn:tg:validTo";
 const TG_HEAD_VERSION: &str = "urn:tg:headVersion";
+
+// #74: the datatype of a literal `rdf:subject` — not an RDF statement, so not citable.
+const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
 
 // ADR-0005 service vocabulary.
 const TG_EXTRACTION_TRUST: &str = "urn:tg:extractionTrust";
@@ -76,6 +81,14 @@ const TG_APPROVES: &str = "urn:tg:approves";
 const ASSERTOR_NODE: &str = "did:example:t59-node-author";
 const ASSERTOR_CURATOR: &str = "did:example:t59-curator";
 const APPROVER: &str = "did:example:t59-approver";
+
+// #74: a service-written approval lives in the default graph; the approved assertion is in a
+// named graph bound to a different digest, so a borrowed digest is distinguishable.
+const WRITER_ACTOR: &str = "urn:actor:t74-writer";
+const APPROVED_GRAPH: &str = "urn:graph:t74-approved";
+const APPROVED_DIGEST: &str =
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+const APPROVED_DATA_AT: &str = "2026-01-15T00:00:00Z";
 
 const ASSERTION_NODE: &str = "urn:assertion:01JQ8Z000000000000059A";
 const ASSERTION_CURATED: &str = "urn:assertion:01JQ8Z000000000000059B";
@@ -274,11 +287,13 @@ fn approval_quads(
     at: &str,
     version: u64,
 ) -> Vec<Quad> {
+    // #74: the approval data quad lives in the default graph, where `citation_for` can cite it
+    // through the graph binding. Only its `rdf:Statement` reification is in provenance.
     let statement = Quad::new(
         node(approver),
         node(TG_APPROVES),
         named(approved),
-        provenance(),
+        GraphName::DefaultGraph,
     );
     created_assertion(
         &statement,
@@ -395,6 +410,127 @@ fn envelope(reply: &Value) -> Value {
         }
     }
     panic!("tools/call result carries no §3.3 envelope: {result}");
+}
+
+// ---------------------------------------------------------------------------
+// #74: service-written approval over the transform tool, plus the store seam it needs
+// ---------------------------------------------------------------------------
+
+fn writer_config(digest: &str) -> DiscoverConfig {
+    DiscoverConfig {
+        pack: PackIdentity {
+            id: "https://graph-rag.example/t37/pack".to_owned(),
+            version: "1".to_owned(),
+            digest: format!("sha256:{digest}"),
+        },
+        writes: WritePolicy::Enabled,
+        mode: PolicyMode::Lenient,
+    }
+}
+
+fn call_tool(store: &MemoryStore, config: &DiscoverConfig, name: &str, arguments: Value) -> Value {
+    let frame = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    });
+    let mut input = frame.to_string();
+    input.push('\n');
+    let mut output = Vec::new();
+    transport::serve(store, config, input.as_bytes(), &mut output)
+        .expect("the transport answers the frame");
+    let text = String::from_utf8(output).expect("replies are UTF-8 JSON-RPC frames");
+    let reply: Value = serde_json::from_str(text.lines().next().expect("one reply"))
+        .unwrap_or_else(|error| panic!("reply is not one JSON frame: {text:?}: {error}"));
+    envelope(&reply)
+}
+
+fn transform_arguments(
+    actor: &str,
+    client_id: &str,
+    at: &str,
+    valid_from: &str,
+    valid_to: Option<&str>,
+    assert: Value,
+) -> Value {
+    json!({
+        "actor": actor,
+        "client_id": client_id,
+        "policy": "fail",
+        "at": at,
+        "valid_from": valid_from,
+        "valid_to": valid_to,
+        "assert": assert,
+        "retract": [],
+        "reinstate": [],
+    })
+}
+
+fn snapshot_quads(store: &MemoryStore) -> Vec<Quad> {
+    store
+        .snapshot()
+        .expect("snapshot opens")
+        .quads()
+        .expect("snapshot quads")
+}
+
+fn subject_iri(quad: &Quad) -> Option<&str> {
+    match &quad.subject {
+        oxrdf::NamedOrBlankNode::NamedNode(node) => Some(node.as_str()),
+        oxrdf::NamedOrBlankNode::BlankNode(_) => None,
+    }
+}
+
+/// The service-written `rdf:Statement` for one data quad, read back from the store.
+fn assertion_for(store: &MemoryStore, data: &Quad) -> String {
+    let quads = snapshot_quads(store);
+    let prov = provenance();
+    for quad in quads.iter().filter(|quad| {
+        quad.graph_name == prov
+            && quad.predicate.as_str() == RDF_TYPE
+            && matches!(&quad.object, Term::NamedNode(node) if node.as_str() == RDF_STATEMENT)
+    }) {
+        let Some(statement) = subject_iri(quad) else {
+            continue;
+        };
+        let has = |predicate: &str, object: &Term| {
+            quads.iter().any(|candidate| {
+                candidate.graph_name == prov
+                    && subject_iri(candidate) == Some(statement)
+                    && candidate.predicate.as_str() == predicate
+                    && &candidate.object == object
+            })
+        };
+        if has(RDF_SUBJECT, &Term::from(data.subject.clone()))
+            && has(RDF_PREDICATE, &Term::NamedNode(data.predicate.clone()))
+            && has(RDF_OBJECT, &data.object)
+            && has(DCTERMS_IS_PART_OF, &named(&graph_text(&data.graph_name)))
+        {
+            return statement.to_owned();
+        }
+    }
+    panic!("the transform wrote an rdf:Statement for {data:?}");
+}
+
+/// A second graph binding with a digest distinct from the default graph's, so the approval
+/// citation's digest proves where it was cited from.
+fn approved_graph_binding() -> Vec<Quad> {
+    let pack = format!("urn:graph:pack:{APPROVED_DIGEST}");
+    vec![
+        Quad::new(
+            node(APPROVED_GRAPH),
+            node(PROV_DERIVED_FROM),
+            named(&pack),
+            provenance(),
+        ),
+        Quad::new(
+            node(&pack),
+            node(PROV_VALUE),
+            literal(&format!("sha256:{APPROVED_DIGEST}")),
+            provenance(),
+        ),
+    ]
 }
 
 fn fact_texts(envelope: &Value) -> Vec<String> {
@@ -761,6 +897,164 @@ fn an_unknown_entity_answers_no_results_not_an_error() {
     }
 }
 
+/// #74: the path form (`{"from": …}`) of `explain` uses `no_results` for an entity the graph
+/// does not hold, exactly like the node form. `no_path` is reserved for a missing sanctioned
+/// path, and an unknown entity is not an error.
+#[test]
+fn explaining_from_an_unknown_entity_answers_no_results_not_no_path() {
+    let (store, digest) = explain_store();
+
+    let unknown = "urn:ex:t74-unknown-from";
+    let envelope = explain(&store, &digest, json!({"from": unknown}));
+    assert_eq!(
+        envelope["status"], "no_results",
+        "the graph has nothing on a path from {unknown}, so the answer is no_results: {envelope}"
+    );
+    assert_ne!(
+        envelope["status"], "no_path",
+        "no_path would name a missing sanctioned path, which an unknown entity does not have: \
+         {envelope}"
+    );
+    assert_ne!(
+        envelope["status"], "error",
+        "an unknown entity is an answer, not a fault: {envelope}"
+    );
+    assert!(
+        path_entries(&envelope).is_empty()
+            && fact_texts(&envelope).is_empty()
+            && citations(&envelope).is_empty(),
+        "no_results carries no path, facts or citations: {envelope}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AC: a service-written approval is explainable and cites its own graph binding.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_service_written_approval_is_explainable_and_cites_its_own_graph_binding() {
+    let (store, digest) = fixture_store();
+    commit(&store, &approved_graph_binding(), "t74-approved-binding");
+    let config = writer_config(&digest);
+
+    let approved = "urn:ex:t74-approved";
+    let data = Quad::new(
+        node(approved),
+        node(&iri("satisfies")),
+        named(&iri("requirement-1")),
+        GraphName::NamedNode(node(APPROVED_GRAPH)),
+    );
+    let written = call_tool(
+        &store,
+        &config,
+        "transform",
+        transform_arguments(
+            WRITER_ACTOR,
+            "t74-approved-write",
+            APPROVED_DATA_AT,
+            APPROVED_DATA_AT,
+            None,
+            json!([{
+                "subject": approved,
+                "predicate": iri("satisfies"),
+                "object": iri("requirement-1"),
+                "graph": APPROVED_GRAPH,
+            }]),
+        ),
+    );
+    assert_eq!(
+        written["status"], "ok",
+        "the approved assertion is service-written: {written}"
+    );
+    let assertion = assertion_for(&store, &data);
+
+    let approval = call_tool(
+        &store,
+        &config,
+        "transform",
+        transform_arguments(
+            APPROVER,
+            "t74-approval-write",
+            APPROVED_AT,
+            APPROVED_AT,
+            None,
+            json!([{
+                "subject": APPROVER,
+                "predicate": TG_APPROVES,
+                "object": assertion,
+            }]),
+        ),
+    );
+    assert_eq!(
+        approval["status"], "ok",
+        "approval is its own dated service-written assertion: {approval}"
+    );
+
+    let envelope = explain(&store, &digest, json!({"iri": assertion}));
+    assert_eq!(
+        envelope["status"], "ok",
+        "a service-written approval is readable through explain: {envelope}"
+    );
+
+    let facts = fact_values(&envelope);
+    let approval_fact = facts
+        .iter()
+        .find(|fact| {
+            fact["text"].as_str().is_some_and(|text| {
+                text.contains(TG_APPROVES) && text.contains(APPROVER)
+            })
+        })
+        .unwrap_or_else(|| {
+            panic!("the explanation must report the service-written approval: {envelope}")
+        });
+    assert_eq!(
+        approval_fact["extractionTrust"], "curated",
+        "the approval carries its own trust: {approval_fact}"
+    );
+
+    let citations = citations(&envelope);
+    let approval_citation = citations
+        .iter()
+        .find(|citation| {
+            citation.assertor == APPROVER
+                && citation.validity.from.as_deref() == Some(APPROVED_AT)
+        })
+        .unwrap_or_else(|| {
+            panic!("the approval must be cited by its own assertor and date: {envelope}")
+        });
+    assert_eq!(
+        approval_citation.graph, DEFAULT_GRAPH,
+        "the approval data quad lives in the default graph, so its citation does: {envelope}"
+    );
+    assert_eq!(
+        approval_citation.pack_digest,
+        format!("sha256:{digest}"),
+        "the approval citation must come from the default graph's binding it actually lives in, \
+         not borrow a digest it cannot justify: {envelope}"
+    );
+    assert_ne!(
+        approval_citation.pack_digest,
+        format!("sha256:{APPROVED_DIGEST}"),
+        "the approved assertion's named-graph digest cannot justify the approval: {envelope}"
+    );
+
+    let approved_citation = citations
+        .iter()
+        .find(|citation| citation.assertor == WRITER_ACTOR)
+        .unwrap_or_else(|| {
+            panic!("the approved assertion must cite its own service-written statement: {envelope}")
+        });
+    assert_eq!(
+        approved_citation.graph, APPROVED_GRAPH,
+        "the approved assertion is cited from its own graph: {envelope}"
+    );
+    assert_eq!(
+        approved_citation.pack_digest,
+        format!("sha256:{APPROVED_DIGEST}"),
+        "the approved assertion is cited from its own graph binding: {envelope}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // AC: no uncited summary — every fact has a citation, and no provenance-bearing identifier
 // rides in a free-text field outside the cited arrays.
@@ -818,4 +1112,53 @@ fn no_uncited_summary_is_produced() {
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// #74 review round 1: an assertion whose reified `rdf:subject` is a literal is not an RDF
+// statement. `explain` must not fabricate a subject IRI to make it citable, so the assertion
+// answers `no_results` and produces no fact or citation.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_assertion_with_a_literal_subject_answers_no_results() {
+    let (store, digest) = fixture_store();
+    let assertion = "urn:assertion:01JQ8Z000000000000074A";
+    let activity = "urn:activity:t74-literal-subject";
+
+    // Otherwise well-formed: rdf:type, predicate, object, graph and a dated activity. Only the
+    // subject is an `xsd:string` literal, which no RDF statement can have.
+    let mut quads = vec![
+        prov(assertion, RDF_TYPE, named(RDF_STATEMENT)),
+        prov(
+            assertion,
+            RDF_SUBJECT,
+            Term::Literal(Literal::new_typed_literal(
+                "literal-subject",
+                node(XSD_STRING),
+            )),
+        ),
+        prov(assertion, RDF_PREDICATE, named(&iri("verifies"))),
+        prov(assertion, RDF_OBJECT, named(&iri("story-1"))),
+        prov(assertion, DCTERMS_IS_PART_OF, named(DEFAULT_GRAPH)),
+        prov(assertion, PROV_ATTRIBUTED_TO, named(ASSERTOR_NODE)),
+        prov(assertion, PROV_GENERATED_BY, named(activity)),
+    ];
+    quads.extend(activity_quads(activity, VALID_FROM, 5, &[assertion]));
+    commit(&store, &quads, "t74-literal-subject");
+
+    let envelope = explain(&store, &digest, json!({"iri": assertion}));
+    assert_eq!(
+        envelope["status"], "no_results",
+        "a literal `rdf:subject` is not a statement the graph can cite, so explaining that \
+         assertion is no_results: {envelope}"
+    );
+    assert!(
+        fact_texts(&envelope).is_empty() && citations(&envelope).is_empty(),
+        "no_results carries no fact and no citation: {envelope}"
+    );
+    assert!(
+        !fact_texts(&envelope).iter().any(|fact| fact.contains(assertion)),
+        "no fact may cite the unjustifiable assertion: {envelope}"
+    );
 }
