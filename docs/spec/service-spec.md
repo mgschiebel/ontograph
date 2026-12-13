@@ -155,7 +155,7 @@ semantic terms.
 |---|---|---|
 | Validity | `urn:tg:validFrom`, `urn:tg:validTo` | `xsd:dateTime` literals **on the assertion statement** (`urn:assertion:<ULID>`); the Transform activity keeps record lifetime only. An absent `validTo` means open-ended |
 | Approval | `urn:tg:approves` | Its own assertion in `urn:graph:provenance` whose object is the approved **assertion IRI**, carrying the asserting actor (`prov:wasAttributedTo`) and a dated validity interval; separable from the approved record and independently retractable |
-| Extraction trust | `urn:tg:extractionTrust` | One literal on the assertion, closed vocabulary `"curated"` / `"machine-extracted"`; pack data defaults to `curated`; the envelope's `extractionTrust` carries the same value per fact |
+| Extraction trust | `urn:tg:extractionTrust` | One literal on the assertion, closed vocabulary `"curated"` / `"machine-extracted"`. Bulk pack data has no assertion node (ADR-0004), so its trust rides on the **graph binding** and defaults to `curated`. Every citation carries `extractionTrust` beside validity, so `query`, `describe` and `trace` expose it per cited item |
 
 Validation criterion: every managed assertion carries exactly one `urn:tg:validFrom`
 (`xsd:dateTime`), at most one `urn:tg:validTo` not earlier than `validFrom`, and exactly one
@@ -226,7 +226,7 @@ Every tool result carries the following (#8, #15):
 ```
 status: ok | no_results | no_path | refused | error
 facts/rows: [...]
-citations: [{ graph, assertor, validity:{from,to}, packDigest }]
+citations: [{ graph, assertor, validity:{from,to}, packDigest, extractionTrust }]
 path/explanation: [...]
 ontology_terms: [...]
 completeness: { returned, offset, total_matches, remaining, complete,
@@ -238,6 +238,9 @@ Rules:
 
 - **Ranked deterministically** by validity, then recency, then specificity. No invented confidence
   score; extraction trust and validity carry the uncertainty (#8).
+- **Trust aggregation is conservative.** A fact aggregated from several statements is
+  `machine-extracted` if any of them is; a citation covering mixed trusts is split per distinct trust,
+  so a curated citation never stands in for extracted data (#32, ADR-0005).
 - **No path vs no results** are distinct answers. "No path from the installed ontology" names the
   missing type or predicate and points at `describe`; "no results" means the graph has nothing on a
   sanctioned path (#8, #15).
