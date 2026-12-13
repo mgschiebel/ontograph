@@ -3,10 +3,13 @@
 //! transport can answer `tools/call` without knowing about either module (ticket #70).
 
 use crate::describe;
-use crate::discover::PolicyMode;
+use crate::discover::{PolicyMode, WritePolicy};
+use crate::model::{GraphName, NamedNode, Quad, Term};
+use crate::policy::DeclaredTerms;
 use crate::query::{self, QueryConfig, QueryError, QueryErrorKind, QueryResult};
 use crate::response::{Completeness, ExtractionTrust, Fact, Status, ToolResponse};
-use crate::store::Store;
+use crate::store::{Store, StoreError};
+use crate::transform::{self, Transform, TransformError};
 
 pub struct ToolRequest {
     pub tool: String,
@@ -52,14 +55,16 @@ impl<'a> ToolRegistry<'a> {
     }
 }
 
-/// The tools this slice serves: `query` and `describe` (service spec §3.2).
+/// The tools this slice serves: `query`, `describe` and the opt-in `transform` (service spec §3.2).
 pub fn service_registry<'a>(
     store: &'a (dyn Store + Send + Sync),
     mode: PolicyMode,
+    writes: WritePolicy,
 ) -> ToolRegistry<'a> {
     let mut registry = ToolRegistry::new();
     registry.register(QueryTool { store, mode });
     registry.register(DescribeTool { store });
+    registry.register(TransformTool { store, mode, writes });
     registry
 }
 
@@ -116,6 +121,138 @@ impl ToolHandler for DescribeTool<'_> {
     }
 }
 
+/// `transform` is the opt-in write over the #43 primitive: the arguments are the primitive's
+/// fields (service spec §3.2/§4.1), and approval is deliberately not one of them.
+struct TransformTool<'a> {
+    store: &'a (dyn Store + Send + Sync),
+    mode: PolicyMode,
+    writes: WritePolicy,
+}
+
+#[derive(serde::Deserialize)]
+struct TransformArguments {
+    actor: String,
+    client_id: String,
+    #[serde(default)]
+    expected_head: Option<u64>,
+    policy: String,
+    at: String,
+    valid_from: String,
+    #[serde(default)]
+    valid_to: Option<String>,
+    #[serde(default)]
+    assert: Vec<AssertionArguments>,
+    #[serde(default)]
+    retract: Vec<String>,
+    #[serde(default)]
+    reinstate: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct AssertionArguments {
+    subject: String,
+    predicate: String,
+    object: String,
+    #[serde(default)]
+    graph: Option<String>,
+}
+
+impl ToolHandler for TransformTool<'_> {
+    fn name(&self) -> &'static str {
+        "transform"
+    }
+
+    fn handle(&self, request: &ToolRequest) -> Result<ToolResponse, ToolError> {
+        if self.writes == WritePolicy::Disabled {
+            return Ok(refusal_response(
+                Some("writes are disabled for this deployment".into()),
+                Vec::new(),
+            ));
+        }
+        let raw: serde_json::Value = serde_json::from_str(&request.input)
+            .map_err(|error| ToolError(format!("transform arguments: {error}")))?;
+        // Approval is a separate dated assertion (§3.5), never a transform field.
+        if raw.get("approval").is_some() {
+            return Ok(refusal_response(
+                Some(
+                    "approval is not a transform field; assert approval as its own dated assertion"
+                        .into(),
+                ),
+                Vec::new(),
+            ));
+        }
+        let arguments: TransformArguments = serde_json::from_value(raw)
+            .map_err(|error| ToolError(format!("transform arguments: {error}")))?;
+
+        let assert: Vec<Quad> = arguments
+            .assert
+            .iter()
+            .map(assertion_quad)
+            .collect::<Result<_, _>>()?;
+        validate_iri(&arguments.actor)?;
+        for iri in arguments.retract.iter().chain(arguments.reinstate.iter()) {
+            validate_iri(iri)?;
+        }
+        let retract: Vec<&str> = arguments.retract.iter().map(String::as_str).collect();
+        let reinstate: Vec<&str> = arguments.reinstate.iter().map(String::as_str).collect();
+
+        let transform = Transform {
+            actor: &arguments.actor,
+            client_id: &arguments.client_id,
+            expected_head: arguments.expected_head,
+            policy: &arguments.policy,
+            at: &arguments.at,
+            valid_from: &arguments.valid_from,
+            valid_to: arguments.valid_to.as_deref(),
+            assert: &assert,
+            retract: &retract,
+            reinstate: &reinstate,
+        };
+        let hook = DeclaredTerms::new(self.store, self.mode, &arguments.policy);
+        match transform::commit(self.store, &hook, &transform) {
+            Ok(_) => Ok(write_response()),
+            Err(TransformError::Rejected(violations)) => Ok(refusal_response(
+                Some(format!("transform rejected by policy: {violations:?}")),
+                Vec::new(),
+            )),
+            Err(TransformError::Store(StoreError::DuplicateTransform(id))) => {
+                Ok(refusal_response(
+                    Some(format!(
+                        "duplicate transform id <{id}>: replay rejected without effects"
+                    )),
+                    Vec::new(),
+                ))
+            }
+            Err(TransformError::Store(StoreError::Stale { expected, actual })) => {
+                Ok(refusal_response(
+                    Some(format!(
+                        "stale expected_head: expected {expected}, actual {actual}; rebase and retry"
+                    )),
+                    Vec::new(),
+                ))
+            }
+            Err(TransformError::Store(error)) => Err(tool_error(error)),
+        }
+    }
+}
+
+fn assertion_quad(assertion: &AssertionArguments) -> Result<Quad, ToolError> {
+    let graph = match &assertion.graph {
+        Some(graph) => GraphName::NamedNode(validate_iri(graph)?),
+        None => GraphName::DefaultGraph,
+    };
+    Ok(Quad::new(
+        validate_iri(&assertion.subject)?,
+        validate_iri(&assertion.predicate)?,
+        Term::NamedNode(validate_iri(&assertion.object)?),
+        graph,
+    ))
+}
+
+fn validate_iri(value: &str) -> Result<NamedNode, ToolError> {
+    NamedNode::new(value).map_err(|error| ToolError(format!("invalid IRI {value:?}: {error}")))
+}
+
 /// The `arguments` object is the handler's input, as compact JSON.
 fn arguments<T: serde::de::DeserializeOwned>(request: &ToolRequest) -> Result<T, ToolError> {
     serde_json::from_str(&request.input)
@@ -130,7 +267,10 @@ fn tool_error(error: impl std::fmt::Display) -> ToolError {
 /// the error's narrowing hint. Only a genuine fault becomes a protocol error.
 fn query_failure(error: QueryError) -> Result<ToolResponse, ToolError> {
     if is_refusal(error.kind()) {
-        Ok(refusal_response(&error))
+        Ok(refusal_response(
+            error.hint().map(str::to_owned),
+            named_terms(&error),
+        ))
     } else {
         Err(tool_error(error))
     }
@@ -159,13 +299,13 @@ fn named_terms(error: &QueryError) -> Vec<String> {
         .collect()
 }
 
-fn refusal_response(error: &QueryError) -> ToolResponse {
+fn refusal_response(note: Option<String>, ontology_terms: Vec<String>) -> ToolResponse {
     ToolResponse {
         status: Status::Refused,
         facts: Vec::new(),
         citations: Vec::new(),
         path: Vec::new(),
-        ontology_terms: named_terms(error),
+        ontology_terms,
         completeness: Completeness {
             returned: 0,
             offset: 0,
@@ -175,7 +315,28 @@ fn refusal_response(error: &QueryError) -> ToolResponse {
             handle: None,
             next_cursor: None,
             full_result_bytes: None,
-            note: error.hint().map(str::to_owned),
+            note,
+        },
+    }
+}
+
+fn write_response() -> ToolResponse {
+    ToolResponse {
+        status: Status::Ok,
+        facts: Vec::new(),
+        citations: Vec::new(),
+        path: Vec::new(),
+        ontology_terms: Vec::new(),
+        completeness: Completeness {
+            returned: 0,
+            offset: 0,
+            total_matches: 0,
+            remaining: 0,
+            complete: true,
+            handle: None,
+            next_cursor: None,
+            full_result_bytes: None,
+            note: None,
         },
     }
 }

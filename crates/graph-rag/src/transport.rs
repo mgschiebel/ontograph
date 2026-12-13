@@ -186,7 +186,7 @@ pub fn serve(
     mut reader: impl BufRead,
     mut writer: impl Write,
 ) -> std::io::Result<()> {
-    let registry = tools::service_registry(store, config.mode);
+    let registry = tools::service_registry(store, config.mode, config.writes);
     let mut line = String::new();
     loop {
         line.clear();

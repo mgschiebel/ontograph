@@ -571,12 +571,12 @@ pub(crate) fn store_error(error: StoreError) -> QueryError {
     QueryError::new(QueryErrorKind::Store, error.to_string(), None)
 }
 
-struct Declarations {
-    classes: HashSet<String>,
-    properties: HashSet<String>,
+pub(crate) struct Declarations {
+    pub(crate) classes: HashSet<String>,
+    pub(crate) properties: HashSet<String>,
 }
 
-fn declarations(quads: &[Quad]) -> Declarations {
+pub(crate) fn declarations(quads: &[Quad]) -> Declarations {
     let mut classes = HashSet::new();
     let mut properties = HashSet::new();
     for quad in quads {
@@ -612,7 +612,7 @@ fn declarations(quads: &[Quad]) -> Declarations {
     }
 }
 
-fn is_builtin(iri: &str) -> bool {
+pub(crate) fn is_builtin(iri: &str) -> bool {
     [
         "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
         "http://www.w3.org/2000/01/rdf-schema#",
