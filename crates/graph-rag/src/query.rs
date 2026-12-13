@@ -14,14 +14,12 @@ use crate::transform;
 use spargebra::algebra as al;
 use spargebra::term as st;
 use spargebra::{Query as SparqlQuery, SparqlParser};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Baseline result cap (service spec §3.2): a query may ask for fewer, never more.
 pub const MAX_LIMIT: usize = 100;
-
-/// Read time for the #43 fold: the latest applicable annotation.
-const READ_TIME: &str = "9999-12-31T23:59:59Z";
 
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 const RDF_STATEMENT: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#Statement";
@@ -504,9 +502,20 @@ pub fn execute<S: Store>(
         .filter(|quad| quad.graph_name == provenance_graph)
         .cloned()
         .collect();
-    let current = transform::current_quads(store, READ_TIME)
+    // The read's own `T`: future-dated entries are not yet applicable. `#55`/`#56` add the
+    // explicit as-of seam; until then every read folds at now.
+    let read_time = now_rfc3339();
+    let folded = transform::folded_assertions(store, &read_time)
         .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
-    let current: HashSet<Quad> = current.into_iter().collect();
+    let current: HashSet<Quad> = folded
+        .iter()
+        .filter(|assertion| assertion.current)
+        .filter_map(|assertion| assertion.quad.clone())
+        .collect();
+    let folded: HashMap<String, (bool, u64)> = folded
+        .into_iter()
+        .map(|assertion| (assertion.iri, (assertion.current, assertion.order)))
+        .collect();
     let managed = managed_quads(&provenance);
 
     let data: Vec<Quad> = all
@@ -520,7 +529,7 @@ pub fn execute<S: Store>(
         .into_iter()
         .take(MAX_LIMIT)
     {
-        let citation = cite(&solution.support, &data, &provenance)?;
+        let citation = cite(&solution.support, &data, &provenance, &folded)?;
         rows.push(Row {
             bindings: solution.bindings.into_iter().collect(),
             citation,
@@ -1019,7 +1028,17 @@ fn effective_boolean_value(term: &Term) -> bool {
 // Citations
 // ---------------------------------------------------------------------------
 
-fn cite(support: &[Quad], data: &[Quad], provenance: &[Quad]) -> Result<Citation, QueryError> {
+/// Per-assertion fold state at the read time: `(current, latest entry commit order)`. An
+/// assertion absent from the map has no dated entry (a hand-written record) and is treated as
+/// current.
+type AssertionStatus = HashMap<String, (bool, u64)>;
+
+fn cite(
+    support: &[Quad],
+    data: &[Quad],
+    provenance: &[Quad],
+    assertions: &AssertionStatus,
+) -> Result<Citation, QueryError> {
     let mut support = support.to_vec();
     if support.is_empty() {
         support = data.to_vec();
@@ -1027,7 +1046,7 @@ fn cite(support: &[Quad], data: &[Quad], provenance: &[Quad]) -> Result<Citation
     support.sort_by_key(quad_key);
     let mut first_error = None;
     for quad in &support {
-        match citation_for(quad, provenance) {
+        match citation_for(quad, provenance, assertions) {
             Ok(citation) => return Ok(citation),
             Err(error) => {
                 if first_error.is_none() {
@@ -1045,7 +1064,11 @@ fn cite(support: &[Quad], data: &[Quad], provenance: &[Quad]) -> Result<Citation
     }))
 }
 
-fn citation_for(quad: &Quad, provenance: &[Quad]) -> Result<Citation, QueryError> {
+fn citation_for(
+    quad: &Quad,
+    provenance: &[Quad],
+    assertions: &AssertionStatus,
+) -> Result<Citation, QueryError> {
     let graph = graph_text(&quad.graph_name);
     let graph_term = graph_as_term(&quad.graph_name);
 
@@ -1093,18 +1116,22 @@ fn citation_for(quad: &Quad, provenance: &[Quad]) -> Result<Citation, QueryError
 
     let subject_term = Term::from(quad.subject.clone());
     let predicate_term = Term::NamedNode(quad.predicate.clone());
-    let mut statements: Vec<&str> = provenance
+    // Only assertions current at the read time may cite. Among those, the latest validity wins,
+    // ties by the entry's commit order; the IRI is only a last-resort determinism tiebreak.
+    let mut selected: Option<(&str, u64, String, Validity)> = None;
+    for statement in provenance
         .iter()
         .filter(|candidate| {
             candidate.predicate.as_str() == RDF_TYPE
                 && matches!(&candidate.object, Term::NamedNode(kind) if kind.as_str() == RDF_STATEMENT)
         })
         .filter_map(|candidate| named_subject(&candidate.subject))
-        .collect();
-    statements.sort_unstable();
-    statements.dedup();
-
-    for statement in statements {
+    {
+        if let Some((current, _)) = assertions.get(statement)
+            && !current
+        {
+            continue;
+        }
         let statement_node = oxrdf_named(&named(statement));
         let same = provenance.iter().any(|candidate| {
             candidate.subject == statement_node.clone()
@@ -1137,32 +1164,81 @@ fn citation_for(quad: &Quad, provenance: &[Quad]) -> Result<Citation, QueryError
                 _ => None,
             });
         let Some(assertor) = assertor else {
-            return Err(QueryError::new(
-                QueryErrorKind::Uncited,
-                format!("assertion node <{statement}> has no prov:wasAttributedTo assertor"),
-                None,
-            ));
+            continue;
         };
         let validity = Validity {
             from: literal_at(provenance, statement, TG_VALID_FROM),
             to: literal_at(provenance, statement, TG_VALID_TO),
         };
-        return Ok(Citation {
-            graph,
-            assertor,
-            validity,
-            pack_digest: digest,
-        });
+        let order = assertions.get(statement).map_or(0, |(_, order)| *order);
+        let key = (validity.from.as_deref(), validity.to.as_deref(), order, statement);
+        if selected.as_ref().is_none_or(|(existing, existing_order, _, existing_validity)| {
+            (
+                existing_validity.from.as_deref(),
+                existing_validity.to.as_deref(),
+                *existing_order,
+                *existing,
+            ) < key
+        }) {
+            selected = Some((statement, order, assertor, validity));
+        }
     }
 
-    Err(QueryError::new(
-        QueryErrorKind::Uncited,
-        format!(
-            "no rdf:Statement assertion node for <{}> in graph <{graph}>",
-            subject_text(&subject_term)
-        ),
-        Some("the assertion metadata is missing from <urn:graph:provenance>".into()),
-    ))
+    let Some((_, _, assertor, validity)) = selected else {
+        return Err(QueryError::new(
+            QueryErrorKind::Uncited,
+            format!(
+                "no current rdf:Statement assertion node for <{}> in graph <{graph}>",
+                subject_text(&subject_term)
+            ),
+            Some("the assertion metadata is missing from <urn:graph:provenance>".into()),
+        ));
+    };
+    Ok(Citation {
+        graph,
+        assertor,
+        validity,
+        pack_digest: digest,
+    })
+}
+
+/// The read's `T` in the RFC 3339 UTC shape the store compares (whole seconds, `Z`).
+fn now_rfc3339() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    utc_from_unix(seconds)
+}
+
+fn utc_from_unix(seconds: u64) -> String {
+    let days = (seconds / 86_400) as i64;
+    let of_day = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        of_day / 3600,
+        (of_day % 3600) / 60,
+        of_day % 60
+    )
+}
+
+/// Howard Hinnant's days-to-civil algorithm (proleptic Gregorian, UTC).
+fn civil_from_days(days: i64) -> (i64, u64, u64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (
+        if month <= 2 { year + 1 } else { year },
+        month as u64,
+        day as u64,
+    )
 }
 
 fn literal_at(provenance: &[Quad], statement: &str, predicate: &str) -> Option<String> {
@@ -1309,5 +1385,17 @@ fn named_subject(subject: &oxrdf::NamedOrBlankNode) -> Option<&str> {
     match subject {
         oxrdf::NamedOrBlankNode::NamedNode(node) => Some(node.as_str()),
         oxrdf::NamedOrBlankNode::BlankNode(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utc_from_unix;
+
+    #[test]
+    fn utc_read_time_matches_the_store_shape() {
+        assert_eq!(utc_from_unix(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_from_unix(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(utc_from_unix(1_766_000_000), "2025-12-17T19:33:20Z");
     }
 }

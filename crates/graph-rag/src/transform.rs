@@ -178,6 +178,41 @@ pub fn current_quads<S: Store>(store: &S, at: &str) -> Result<Vec<Quad>, Transfo
     // Trust boundary: only quads in the provenance graph may shape the current view.
     let quads: Vec<&Quad> = quads.iter().filter(|q| in_prov_graph(q)).collect();
 
+    let mut current = Vec::new();
+    for folded in fold_assertions(&quads, at) {
+        if folded.current
+            && let Some(quad) = folded.quad
+            && !current.contains(&quad)
+        {
+            current.push(quad);
+        }
+    }
+    Ok(current)
+}
+
+/// Every assertion that has at least one dated entry, with its state at `at`. An assertion with
+/// no entry is outside the fold (a hand-written record) and is handled by the caller.
+#[derive(Debug, Clone)]
+pub(crate) struct FoldedAssertion {
+    pub iri: String,
+    pub current: bool,
+    /// The latest applicable entry's commit order; 0 when no entry applies.
+    pub order: u64,
+    pub quad: Option<Quad>,
+}
+
+/// The #35 fold shared by `current_quads` and the query citation selector (#46).
+pub(crate) fn folded_assertions<S: Store>(
+    store: &S,
+    at: &str,
+) -> Result<Vec<FoldedAssertion>, TransformError> {
+    let snapshot = store.snapshot().map_err(TransformError::Store)?;
+    let quads = snapshot.quads().map_err(TransformError::Store)?;
+    let quads: Vec<&Quad> = quads.iter().filter(|q| in_prov_graph(q)).collect();
+    Ok(fold_assertions(&quads, at))
+}
+
+fn fold_assertions(quads: &[&Quad], at: &str) -> Vec<FoldedAssertion> {
     let activities: HashSet<&str> = quads
         .iter()
         .filter(|q| {
@@ -197,7 +232,7 @@ pub fn current_quads<S: Store>(store: &S, at: &str) -> Result<Vec<Quad>, Transfo
     }
 
     let mut activity_info: HashMap<&str, Activity<'_>> = HashMap::new();
-    for q in &quads {
+    for q in quads {
         let Some(subject) = subject_iri(&q.subject) else {
             continue;
         };
@@ -248,7 +283,7 @@ pub fn current_quads<S: Store>(store: &S, at: &str) -> Result<Vec<Quad>, Transfo
     // An assertion's creating activity: a `generated` link from a different activity is a
     // modification entry, not a creation.
     let mut created_by: HashMap<&str, &str> = HashMap::new();
-    for q in &quads {
+    for q in quads {
         if q.predicate.as_str() != PROV_GENERATED_BY {
             continue;
         }
@@ -273,7 +308,7 @@ pub fn current_quads<S: Store>(store: &S, at: &str) -> Result<Vec<Quad>, Transfo
         .iter()
         .map(|iri| (*iri, Statement::default()))
         .collect();
-    for q in &quads {
+    for q in quads {
         let Some(subject) = subject_iri(&q.subject) else {
             continue;
         };
@@ -323,38 +358,36 @@ pub fn current_quads<S: Store>(store: &S, at: &str) -> Result<Vec<Quad>, Transfo
         }
     }
 
-    let mut current = Vec::new();
+    let mut folded = Vec::new();
     for (assertion, record) in &records {
-        let (Some(subject), Some(predicate), Some(object), Some(graph)) = (
+        let Some(entries) = entries.get(assertion) else {
+            continue;
+        };
+        let latest = entries
+            .iter()
+            .filter(|entry| entry.since <= at && entry.until.is_none_or(|until| at < until))
+            .max_by_key(|entry| (entry.since, entry.order));
+        let (current, order) = latest.map_or((false, 0), |entry| (entry.generated, entry.order));
+        let quad = match (
             record.subject.as_ref(),
             record.predicate.as_ref(),
             record.object.as_ref(),
             record.graph.as_ref(),
-        ) else {
-            continue;
+        ) {
+            (Some(subject), Some(predicate), Some(object), Some(graph)) => node_from_term(subject)
+                .map(|subject| {
+                    Quad::new(subject, predicate.clone(), object.clone(), graph.clone())
+                }),
+            _ => None,
         };
-        let Some(entries) = entries.get(assertion) else {
-            continue;
-        };
-        let Some(latest) = entries
-            .iter()
-            .filter(|entry| entry.since <= at && entry.until.is_none_or(|until| at < until))
-            .max_by_key(|entry| (entry.since, entry.order))
-        else {
-            continue;
-        };
-        if !latest.generated {
-            continue;
-        }
-        let Some(subject) = node_from_term(subject) else {
-            continue;
-        };
-        let quad = Quad::new(subject, predicate.clone(), object.clone(), graph.clone());
-        if !current.contains(&quad) {
-            current.push(quad);
-        }
+        folded.push(FoldedAssertion {
+            iri: (*assertion).to_owned(),
+            current,
+            order,
+            quad,
+        });
     }
-    Ok(current)
+    folded
 }
 
 fn in_prov_graph(q: &Quad) -> bool {
