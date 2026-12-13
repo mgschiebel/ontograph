@@ -1185,14 +1185,18 @@ fn citation_for(
     }
 
     let Some((_, _, assertor, validity)) = selected else {
-        return Err(QueryError::new(
-            QueryErrorKind::Uncited,
-            format!(
-                "no current rdf:Statement assertion node for <{}> in graph <{graph}>",
-                subject_text(&subject_term)
-            ),
-            Some("the assertion metadata is missing from <urn:graph:provenance>".into()),
-        ));
+        // ADR-0004: a graph bound to a pack cites its binding at graph level. The pack entity
+        // is the only stable assertor a bulk import can defend; validity is open because a
+        // pack payload carries no business truth interval (the load activity records lifetime).
+        return Ok(Citation {
+            graph,
+            assertor: pack.as_str().to_owned(),
+            validity: Validity {
+                from: None,
+                to: None,
+            },
+            pack_digest: digest,
+        });
     };
     Ok(Citation {
         graph,
@@ -1203,7 +1207,7 @@ fn citation_for(
 }
 
 /// The read's `T` in the RFC 3339 UTC shape the store compares (whole seconds, `Z`).
-fn now_rfc3339() -> String {
+pub(crate) fn now_rfc3339() -> String {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

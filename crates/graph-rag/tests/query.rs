@@ -78,12 +78,13 @@
 //! ) -> Result<QueryResult, QueryError>;
 //! ```
 //!
-//! For every row `execute` resolves the matched quad's data graph, reads its binding from
-//! `urn:graph:provenance` (`graph`, `packDigest` from `prov:value`) and selects its current
-//! `rdf:Statement` assertion node (`assertor` from `prov:wasAttributedTo`, `validity` from the
-//! `urn:tg:` interim validity terms). A row whose graph has no binding — or whose quad has no
-//! assertion node — is `Uncited`, naming what is missing: the service refuses rather than
-//! invent a graph/assertor/validity/digest.
+//! For every row `execute` resolves the matched quad's data graph and cites, in order
+//! (ADR-0004): the quad's current `rdf:Statement` assertion node when one exists (`assertor`
+//! from `prov:wasAttributedTo`, `validity` from the `urn:tg:` interim terms); otherwise the
+//! graph's #66 binding read from `urn:graph:provenance` (`graph`, `packDigest` from
+//! `prov:value`), with the pack entity as assertor and open validity. Only a row whose graph has
+//! no binding is `Uncited`, naming the missing binding: the service refuses rather than invent a
+//! graph/assertor/validity/digest.
 //!
 //! Review blockers (#46), pinned below:
 //!
@@ -926,10 +927,11 @@ fn a_row_whose_graph_has_no_pack_binding_is_refused_not_invented() {
 }
 
 #[test]
-fn a_row_whose_quad_has_no_assertion_node_is_refused_not_invented() {
-    // The graph is bound, but there is no `rdf:Statement` node to supply an assertor
-    // and validity; the engine must not make them up.
+fn a_row_whose_quad_has_no_assertion_node_cites_its_graph_binding() {
+    // ADR-0004: pack data has no `rdf:Statement` nodes, so a row in a bound graph cites the
+    // graph binding itself: the pack entity as assertor, open validity, the bound digest.
     let store = memory();
+    let digest = "0".repeat(64);
     let quad = Quad::new(
         NamedNode::new(iri("story-1")).unwrap(),
         NamedNode::new(RDF_TYPE).unwrap(),
@@ -937,17 +939,27 @@ fn a_row_whose_quad_has_no_assertion_node_is_refused_not_invented() {
         GraphName::DefaultGraph,
     );
     let mut quads = vec![quad];
-    quads.extend(binding_quads(DEFAULT_GRAPH, &"0".repeat(64)));
+    quads.extend(binding_quads(DEFAULT_GRAPH, &digest));
     commit(&store, &quads, "query-unasserted");
 
-    let query = format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Story }}");
-    let error = execute(&store, &plan(&query), &config(PolicyMode::Lenient))
-        .expect_err("a quad with no assertion node must be refused, not cited from thin air");
-    assert_eq!(error.kind(), QueryErrorKind::Uncited);
-    let message = error.to_string();
-    assert!(
-        message.contains(&iri("story-1")) || message.contains(DEFAULT_GRAPH),
-        "the refusal must name the uncited quad or its graph: {message}"
+    let result = run(
+        &store,
+        &format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Story }}"),
+        &config(PolicyMode::Lenient),
+    );
+    assert_eq!(result.rows.len(), 1, "the bound quad is cited, not dropped");
+    assert_eq!(
+        result.rows[0].citation,
+        Citation {
+            graph: DEFAULT_GRAPH.to_owned(),
+            assertor: format!("{PACK_IRI_PREFIX}{digest}"),
+            validity: Validity {
+                from: None,
+                to: None,
+            },
+            pack_digest: format!("sha256:{digest}"),
+        },
+        "the row cites its graph binding: graph, pack entity, open validity, bound digest"
     );
 }
 
