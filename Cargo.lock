@@ -116,8 +116,10 @@ version = "0.1.0"
 dependencies = [
  "oxigraph",
  "oxrdf",
+ "oxttl",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
