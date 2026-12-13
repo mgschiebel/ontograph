@@ -21,15 +21,14 @@ pub const MANIFEST_KEY: &str = "graph-rag/manifest";
 const DISCOVER_TTL_MS: u64 = 60_000;
 
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
-const SH_NODE_SHAPE: &str = "http://www.w3.org/ns/shacl#NodeShape";
 
-/// Whether the install carries SHACL shapes (service spec §4.4). Shapes are deployment data,
-/// not configuration: the disclosure is derived from the store.
+/// Whether the graph has actually been checked against SHACL shapes (service spec §4.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Validation {
-    /// No SHACL shapes are installed, so nothing checks the graph.
+    /// Nothing has validated the graph, so it must be disclosed as unchecked.
     Unvalidated,
-    /// SHACL shapes are installed; the graph is subject to them.
+    /// A validation pass produced a result for this graph. Not reachable yet: #44 owns the SHACL
+    /// engine, and a shape triple alone is not a validation result.
     Validated,
 }
 
@@ -229,21 +228,9 @@ pub fn discover(store: &dyn Store, config: &DiscoverConfig) -> Result<DiscoverRe
                 trace: true,
                 transform: writes_enabled,
             },
-            validation: validation_from(&quads),
+            validation: Validation::Unvalidated,
         },
     })
-}
-
-fn validation_from(quads: &[Quad]) -> Validation {
-    let has_shapes = quads.iter().any(|quad| {
-        quad.predicate.as_str() == RDF_TYPE
-            && matches!(&quad.object, Term::NamedNode(node) if node.as_str() == SH_NODE_SHAPE)
-    });
-    if has_shapes {
-        Validation::Validated
-    } else {
-        Validation::Unvalidated
-    }
 }
 
 fn counts_from(quads: &[Quad]) -> PackCounts {
