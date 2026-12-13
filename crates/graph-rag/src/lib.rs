@@ -8,6 +8,7 @@ pub mod model {
 }
 
 pub mod discover;
+pub mod install;
 pub mod oauth;
 pub mod pack;
 pub mod policy;

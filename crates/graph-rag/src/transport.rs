@@ -9,7 +9,7 @@
 
 use crate::discover::{
     self, CacheScope, DiscoverConfig, DiscoverManifest, DiscoverResult, MANIFEST_KEY, PolicyMode,
-    ResultType, UndeclaredTerms, WritePolicy,
+    ResultType, UndeclaredTerms, Validation, WritePolicy,
 };
 use crate::response::ENVELOPE_RESERVE_BYTES;
 use crate::store::Store;
@@ -290,7 +290,15 @@ fn manifest_value(manifest: &DiscoverManifest) -> Value {
             "trace": manifest.capabilities.trace,
             "transform": manifest.capabilities.transform,
         },
+        "validation": validation(manifest.validation),
     })
+}
+
+fn validation(validation: Validation) -> &'static str {
+    match validation {
+        Validation::Unvalidated => "unvalidated",
+        Validation::Validated => "validated",
+    }
 }
 
 fn cache_scope(scope: CacheScope) -> &'static str {

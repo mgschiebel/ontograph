@@ -22,6 +22,16 @@ const DISCOVER_TTL_MS: u64 = 60_000;
 
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 
+/// Whether the graph has actually been checked against SHACL shapes (service spec §4.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Validation {
+    /// Nothing has validated the graph, so it must be disclosed as unchecked.
+    Unvalidated,
+    /// A validation pass produced a result for this graph. Not reachable yet: #44 owns the SHACL
+    /// engine, and a shape triple alone is not a validation result.
+    Validated,
+}
+
 /// Deployment-supplied pack identity; the loader (#41) supplies the real values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackIdentity {
@@ -113,6 +123,7 @@ pub struct DiscoverManifest {
     pub limits: ManifestLimits,
     pub policies: ManifestPolicies,
     pub capabilities: ManifestCapabilities,
+    pub validation: Validation,
 }
 
 /// Deployment inputs the caller owns; the service derives everything else.
@@ -183,7 +194,8 @@ kept.";
 /// # Errors
 /// Propagates the store error when no snapshot can be read.
 pub fn discover(store: &dyn Store, config: &DiscoverConfig) -> Result<DiscoverResult, StoreError> {
-    let counts = counts_from(&store.snapshot()?.quads()?);
+    let quads = store.snapshot()?.quads()?;
+    let counts = counts_from(&quads);
     let writes_enabled = config.writes == WritePolicy::Enabled;
     Ok(DiscoverResult {
         supported_versions: SUPPORTED_VERSIONS
@@ -216,6 +228,7 @@ pub fn discover(store: &dyn Store, config: &DiscoverConfig) -> Result<DiscoverRe
                 trace: true,
                 transform: writes_enabled,
             },
+            validation: Validation::Unvalidated,
         },
     })
 }
