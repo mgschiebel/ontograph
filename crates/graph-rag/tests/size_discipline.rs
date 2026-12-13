@@ -500,7 +500,8 @@ fn a_declared_cap_below_the_envelope_reserve_refuses_instead_of_overshooting() {
 
 #[test]
 fn the_state_handle_and_cursor_are_required_together_and_are_not_session_state() {
-    let full = full_response((0..200).map(fact).collect());
+    // 800 small facts serialize past the 28 KiB usable body, so this result pages.
+    let full = full_response((0..800).map(fact).collect());
     let mut store = PageStore::new(config(PAGE_CAP_BYTES));
     let page = store
         .first(full, 1_000)
@@ -550,7 +551,8 @@ fn the_state_handle_and_cursor_are_required_together_and_are_not_session_state()
 
 #[test]
 fn the_state_handle_expires_at_the_configured_ttl() {
-    let full = full_response((0..200).map(fact).collect());
+    // 800 small facts serialize past the 28 KiB usable body, so this result pages.
+    let full = full_response((0..800).map(fact).collect());
     let ttl = 30;
 
     // Live just before the configured lifetime: pinning the TTL, not a hard-coded 900 s.
