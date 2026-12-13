@@ -390,3 +390,108 @@ fn unknown_tool_and_store_fault_stay_protocol_errors() {
         "a store fault still maps to JSON-RPC internal error: {fault_reply}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Finding 3: uncited data is a refusal, not a protocol error.
+//
+// `Uncited` is the ADR-0004 refusal for data the store cannot cite: no pack binding for the
+// graph it was read from (src/query.rs `citation_for`). Its message names the graph and carries
+// the corrective hint ("load the graph through the pack loader before querying it"), and
+// `describe` documents it as a typed refusal (src/describe.rs:40). Both tools must therefore
+// answer `status: "refused"` in a JSON-RPC *result*, exactly like the other refusals above.
+// ---------------------------------------------------------------------------
+
+const UNBOUND_GRAPH: &str = "urn:graph:unbound";
+const UNBOUND_SUBJECT: &str = "urn:ex:uncited-story";
+
+/// Loads the fixture pack (so `fx:Story` is declared, not an undeclared term) and then seeds an
+/// `fx:Story` instance in a named graph with no `urn:graph:provenance` binding — the same shape
+/// `tests/query.rs:899` and `tests/pack_citations.rs:386` use: data committed directly, without
+/// the #66 graph binding the pack loader adds.
+fn uncited_store() -> (MemoryStore, String) {
+    let (store, digest) = loaded_store();
+    let quad = Quad::new(
+        NamedNode::new(UNBOUND_SUBJECT).expect("subject IRI"),
+        NamedNode::new("http://www.w3.org/1999/02/22-rdf-syntax-ns#type").expect("rdf:type"),
+        NamedNode::new(format!("{FX}Story")).expect("Story class IRI"),
+        GraphName::NamedNode(NamedNode::new(UNBOUND_GRAPH).expect("graph IRI")),
+    );
+    store
+        .commit_transform(&TransformRequest {
+            add: &[quad],
+            retract: &[],
+            expected_head: None,
+            transform_id: "uncited-seed",
+        })
+        .expect("seed data the store cannot cite");
+    (store, digest)
+}
+
+/// ADR-0004 names the graph (or the subject read from it); `ontology_terms` is the settled
+/// carrier for named terms in a refusal envelope.
+fn names_uncited_thing(envelope: &Value) -> bool {
+    names_term(envelope, UNBOUND_GRAPH) || names_term(envelope, UNBOUND_SUBJECT)
+}
+
+/// The hint is preserved in `completeness.note`; accept its substance, not exact wording.
+fn note_preserves_hint(envelope: &Value) -> bool {
+    envelope["completeness"]["note"]
+        .as_str()
+        .is_some_and(|note| {
+            let note = note.to_lowercase();
+            note.contains("pack loader") || note.contains("cite")
+        })
+}
+
+#[test]
+fn uncited_query_is_a_refusal_result_not_a_protocol_error() {
+    let (store, digest) = uncited_store();
+    let sparql = format!("PREFIX fx: <{FX}>\nSELECT ?s WHERE {{ ?s a fx:Story }}");
+    let frames = [tools_call(1, "query", json!({"sparql": sparql}))];
+
+    let replies = serve_frames(&store, &discover_config(&digest, PolicyMode::Strict), &frames);
+    let reply = &replies[0];
+    assert_ne!(
+        reply["error"]["code"], -32603,
+        "an uncited-data refusal must not be an internal protocol error: {reply}"
+    );
+    let envelope = result_envelope(reply);
+    assert_eq!(
+        envelope["status"], "refused",
+        "uncited data is a refusal result, not a protocol error: {envelope}"
+    );
+    assert!(
+        names_uncited_thing(&envelope),
+        "the uncited graph or subject is named in ontology_terms: {envelope}"
+    );
+    assert!(
+        note_preserves_hint(&envelope),
+        "the corrective hint is preserved in completeness.note: {envelope}"
+    );
+}
+
+#[test]
+fn uncited_describe_is_a_refusal_result_not_a_protocol_error() {
+    let (store, digest) = uncited_store();
+    let frames = [tools_call(1, "describe", json!({"iri": format!("{FX}Story")}))];
+
+    let replies = serve_frames(&store, &discover_config(&digest, PolicyMode::Strict), &frames);
+    let reply = &replies[0];
+    assert_ne!(
+        reply["error"]["code"], -32603,
+        "an uncited-data refusal must not be an internal protocol error: {reply}"
+    );
+    let envelope = result_envelope(reply);
+    assert_eq!(
+        envelope["status"], "refused",
+        "uncited data is a refusal result, not a protocol error: {envelope}"
+    );
+    assert!(
+        names_uncited_thing(&envelope),
+        "the uncited graph or subject is named in ontology_terms: {envelope}"
+    );
+    assert!(
+        note_preserves_hint(&envelope),
+        "the corrective hint is preserved in completeness.note: {envelope}"
+    );
+}
