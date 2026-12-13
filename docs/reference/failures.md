@@ -1,0 +1,66 @@
+# Failures
+
+Four outcomes are answers and one is a protocol fault. A refusal is an envelope the agent can
+correct; a fault is not. Source: `src/tools.rs`, `src/query.rs`, `src/page.rs`,
+`src/transport.rs`; spec §§3.3–3.4.
+
+| Outcome | Carrier | `status` / JSON-RPC | Corrective hint |
+|---|---|---|---|
+| Answer | tool result | `ok` | — |
+| Nothing on a sanctioned path | tool result | `no_results` | none; the graph simply has nothing |
+| No trace path | tool result | `no_path` | `note` names the missing type or predicate and points at `describe` |
+| Recoverable rejection | tool result | `refused` | `note` carries the hint |
+| Genuine fault | JSON-RPC error | `-32603` (or `-32700`/`-32600`/`-32601`/`-32602`) | error `message` |
+
+## `no_results` vs `no_path`
+
+`no_results` means the graph has nothing on a sanctioned path: `describe` or `explain` on an
+unknown term, `query` with no matching row. `no_path` means a reachable-but-unsanctioned gap in a
+`trace`: its `note` names the missing type or predicate and points the agent at `describe`. They
+are distinct answers, never interchangeable. Source: spec §3.3.
+
+## Refusals
+
+A refusal is a normal result with `status: "refused"`, empty facts/citations/path, and the hint in
+`completeness.note`. The hint is the corrective action, not a restatement of the error.
+
+| Situation | Hint |
+|---|---|
+| Query uses an undeclared term under strict policy | `declare the term in the installed pack or use lenient mode` |
+| Query uses SPARQL Update | `use SELECT for reads; writes go only through the transform tool` |
+| Query uses `SERVICE` or `FROM`/`FROM NAMED` | remove federation and query the installed graphs |
+| Result exceeds the 100-row cap | `add LIMIT 100 or fewer to choose a bound, or narrow the pattern with a FILTER` |
+| Row cannot be cited (no pack binding / digest) | `load the graph through the pack loader before querying it` (or the specific binding fault) |
+| Single fact larger than the usable page body | `narrow the request or use shorter text so one fact fits, or raise the page size` |
+| Page cap leaves no usable body | `raise the page size above the envelope reserve, or narrow the request` |
+| Expired state handle | `repeat the original request to page the result again` |
+| Unknown state handle | `repeat the original request to start a fresh result` |
+| Unknown cursor | `continue with both the handle and the next_cursor the previous page returned` |
+| `trace` beyond depth 4 | `trace from or to an entity within 4 edges of the answer` |
+| `trace`/`explain` given no direction or both | pass exactly one of `from`/`to` (or `iri`/`from`) |
+| `transform` while writes are disabled | `writes are disabled for this deployment` |
+| `transform` carrying an `approval` field | `approval is not a transform field; assert approval as its own dated assertion` |
+| Unsupported transform policy | `unsupported policy "...": use "fail" or "warn"` |
+| Unsupported extraction trust | `unsupported extraction trust "...": use "curated" or "machine-extracted"` |
+| Transform rejected by policy | the recorded violations, zero state committed |
+| Duplicate transform id | `duplicate transform id <id>: replay rejected without effects` |
+| Stale `expected_head` | `stale expected_head: expected X, actual Y; rebase and retry` |
+
+Source: `query_failure`, `page_failure`, `refusal`, and `TransformTool::handle` in
+`src/tools.rs`; `PageError::hint` in `src/page.rs`.
+
+## Protocol faults
+
+Only a genuine fault becomes a JSON-RPC error; it never has an envelope and never drops the
+stream on a single bad frame.
+
+| Code | Situation |
+|---|---|
+| `-32700` | Malformed JSON-RPC frame (reply carries `id: null`). |
+| `-32600` | Request is not a JSON-RPC object, or has no `method`. |
+| `-32601` | Unknown method, including `initialize`. |
+| `-32602` | `tools/call` has no tool name, or names a tool the service does not serve. |
+| `-32603` | A tool argument is malformed, or the store fails while serving. |
+
+A refusal is **never** `-32603`; a fault is **never** a `refused` result. Source: `src/transport.rs`;
+spec §3.4.
