@@ -42,6 +42,7 @@ const REQUEST_ID: i64 = 1;
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 const OWL_CLASS: &str = "http://www.w3.org/2002/07/owl#Class";
 const OWL_OBJECT_PROPERTY: &str = "http://www.w3.org/2002/07/owl#ObjectProperty";
+const OWL_DATATYPE_PROPERTY: &str = "http://www.w3.org/2002/07/owl#DatatypeProperty";
 const PROV_DERIVED_FROM: &str = "http://www.w3.org/ns/prov#wasDerivedFrom";
 const PROV_VALUE: &str = "http://www.w3.org/ns/prov#value";
 const PROVENANCE_GRAPH: &str = "urn:graph:provenance";
@@ -107,16 +108,21 @@ fn account_quads() -> Vec<Quad> {
 /// More than one page at the 32 KiB cap: 120 rows of ~700-byte literals.
 fn large_quads() -> Vec<Quad> {
     let filler = "x".repeat(700);
-    let mut quads: Vec<Quad> = (0..120)
-        .map(|index| {
-            Quad::new(
-                node(&format!("urn:ex:item{index}")),
-                node("urn:ex:label"),
-                Term::Literal(Literal::new_simple_literal(format!("{index:03}-{filler}"))),
-                GraphName::DefaultGraph,
-            )
-        })
-        .collect();
+    // `urn:ex:label` must be declared or strict policy refuses the query instead of paging it.
+    let mut quads: Vec<Quad> = vec![Quad::new(
+        node("urn:ex:label"),
+        node(RDF_TYPE),
+        Term::NamedNode(node(OWL_DATATYPE_PROPERTY)),
+        GraphName::DefaultGraph,
+    )];
+    quads.extend((0..120).map(|index| {
+        Quad::new(
+            node(&format!("urn:ex:item{index}")),
+            node("urn:ex:label"),
+            Term::Literal(Literal::new_simple_literal(format!("{index:03}-{filler}"))),
+            GraphName::DefaultGraph,
+        )
+    }));
     quads.extend(binding_quads());
     quads
 }
@@ -259,6 +265,15 @@ fn post_with(
     tool: Option<&str>,
     extra: &[(&str, &str)],
 ) -> HttpReply {
+    // The 2026-07-28 transport requires the version header to match the body's `_meta`; a
+    // compliant server rejects a mismatch with 400/-32020.
+    let mut params = params.clone();
+    if let Some(object) = params.as_object_mut() {
+        object.insert(
+            "_meta".to_owned(),
+            json!({"io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION}),
+        );
+    }
     let body = json!({
         "jsonrpc": "2.0",
         "id": REQUEST_ID,
