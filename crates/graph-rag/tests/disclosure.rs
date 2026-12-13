@@ -17,16 +17,19 @@
 //! ```ignore
 //! // graph_rag::discover
 //! pub enum Validation {
-//!     /// No SHACL shapes are installed, so nothing checks the graph (§4.4).
+//!     /// No validation result exists, so nothing has checked the graph (§4.4).
 //!     Unvalidated,
-//!     /// SHACL shapes are installed; the graph is subject to them.
+//!     /// A validation result exists; the graph was checked against SHACL shapes.
+//!     ///
+//!     /// Unreachable until #44 produces that result.
 //!     Validated,
 //! }
 //! pub struct DiscoverManifest { /* … */ pub validation: Validation }
-//! // SHACL is deployment data, not configuration: a store with no `rdf:type sh:NodeShape`
-//! // subject cannot validate and reports `Unvalidated`. The MCP wire manifest under
-//! // `_meta["graph-rag/manifest"]` carries the word "unvalidated" too, so a client that only
-//! // reads `server/discover` is not told the graph is checked.
+//! // Shapes are deployment data, not configuration, and presence of a shape is not a validation
+//! // result: until #44 ships the engine the manifest reports `Unvalidated` whatever the store
+//! // holds, including a `sh:NodeShape` asserted through the agent-writable store. The MCP wire
+//! // manifest under `_meta["graph-rag/manifest"]` carries the word "unvalidated" too, so a client
+//! // that only reads `server/discover` is not told the graph is checked.
 //!
 //! // graph_rag::install — the disclosure part of #64's machine-readable install report.
 //! pub struct InstallReport {
@@ -114,8 +117,8 @@ fn quad(subject: &str, predicate: &str, object: &str) -> Quad {
     )
 }
 
-/// The same install plus one SHACL node shape: this install does have shapes, so its disclosure
-/// must differ from `installed_store()`'s.
+/// The same install plus one SHACL node shape. It is still `Unvalidated`: a shape triple is not a
+/// validation result (#44), so this install and `installed_store()` disclose the same state.
 fn installed_store_with_a_shape() -> MemoryStore {
     let store = installed_store();
     let shape = quad(&format!("{FX}StoryShape"), RDF_TYPE, SH_NODE_SHAPE);
@@ -157,7 +160,7 @@ fn no_shapes_install_is_unvalidated_in_discover() {
     );
     assert!(
         result.manifest.counts.classes > 0 && result.manifest.counts.edges > 0,
-        "the install is non-empty, so 'unvalidated' is about missing shapes, not an empty store"
+        "the install is non-empty, so 'unvalidated' means no validation result, not an empty store"
     );
 }
 
@@ -165,6 +168,17 @@ fn no_shapes_install_is_unvalidated_in_discover() {
 fn an_installed_shape_is_not_claimed_validated() {
     let store = installed_store_with_a_shape();
     let installed = config(PolicyMode::Strict);
+
+    let shape = quad(&format!("{FX}StoryShape"), RDF_TYPE, SH_NODE_SHAPE);
+    assert!(
+        store
+            .snapshot()
+            .expect("a snapshot")
+            .contains(&shape)
+            .expect("the snapshot answers"),
+        "the shape-carrying store must actually hold its sh:NodeShape quad"
+    );
+
     let discovered = discover(&store, &installed).expect("an installed graph discovers");
     let report = install_report(&store, &installed).expect("an install report is produced");
 
