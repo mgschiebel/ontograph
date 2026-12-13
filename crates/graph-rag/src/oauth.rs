@@ -7,6 +7,11 @@
 //! resource server's own job, compared against the wall clock. A deployment with no
 //! authorization server may instead configure one [`StaticBearer`], and that fallback survives
 //! a verifier that refuses the token. Local stdio never reaches this module: it has no auth.
+//!
+//! Two deliberate limits. Header parsing is lenient where RFC 6750 is not: the token is
+//! everything after the first space, so spaces inside a credential are accepted and the
+//! multi-space form RFC 6750 allows is rejected. And the [`TokenVerifier`] validates identity
+//! and audience while the resource server owns expiry; #18 inherits that split unchanged.
 
 use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,11 +25,21 @@ pub struct AuthConfig {
 }
 
 /// A single operator-issued bearer token for deployments with no authorization server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StaticBearer {
     pub token: String,
     pub client_id: String,
     pub scopes: Vec<String>,
+}
+
+impl std::fmt::Debug for StaticBearer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StaticBearer")
+            .field("token", &"<redacted>")
+            .field("client_id", &self.client_id)
+            .field("scopes", &self.scopes)
+            .finish()
+    }
 }
 
 /// What a verified token says; the resource server still checks `expires_at`.
@@ -53,12 +68,15 @@ pub trait TokenVerifier: Send + Sync {
     fn verify(&self, token: &str) -> Result<TokenClaims, AuthError>;
 }
 
-/// RFC 9728 protected-resource metadata. `authorization_servers` is OPTIONAL in RFC 9728, so an
-/// empty list is how a static-bearer-only deployment names no authorization server.
+/// RFC 9728 protected-resource metadata. RFC 9728 §3.2 requires zero-value parameters to be
+/// omitted, so an empty `authorization_servers` (a static-bearer-only deployment names no
+/// authorization server) or an empty `scopes_supported` is left off the wire entirely.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProtectedResourceMetadata {
     pub resource: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub authorization_servers: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scopes_supported: Vec<String>,
     pub bearer_methods_supported: Vec<String>,
 }
@@ -179,5 +197,30 @@ mod tests {
         assert_eq!(bearer_token(Some("Bearer ")), Err(AuthError::Malformed));
         assert_eq!(bearer_token(Some("Bearer")), Err(AuthError::Malformed));
         assert_eq!(bearer_token(None), Err(AuthError::Missing));
+    }
+
+    #[test]
+    fn static_bearer_debug_redacts_the_secret() {
+        let bearer = StaticBearer {
+            token: "s3cret".to_owned(),
+            client_id: "https://ci.example/runner".to_owned(),
+            scopes: vec!["graph.read".to_owned()],
+        };
+        let rendered = format!("{bearer:?}");
+        assert!(rendered.contains("token: \"<redacted>\""), "{rendered}");
+        assert!(!rendered.contains("s3cret"), "{rendered}");
+    }
+
+    #[test]
+    fn zero_value_parameters_are_omitted_from_metadata_json() {
+        let metadata = ProtectedResourceMetadata {
+            resource: "https://graph.example/mcp".to_owned(),
+            authorization_servers: vec![],
+            scopes_supported: vec![],
+            bearer_methods_supported: vec!["header".to_owned()],
+        };
+        let wire = serde_json::to_value(&metadata).expect("the metadata is served as JSON");
+        assert!(wire.get("authorization_servers").is_none(), "{wire}");
+        assert!(wire.get("scopes_supported").is_none(), "{wire}");
     }
 }
