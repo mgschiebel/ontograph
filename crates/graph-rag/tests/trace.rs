@@ -774,9 +774,9 @@ fn no_path_names_the_gap_and_points_at_describe() {
         .as_str()
         .unwrap_or_else(|| panic!("no_path must carry a note naming the gap: {envelope}"));
     assert!(
-        note.contains("Story") || note.contains("relatesTo"),
-        "the note must name the missing type or predicate (fx:Story or fx:relatesTo), \
-         got {note:?}"
+        note.contains(&iri("relatesTo")),
+        "the note must name the undeclared predicate fx:relatesTo, not the declared type \
+         fx:Story, got {note:?}"
     );
     assert!(
         note.to_lowercase().contains("describe"),
