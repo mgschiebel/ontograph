@@ -695,3 +695,342 @@ fn ranked_rows_carry_validity_and_extraction_trust() {
     let validity = validity_by_object(&envelope);
     assert_eq!(validity.len(), facts.len());
 }
+
+// ---------------------------------------------------------------------------
+// #57 extension (appended, owner decision): specificity is ontology depth.
+// A fact whose class or predicate sits deeper in the pack's declared
+// `rdfs:subClassOf` / `rdfs:subPropertyOf` chain ranks first. Deeper wins;
+// there is no invented score. See service spec §3.3 "validity, then recency,
+// then specificity".
+//
+// The hierarchy is declared in the seeded graph: the #37 fixture pack carries
+// none (fixtures/test-pack/payloads/ontology.ttl has only flat classes and
+// properties). Each declared term is also typed as `owl:ObjectProperty` or
+// `owl:Class`, because strict mode reads declarations from `rdf:type` and would
+// otherwise turn the query into an `UndeclaredTerm` refusal.
+// ---------------------------------------------------------------------------
+
+const RDFS_SUBCLASS: &str = "http://www.w3.org/2000/01/rdf-schema#subClassOf";
+const RDFS_SUBPROPERTY: &str = "http://www.w3.org/2000/01/rdf-schema#subPropertyOf";
+const OWL_CLASS: &str = "http://www.w3.org/2002/07/owl#Class";
+const OWL_OBJECT_PROPERTY: &str = "http://www.w3.org/2002/07/owl#ObjectProperty";
+
+/// The comparison prices both facts identically: open validity from 2020, asserted at the
+/// same instant with the same commit order.
+const SAME_VALID_FROM: &str = "2020-01-01T00:00:00Z";
+
+fn default_graph_quad(subject: &str, predicate: &str, object: Term) -> Quad {
+    Quad::new(node(subject), node(predicate), object, GraphName::DefaultGraph)
+}
+
+fn declaration(local: &str, kind: &str) -> Quad {
+    default_graph_quad(
+        &iri(local),
+        RDF_TYPE,
+        Term::NamedNode(node(kind)),
+    )
+}
+
+fn sub_property(child: &str, parent: &str) -> Quad {
+    default_graph_quad(&iri(child), RDFS_SUBPROPERTY, Term::NamedNode(node(&iri(parent))))
+}
+
+fn sub_class(child: &str, parent: &str) -> Quad {
+    default_graph_quad(&iri(child), RDFS_SUBCLASS, Term::NamedNode(node(&iri(parent))))
+}
+
+/// Assert one data quad at the shared ranking inputs (open validity, one assertion time).
+fn assert_tied(quads: &mut Vec<Quad>, fact: &Quad, index: usize) {
+    quads.extend(assertion_quads(
+        fact,
+        &assertion_iri(index),
+        ASSERTOR,
+        SAME_VALID_FROM,
+        None,
+    ));
+    quads.extend(activity_quads(
+        &activity_iri(index),
+        SAME_VALID_FROM,
+        1,
+        &assertion_iri(index),
+    ));
+}
+
+/// The fixture's own `fx:test-1 fx:verifies fx:story-1` plus `fx:test-1 fx:subVerifies
+/// fx:story-2`. With `with_hierarchy`, `fx:subVerifies rdfs:subPropertyOf fx:verifies` is
+/// declared; without it the two predicates have equal depth.
+fn seed_predicate_hierarchy(with_hierarchy: bool) -> (MemoryStore, String) {
+    let (store, digest) = loaded_store();
+    let super_fact = default_graph_quad(
+        &iri("test-1"),
+        &iri("verifies"),
+        Term::NamedNode(node(&iri("story-1"))),
+    );
+    let sub_fact = default_graph_quad(
+        &iri("test-1"),
+        &iri("subVerifies"),
+        Term::NamedNode(node(&iri("story-2"))),
+    );
+
+    let mut quads = vec![declaration("subVerifies", OWL_OBJECT_PROPERTY)];
+    if with_hierarchy {
+        quads.push(sub_property("subVerifies", "verifies"));
+    }
+    quads.push(super_fact.clone());
+    quads.extend(assertion_quads(
+        &super_fact,
+        &assertion_iri(0),
+        ASSERTOR,
+        SAME_VALID_FROM,
+        None,
+    ));
+    quads.extend(activity_quads(
+        &activity_iri(0),
+        SAME_VALID_FROM,
+        1,
+        &assertion_iri(0),
+    ));
+    quads.push(sub_fact.clone());
+    assert_tied(&mut quads, &sub_fact, 1);
+
+    commit_only_new(&store, &quads, "ranking-specificity-predicate");
+    (store, digest)
+}
+
+/// The fixture's `fx:story-1 a fx:Story` plus `fx:story-2 a fx:SubStory`, with
+/// `fx:SubStory rdfs:subClassOf fx:Story` declared.
+fn seed_class_hierarchy() -> (MemoryStore, String) {
+    let (store, digest) = loaded_store();
+    let super_fact = default_graph_quad(
+        &iri("story-1"),
+        RDF_TYPE,
+        Term::NamedNode(node(&iri("Story"))),
+    );
+    let sub_fact = default_graph_quad(
+        &iri("story-2"),
+        RDF_TYPE,
+        Term::NamedNode(node(&iri("SubStory"))),
+    );
+
+    let mut quads = vec![
+        declaration("SubStory", OWL_CLASS),
+        sub_class("SubStory", "Story"),
+        super_fact.clone(),
+    ];
+    quads.extend(assertion_quads(
+        &super_fact,
+        &assertion_iri(0),
+        ASSERTOR,
+        SAME_VALID_FROM,
+        None,
+    ));
+    quads.extend(activity_quads(
+        &activity_iri(0),
+        SAME_VALID_FROM,
+        1,
+        &assertion_iri(0),
+    ));
+    quads.push(sub_fact.clone());
+    assert_tied(&mut quads, &sub_fact, 1);
+
+    commit_only_new(&store, &quads, "ranking-specificity-class");
+    (store, digest)
+}
+
+/// Commit the given quads, dropping any the pack already committed (the fixture's own data
+/// quad is reused, so only its assertion node is added).
+fn commit_only_new(store: &MemoryStore, quads: &[Quad], transform_id: &str) {
+    let snapshot = store.snapshot().expect("snapshot");
+    let add: Vec<Quad> = quads
+        .iter()
+        .filter(|quad| !snapshot.contains(quad).expect("snapshot contains"))
+        .cloned()
+        .collect();
+    commit(store, &add, transform_id);
+}
+
+fn query_envelope(store: &MemoryStore, digest: &str, sparql: &str) -> Value {
+    let frames = [tools_call(1, json!({"sparql": sparql}))];
+    let replies = serve_frames(store, &discover_config(digest), &frames);
+    assert_eq!(replies.len(), 1, "one request gets one reply");
+    let envelope = result_envelope(&replies[0]);
+    assert_eq!(
+        envelope["status"], "ok",
+        "the seeded rows answer `ok`: {envelope}"
+    );
+    envelope
+}
+
+/// Matches the two facts whose predicates are `fx:verifies` and its declared subproperty.
+fn predicate_ranking_query() -> String {
+    format!(
+        "PREFIX fx: <{FX}>\nSELECT ?o WHERE {{ fx:test-1 (fx:verifies|fx:subVerifies) ?o }}"
+    )
+}
+
+/// Matches typed subjects whose class is `fx:Story` or its declared subclass.
+fn class_ranking_query() -> String {
+    format!(
+        "PREFIX fx: <{FX}>\nSELECT ?s WHERE {{ ?s a ?c . FILTER(?c = fx:Story || ?c = fx:SubStory) }}"
+    )
+}
+
+/// The two seeded facts carry the same validity interval and the same assertion inputs, so
+/// only specificity (ontology depth) can order them.
+fn assert_specificity_tie(envelope: &Value) {
+    let validity = validity_by_object(envelope);
+    assert_eq!(
+        validity.len(),
+        2,
+        "both specificity candidates are ranked: {envelope}"
+    );
+    assert_eq!(
+        validity[0].1, validity[1].1,
+        "the test seeds a validity tie, so only specificity can order these facts: {validity:?}"
+    );
+    assert_eq!(
+        validity[0].2, validity[1].2,
+        "the test seeds a validity tie, so only specificity can order these facts: {validity:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AC: specificity is ontology depth — the deeper predicate ranks first.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn specificity_ranks_the_deeper_predicate_first() {
+    let (store, digest) = seed_predicate_hierarchy(true);
+    let envelope = query_envelope(&store, &digest, &predicate_ranking_query());
+
+    assert_eq!(
+        ranked_objects(&envelope),
+        vec![iri("story-2"), iri("story-1")],
+        "the fact carried by fx:subVerifies (declared rdfs:subPropertyOf fx:verifies) must rank \
+         above the fact carried by the super-predicate fx:verifies"
+    );
+    assert_specificity_tie(&envelope);
+}
+
+// ---------------------------------------------------------------------------
+// AC: specificity is ontology depth — the deeper class ranks first.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn specificity_ranks_the_deeper_class_first() {
+    let (store, digest) = seed_class_hierarchy();
+    let envelope = query_envelope(&store, &digest, &class_ranking_query());
+
+    assert_eq!(
+        ranked_objects(&envelope),
+        vec![iri("story-2"), iri("story-1")],
+        "the subject whose class is declared rdfs:subClassOf the other subject's class must rank \
+         above the superclass subject"
+    );
+    assert_specificity_tie(&envelope);
+}
+
+// ---------------------------------------------------------------------------
+// AC: the specificity winner is graph-derived and stable in and across processes.
+// Specificity is graph-derived: it comes from the declared `rdfs:subPropertyOf` /
+// `rdfs:subClassOf` chain in the store, never from row position or an invented score.
+// This is the tie scenario of `identical_order_within_one_process_and_across_processes`
+// extended with a declared hierarchy, so it asserts the actual winner, not only stability.
+// ---------------------------------------------------------------------------
+
+const SPECIFICITY_CHILD: &str = "GRAPH_RAG_SPECIFICITY_CHILD";
+
+#[test]
+fn specificity_breaks_the_tie_identically_across_processes() {
+    let (store, digest) = seed_predicate_hierarchy(true);
+    let frames = [
+        tools_call(1, json!({"sparql": predicate_ranking_query()})),
+        tools_call(2, json!({"sparql": predicate_ranking_query()})),
+    ];
+    let replies = serve_frames(&store, &discover_config(&digest), &frames);
+    assert_eq!(replies.len(), 2, "two requests get two replies");
+    let first = result_envelope(&replies[0]);
+    let second = result_envelope(&replies[1]);
+
+    assert_eq!(
+        ranked_objects(&first),
+        vec![iri("story-2"), iri("story-1")],
+        "the deeper predicate's fact must win the equal-validity, equal-recency tie"
+    );
+    let in_process = tied_facts(&first);
+    assert_eq!(
+        in_process,
+        tied_facts(&second),
+        "the specificity winner must not change between two runs in one process"
+    );
+
+    let child = specificity_child_facts();
+    let child_again = specificity_child_facts();
+    assert_eq!(
+        child, child_again,
+        "two separate server processes must return the same specificity winner"
+    );
+    assert_eq!(
+        in_process, child,
+        "a separate process must return the same byte-identical fact order as this one"
+    );
+}
+
+fn specificity_child_facts() -> String {
+    let exe = std::env::current_exe().expect("the test binary path");
+    let output = Command::new(exe)
+        .args(["--exact", "specificity_probe_child", "--nocapture"])
+        .env(SPECIFICITY_CHILD, "1")
+        .output()
+        .expect("the child test process runs");
+    assert!(
+        output.status.success(),
+        "the child process must succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("child output is UTF-8");
+    stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("GRAPH_RAG_SPECIFICITY_FACTS="))
+        .unwrap_or_else(|| panic!("the child printed no fact order; stdout: {stdout}"))
+        .to_owned()
+}
+
+/// Runs the hierarchy tie scenario in a spawned process; a no-op in a normal test run.
+#[test]
+fn specificity_probe_child() {
+    if std::env::var_os(SPECIFICITY_CHILD).is_none() {
+        return;
+    }
+    let (store, digest) = seed_predicate_hierarchy(true);
+    let envelope = query_envelope(&store, &digest, &predicate_ranking_query());
+    println!("GRAPH_RAG_SPECIFICITY_FACTS={}", tied_facts(&envelope));
+}
+
+// ---------------------------------------------------------------------------
+// AC: with no hierarchy, the fallback winner is still deterministic (not pinned).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn no_hierarchy_falls_back_deterministically() {
+    let (first_store, first_digest) = seed_predicate_hierarchy(false);
+    let (second_store, second_digest) = seed_predicate_hierarchy(false);
+
+    let first = query_envelope(&first_store, &first_digest, &predicate_ranking_query());
+    let second = query_envelope(&second_store, &second_digest, &predicate_ranking_query());
+
+    assert_eq!(
+        ranked_objects(&first).len(),
+        2,
+        "both facts are ranked without a declared hierarchy: {first}"
+    );
+    assert!(
+        !facts(&first).is_empty() && facts(&first).len() == facts(&second).len(),
+        "both runs return the same fact count: {first} vs {second}"
+    );
+    assert_eq!(
+        tied_facts(&first),
+        tied_facts(&second),
+        "with no rdfs:subPropertyOf declared for either fact, two runs must agree on the winner"
+    );
+}
