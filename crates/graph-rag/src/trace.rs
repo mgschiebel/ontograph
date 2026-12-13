@@ -69,9 +69,9 @@ pub fn trace(
         }
     };
 
-    // The same current-assertion read as `query::execute` and `describe` (#35/ADR-0003): a
-    // retracted managed row is kept and marked, never current, and the fold's state is what
-    // `citation_for` reads.
+    // Unlike `query::execute` and `describe`, which drop non-current managed quads (#35): trace
+    // keeps a retracted managed row (`asserted`) to report it stale, excludes it from `current`,
+    // and reads validity through `citation_for` (ADR-0003).
     let read_time = now_rfc3339();
     let snapshot = store.snapshot().map_err(store_error)?;
     let all = snapshot.quads().map_err(store_error)?;
