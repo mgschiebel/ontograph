@@ -11,5 +11,6 @@ oxigraph = { path = "../../vendor/oxigraph", default-features = false, features 
 oxrdf = "=0.3.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+spargebra = "=0.4.9"
 sha2 = "0.11"
 getrandom = "0.4"
