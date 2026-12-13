@@ -1034,3 +1034,241 @@ fn no_hierarchy_falls_back_deterministically() {
         "with no rdfs:subPropertyOf declared for either fact, two runs must agree on the winner"
     );
 }
+
+// ---------------------------------------------------------------------------
+// #57 extension (appended, owner decision on #31): ranking vs query bounds is
+// hybrid.
+//
+// - An explicit `ORDER BY`, with or without `LIMIT`/`OFFSET`, is the agent's
+//   instruction: evaluate and bound as written. The returned set is NOT
+//   re-ranked.
+// - A bare `LIMIT`/`OFFSET` with no `ORDER BY` bounds the *ranked* solution:
+//   evaluate unbounded, rank by validity -> recency -> ontology depth, then
+//   bound, so a bounded answer never omits a higher-ranked fact.
+//
+// The seed lists five facts in evaluation order (the fixture's own
+// `fx:test-1 fx:verifies fx:story-1` quad first, then these rows as listed),
+// with the assertion time rising across that order. Every fact is current-valid
+// and carried by `fx:verifies`, so recency alone ranks them, newest first: the
+// ranked order is the exact reverse of the evaluation order.
+// ---------------------------------------------------------------------------
+
+fn five_ranked_facts() -> (MemoryStore, String) {
+    let rows = [
+        Ranked {
+            object: "story-1",
+            valid_from: SAME_VALID_FROM,
+            valid_to: None,
+            asserted_at: "2020-01-01T00:00:00Z",
+            order: 1,
+        },
+        Ranked {
+            object: "story-2",
+            valid_from: SAME_VALID_FROM,
+            valid_to: None,
+            asserted_at: "2021-01-01T00:00:00Z",
+            order: 2,
+        },
+        Ranked {
+            object: "story-3",
+            valid_from: SAME_VALID_FROM,
+            valid_to: None,
+            asserted_at: "2022-01-01T00:00:00Z",
+            order: 3,
+        },
+        Ranked {
+            object: "story-4",
+            valid_from: SAME_VALID_FROM,
+            valid_to: None,
+            asserted_at: "2023-01-01T00:00:00Z",
+            order: 4,
+        },
+        Ranked {
+            object: "story-5",
+            valid_from: SAME_VALID_FROM,
+            valid_to: None,
+            asserted_at: "2024-01-01T00:00:00Z",
+            order: 5,
+        },
+    ];
+    seed_ranked(&rows)
+}
+
+/// The five seeded objects, in the order the ranking puts them: newest assertion first.
+fn ranked_five() -> Vec<String> {
+    ["story-5", "story-4", "story-3", "story-2", "story-1"]
+        .iter()
+        .map(|object| iri(object))
+        .collect()
+}
+
+/// The five-object query with the given solution-modifier suffix (`""`, `" LIMIT 2"`, ...).
+fn five_object_query(suffix: &str) -> String {
+    format!("{}{suffix}", ranking_query())
+}
+
+/// Map each fact back to its seeded object, in envelope order. Unlike `ranked_objects`, this
+/// knows all five seeded objects; the assertion is about order, never the rendered text.
+fn five_objects(envelope: &Value) -> Vec<String> {
+    let known: Vec<String> = ["story-1", "story-2", "story-3", "story-4", "story-5"]
+        .iter()
+        .map(|object| iri(object))
+        .collect();
+    facts(envelope)
+        .iter()
+        .map(|fact| {
+            let text = fact["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("fact carries text: {fact}"));
+            let found: Vec<&String> = known
+                .iter()
+                .filter(|object| text.contains(&format!("<{object}>")))
+                .collect();
+            assert_eq!(
+                found.len(),
+                1,
+                "each fact binds exactly one seeded object: {text}"
+            );
+            found[0].clone()
+        })
+        .collect()
+}
+
+fn five_ranked_envelope(store: &MemoryStore, digest: &str, suffix: &str) -> Value {
+    query_envelope(store, digest, &five_object_query(suffix))
+}
+
+// ---------------------------------------------------------------------------
+// AC: a bare LIMIT bounds the ranked solution, not evaluation order.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bare_limit_returns_the_highest_ranked_facts() {
+    let (store, digest) = five_ranked_facts();
+    let ranked = five_objects(&five_ranked_envelope(&store, &digest, ""));
+    assert_eq!(
+        ranked,
+        ranked_five(),
+        "the seed's ranked order is newest assertion first; evaluation order is the reverse"
+    );
+
+    let bounded = five_objects(&five_ranked_envelope(&store, &digest, " LIMIT 2"));
+    assert_eq!(
+        bounded,
+        vec![iri("story-5"), iri("story-4")],
+        "a bare LIMIT must bound the ranked solution: the two highest-ranked facts, in ranked \
+         order, not the first two in evaluation order"
+    );
+    assert_eq!(
+        bounded,
+        ranked[..2].to_vec(),
+        "a bounded answer is the prefix of the unbounded ranked answer, so it never omits a \
+         higher-ranked fact"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AC: a bare LIMIT with OFFSET pages through the ranked solution.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bare_limit_with_offset_bounds_the_ranked_order() {
+    let (store, digest) = five_ranked_facts();
+    let ranked = five_objects(&five_ranked_envelope(&store, &digest, ""));
+    assert_eq!(
+        ranked,
+        ranked_five(),
+        "the seed's ranked order is newest assertion first; evaluation order is the reverse"
+    );
+
+    let page = five_objects(&five_ranked_envelope(&store, &digest, " LIMIT 2 OFFSET 1"));
+    assert_eq!(
+        page,
+        vec![iri("story-4"), iri("story-3")],
+        "a bare LIMIT/OFFSET must page through the ranked solution: SKIP one ranked fact, take \
+         the next two, in ranked order"
+    );
+    assert_eq!(
+        page,
+        ranked[1..3].to_vec(),
+        "OFFSET 1 must skip the highest-ranked fact, not the first fact in evaluation order"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AC: an explicit ORDER BY is the agent's instruction and is never re-ranked.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn explicit_order_by_is_not_reranked() {
+    let (store, digest) = five_ranked_facts();
+    let ranked = five_objects(&five_ranked_envelope(&store, &digest, ""));
+    assert_eq!(
+        ranked,
+        ranked_five(),
+        "the service ranking is newest assertion first, the opposite of ascending ?o"
+    );
+
+    let ordered = five_objects(&five_ranked_envelope(&store, &digest, " ORDER BY ?o LIMIT 2"));
+    assert_eq!(
+        ordered,
+        vec![iri("story-1"), iri("story-2")],
+        "an explicit ORDER BY ?o LIMIT 2 must evaluate and bound as written: the lexicographically \
+         smallest two objects, in ascending order"
+    );
+    assert_eq!(
+        ordered.len(),
+        2,
+        "the explicit LIMIT 2 is the bound as written: {ordered:?}"
+    );
+    assert_ne!(
+        ordered,
+        ranked[..2].to_vec(),
+        "the service ranking must NOT be applied after an explicit ORDER BY: the result is the \
+         agent's order, not the ranked prefix"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AC: a full explicit ORDER BY result is returned in the agent's order.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn explicit_order_by_without_limit_is_agent_ordered() {
+    let (store, digest) = five_ranked_facts();
+    let ordered = five_objects(&five_ranked_envelope(&store, &digest, " ORDER BY ?o"));
+    assert_eq!(
+        ordered,
+        vec![
+            iri("story-1"),
+            iri("story-2"),
+            iri("story-3"),
+            iri("story-4"),
+            iri("story-5"),
+        ],
+        "with no LIMIT, a full ORDER BY ?o result must be returned in the agent's ascending \
+         order, not re-ranked"
+    );
+    assert_ne!(
+        ordered,
+        ranked_five(),
+        "the service ranking must NOT be applied to an explicit ORDER BY result; ascending ?o \
+         contradicts newest-assertion-first"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Guard: the new five-fact seed must not change the un-ordered, unbounded rule.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn unordered_unbounded_query_is_still_ranked() {
+    let (store, digest) = five_ranked_facts();
+    let ranked = five_objects(&five_ranked_envelope(&store, &digest, ""));
+    assert_eq!(
+        ranked,
+        ranked_five(),
+        "with no ORDER BY and no bound the whole solution is still ranked by validity, then \
+         recency, then specificity"
+    );
+}
