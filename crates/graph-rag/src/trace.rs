@@ -1,11 +1,13 @@
 //! `trace` in both directions (#58, service spec §3.2/§3.3/§5; ADR-0003/ADR-0004).
 //!
-//! A path walked outward from an entity (`from`) or inward into it (`to`) over the current
-//! assertion view. Structural RDF/RDFS/OWL predicates are ontology scaffolding, not trace edges.
-//! Every returned triple carries its own citation, read from the store; a stale edge (its
-//! citation's validity has ended) stays in the path with an explicit marker, while a retracted
-//! assertion never enters the current view. Traversal is bounded at [`MAX_DEPTH`]; a reachable
-//! edge past the bound is a refusal with a narrowing hint, never a silent truncation.
+//! A path walked outward from an entity (`from`) or inward into it (`to`) over the declared
+//! (sanctioned) predicates of the installed ontology. Structural RDF/RDFS/OWL predicates are
+//! ontology scaffolding, not trace edges. Every returned triple carries its own citation, read
+//! from the store; a stale edge (its citation's validity has ended) stays in the path with an
+//! explicit marker, and a retracted edge is kept and marked too, never treated as current.
+//! Traversal is bounded at [`MAX_DEPTH`]; a reachable edge past the bound is a refusal with a
+//! narrowing hint, never a silent truncation. Output is paged: a path larger than the page cap
+//! returns marked partial frames with a handle and cursor.
 
 use crate::describe::term_text;
 use crate::model::{GraphName, NamedNode, Quad, Term};
@@ -68,7 +70,8 @@ pub fn trace(
     };
 
     // The same current-assertion read as `query::execute` and `describe` (#35/ADR-0003): a
-    // retracted managed row leaves the data, and the fold's state is what `citation_for` reads.
+    // retracted managed row is kept and marked, never current, and the fold's state is what
+    // `citation_for` reads.
     let read_time = now_rfc3339();
     let snapshot = store.snapshot().map_err(store_error)?;
     let all = snapshot.quads().map_err(store_error)?;
@@ -203,11 +206,11 @@ fn no_path_note(
         .map(|quad| term_text(&quad.object));
     let missing = data
         .iter()
-        .find(|quad| match direction {
+        .filter(|quad| match direction {
             Direction::Out => subject(quad) == start_term,
             Direction::In => quad.object == start_term,
         })
-        .filter(|quad| {
+        .find(|quad| {
             !structural(quad.predicate.as_str())
                 && !declared.properties.contains(quad.predicate.as_str())
         })
