@@ -1,12 +1,13 @@
 //! Tool-handler contract and dispatch table. The eight MCP tools (service spec §3.2) each
-//! implement [`ToolHandler`]; the `query` and `describe` adapters are registered here so a
-//! transport can answer `tools/call` without knowing about either module (ticket #70).
+//! implement [`ToolHandler`]; the `query`, `describe` and `trace` adapters are registered here so
+//! a transport can answer `tools/call` without knowing about any of those modules (ticket #70).
 
 use crate::describe;
 use crate::discover::PolicyMode;
 use crate::query::{self, QueryConfig, QueryError, QueryErrorKind, QueryResult};
 use crate::response::{Completeness, ExtractionTrust, Fact, Status, ToolResponse};
 use crate::store::Store;
+use crate::trace;
 
 pub struct ToolRequest {
     pub tool: String,
@@ -52,7 +53,7 @@ impl<'a> ToolRegistry<'a> {
     }
 }
 
-/// The tools this slice serves: `query` and `describe` (service spec §3.2).
+/// The tools this slice serves: `query`, `describe` and `trace` (service spec §3.2).
 pub fn service_registry<'a>(
     store: &'a (dyn Store + Send + Sync),
     mode: PolicyMode,
@@ -60,6 +61,7 @@ pub fn service_registry<'a>(
     let mut registry = ToolRegistry::new();
     registry.register(QueryTool { store, mode });
     registry.register(DescribeTool { store });
+    registry.register(TraceTool { store });
     registry
 }
 
@@ -110,6 +112,37 @@ impl ToolHandler for DescribeTool<'_> {
     fn handle(&self, request: &ToolRequest) -> Result<ToolResponse, ToolError> {
         let arguments: DescribeArguments = arguments(request)?;
         match describe::describe(self.store, &arguments.iri) {
+            Ok(response) => Ok(response),
+            Err(error) => query_failure(error),
+        }
+    }
+}
+
+/// `trace` takes `{"from": "<iri>"}` for an outgoing path or `{"to": "<iri>"}` for a reverse path.
+struct TraceTool<'a> {
+    store: &'a (dyn Store + Send + Sync),
+}
+
+#[derive(serde::Deserialize)]
+struct TraceArguments {
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
+}
+
+impl ToolHandler for TraceTool<'_> {
+    fn name(&self) -> &'static str {
+        "trace"
+    }
+
+    fn handle(&self, request: &ToolRequest) -> Result<ToolResponse, ToolError> {
+        let arguments: TraceArguments = arguments(request)?;
+        match trace::trace(
+            self.store,
+            arguments.from.as_deref(),
+            arguments.to.as_deref(),
+        ) {
             Ok(response) => Ok(response),
             Err(error) => query_failure(error),
         }
