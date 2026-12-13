@@ -83,12 +83,31 @@ _Avoid_: lockfile, snapshot
 The **pack** field naming entries the **service** must refuse, with the reason.
 _Avoid_: blocklist, denylist
 
+**Pack digest**:
+The `sha256:<lowercase hex>` identity of a loaded **pack**, naming the snapshot an ingested graph was
+loaded under.
+_Avoid_: checksum, hash, version
+
+**Graph binding**:
+The metadata statement recording which **pack digest** an ingested graph was loaded under.
+_Avoid_: association, mapping, source link
+
+**Default graph**:
+The RDF dataset's unnamed graph; the service names it `urn:graph:default` in **graph bindings** and
+citations.
+_Avoid_: main graph, base graph
+
 ## Assertions, time and trust
 
 **Assertion**:
 A stored RDF statement together with its graph, provenance and **validity interval**; the graph's unit
-of content.
+of content, identified by an **assertion IRI** and never deleted.
 _Avoid_: fact, triple, claim
+
+**Assertion IRI**:
+The stable identity of an **assertion**, minted once as `urn:assertion:<ULID>` and independent of its
+data; citations and `trace` name it.
+_Avoid_: statement id, fact id
 
 **Transform**:
 A single write request carrying its assertions and retractions together with their provenance and
@@ -101,8 +120,23 @@ record lifetime.
 _Avoid_: TTL, expiry, timestamp
 
 **Retraction**:
-Ending an **assertion**'s validity without deleting its record.
+Ending an **assertion**'s validity by adding a retraction **modification annotation**; the assertion and
+its data quad remain.
 _Avoid_: deletion, mutation
+
+**Modification annotation**:
+A dated **Transform** activity that asserts, retracts or reverses an **assertion**; entries are
+immutable, and the current state is the latest applicable entry at the read time.
+_Avoid_: edit, patch, undo record
+
+**Reverse**:
+A **modification annotation** that re-asserts a retracted **assertion**; an addition, never a deletion.
+_Avoid_: undo, revert
+
+**Current**:
+An **assertion** whose latest applicable **modification annotation** at the read time is an assert or
+reverse, not a retraction.
+_Avoid_: live, active
 
 **Commit version**:
 An immutable snapshot identifier; a read may pin one, so it cannot observe half a commit.
@@ -113,7 +147,9 @@ Who asserted or derived an **assertion**, from what, and when (PROV-O shapes thi
 _Avoid_: metadata, audit log
 
 **Assertor**:
-The actor responsible for an **assertion**; required on every edge that claims validation.
+The actor responsible for an **assertion**; required on every edge that claims validation. In a
+**pack citation** the assertor is the **pack** entity, standing for the digest-bound snapshot
+rather than an agent.
 _Avoid_: author, source
 
 **Approval**:
@@ -128,6 +164,12 @@ _Avoid_: confidence, score
 An edge whose supporting **assertion** has lapsed or been retracted; reported as stale, never as
 current.
 _Avoid_: dead link, broken reference
+
+**Pack citation**:
+A graph-level **citation** for data loaded from a **pack**, derived from the **graph binding**
+rather than a per-statement **assertion**: the assertor is the pack entity and the validity is
+open. A current per-statement **assertion** takes precedence where one exists.
+_Avoid_: bulk assertion, synthetic assertion
 
 ## Reference-use artefacts (BDD)
 
