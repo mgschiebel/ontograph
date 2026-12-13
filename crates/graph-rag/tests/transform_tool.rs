@@ -1,0 +1,682 @@
+//! `transform` tool (ticket #53): the opt-in write over the #43 primitive.
+//!
+//! What these tests lock down, and nothing more:
+//! - a transform carrying an actor, validity and assertions commits as one atomic version and its
+//!   assertions are readable afterwards through `query`;
+//! - a replayed idempotency id and a stale `expected_head` are rejected cleanly, with no partial
+//!   state and the frame loop still serving;
+//! - write mode is off by default, reported as `disabled` in `server/discover`, and `transform` is
+//!   refused while it is off;
+//! - the validation hook rejects a violating transform under a `fail` policy with zero state;
+//! - approval is not a transform field, is never written onto the transform record, and is asserted
+//!   separately.
+//!
+//! The seam is `tools/call` over the existing newline JSON-RPC transport
+//! (`graph_rag::transport::serve`), exactly as `tests/tool_dispatch.rs` and
+//! `tests/tool_refusals.rs` drive it. The result carrier is the same tolerant §3.3 envelope:
+//! direct, `structuredContent`, or a serialized text block.
+//!
+//! **Tool arguments are not settled by #53.** These tests fix the shape the primitive implies
+//! (`src/transform.rs`'s `Transform`): `actor`, `client_id`, `expected_head`, `policy`, `at`,
+//! `valid_from`, `valid_to`, `assert`, `retract`, `reinstate`. An assertion is
+//! `{subject, predicate, object, graph?}` with IRI terms. The implementation may keep these names;
+//! this file is the contract the builder makes pass.
+//!
+//! Approval's IRI and shape are `UNRESOLVED` (#32). The separate-approval half of the criterion
+//! therefore uses a test-local placeholder predicate and only asserts separation, never the
+//! service vocabulary.
+
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
+use graph_rag::model::{GraphName, NamedNode, Quad, Term};
+use graph_rag::pack::load_pack;
+use graph_rag::store::{MemoryStore, Store};
+use graph_rag::transport;
+use oxrdf::NamedOrBlankNode;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+const FX: &str = "https://graph-rag.example/t37/pack#";
+const STORY: &str = "https://graph-rag.example/t37/pack#Story";
+const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+const PROV_ACTIVITY: &str = "http://www.w3.org/ns/prov#Activity";
+const PROV_GRAPH: &str = "urn:graph:provenance";
+const ACTOR: &str = "urn:actor:alice";
+const AT: &str = "2026-12-13T10:00:00.000Z";
+const UNDECLARED_PREDICATE: &str = "https://graph-rag.example/t37/pack#ghostPredicate";
+/// Placeholder only: #32 owns the service approval shape.
+const APPROVAL_PREDICATE: &str = "urn:ex:approvedBy";
+
+// ---------------------------------------------------------------------------
+// Fixture and config
+// ---------------------------------------------------------------------------
+
+fn fixture_pack_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/test-pack")
+}
+
+fn loaded_store() -> (MemoryStore, String) {
+    let store = MemoryStore::open(Path::new("memory")).expect("in-memory store");
+    let loaded = load_pack(&fixture_pack_dir(), &store).expect("the #37 fixture pack loads");
+    (store, loaded.pack_digest)
+}
+
+fn discover_config(digest: &str, writes: WritePolicy, mode: PolicyMode) -> DiscoverConfig {
+    DiscoverConfig {
+        pack: PackIdentity {
+            id: "https://graph-rag.example/t37/pack".to_owned(),
+            version: "1".to_owned(),
+            digest: format!("sha256:{digest}"),
+        },
+        writes,
+        mode,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Newline JSON-RPC driver
+// ---------------------------------------------------------------------------
+
+fn request(id: u64, method: &str, params: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": params,
+    })
+}
+
+fn tools_call(id: u64, name: &str, arguments: Value) -> Value {
+    request(
+        id,
+        "tools/call",
+        json!({"name": name, "arguments": arguments}),
+    )
+}
+
+/// Writes every frame to one stdio stream and returns the reply frames in order. `serve` runs
+/// in-process and returns when the input closes, so a dropped frame or a panic shows up here.
+fn serve_frames(store: &MemoryStore, config: &DiscoverConfig, frames: &[Value]) -> Vec<Value> {
+    let mut input = String::new();
+    for frame in frames {
+        input.push_str(&frame.to_string());
+        input.push('\n');
+    }
+    let mut output = Vec::new();
+    transport::serve(store, config, input.as_bytes(), &mut output)
+        .expect("the transport answers every frame it is given");
+    let text = String::from_utf8(output).expect("replies are UTF-8 JSON-RPC frames");
+    text.lines()
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|error| panic!("reply is not one JSON frame: {line:?}: {error}"))
+        })
+        .collect()
+}
+
+fn rpc_result(reply: &Value) -> &Value {
+    assert_eq!(reply["jsonrpc"], "2.0", "JSON-RPC 2.0 envelope");
+    assert!(
+        reply.get("error").is_none(),
+        "unexpected JSON-RPC error: {}",
+        reply["error"]
+    );
+    reply
+        .get("result")
+        .unwrap_or_else(|| panic!("reply carries no result: {reply}"))
+}
+
+/// The §3.3 tool envelope, whether the server returns it directly, as `structuredContent`, or as
+/// a serialized text block — the three shapes the #15 client accepted (#51 pins the same choice).
+fn envelope_of(result: &Value) -> Option<Value> {
+    if result.get("status").is_some() {
+        return Some(result.clone());
+    }
+    if result["structuredContent"].get("status").is_some() {
+        return Some(result["structuredContent"].clone());
+    }
+    if let Some(blocks) = result["content"].as_array() {
+        for block in blocks {
+            if let Some(text) = block["text"].as_str()
+                && let Ok(envelope) = serde_json::from_str::<Value>(text)
+                && envelope.get("status").is_some()
+            {
+                return Some(envelope);
+            }
+        }
+    }
+    None
+}
+
+fn tool_envelope(reply: &Value) -> Value {
+    let result = rpc_result(reply);
+    envelope_of(result)
+        .unwrap_or_else(|| panic!("tools/call result carries no §3.3 envelope: {result}"))
+}
+
+/// A duplicate id or a stale CAS may be a `status: refused` result or a typed protocol error;
+/// either is a clean rejection, never a dropped frame or a panic.
+fn assert_rejected(reply: &Value, what: &str) {
+    if let Some(error) = reply.get("error") {
+        assert!(
+            reply.get("result").is_none(),
+            "{what}: an error frame carries no result: {reply}"
+        );
+        assert!(
+            error["code"].as_i64().is_some_and(|code| code < 0),
+            "{what}: the error carries a JSON-RPC code: {error}"
+        );
+        return;
+    }
+    let envelope = tool_envelope(reply);
+    assert_eq!(
+        envelope["status"], "refused",
+        "{what}: expected a refusal result: {envelope}"
+    );
+}
+
+/// A refusal the agent can correct (§3.4) is a tool result with `status: refused`, not a protocol
+/// error. This is the settled refusal layer (#65, #70).
+fn assert_refused(reply: &Value, what: &str) -> Value {
+    let envelope = tool_envelope(reply);
+    assert_eq!(
+        envelope["status"], "refused",
+        "{what}: expected a refusal result: {envelope}"
+    );
+    envelope
+}
+
+// ---------------------------------------------------------------------------
+// Store state: zero partial state is observed at the store, not guessed
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, PartialEq, Eq)]
+struct StoreState {
+    head: u64,
+    quads: Vec<Quad>,
+}
+
+fn state(store: &MemoryStore) -> StoreState {
+    StoreState {
+        head: store.commit_version().expect("head version"),
+        quads: store
+            .snapshot()
+            .expect("snapshot opens")
+            .quads()
+            .expect("snapshot quads"),
+    }
+}
+
+fn prov_graph() -> GraphName {
+    GraphName::NamedNode(NamedNode::new(PROV_GRAPH).expect("provenance graph IRI"))
+}
+
+fn subject_iri(quad: &Quad) -> Option<&str> {
+    match &quad.subject {
+        NamedOrBlankNode::NamedNode(node) => Some(node.as_str()),
+        NamedOrBlankNode::BlankNode(_) => None,
+    }
+}
+
+fn activity_subjects(quads: &[Quad]) -> Vec<String> {
+    quads
+        .iter()
+        .filter(|quad| {
+            quad.graph_name == prov_graph()
+                && quad.predicate.as_str() == RDF_TYPE
+                && matches!(&quad.object, Term::NamedNode(node) if node.as_str() == PROV_ACTIVITY)
+        })
+        .filter_map(|quad| subject_iri(quad).map(str::to_owned))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Transform arguments: the shape the primitive implies (see the file header)
+// ---------------------------------------------------------------------------
+
+/// One assertion's data quad. IRI terms only; the test scenarios need nothing else.
+fn assertion(subject: &str, predicate: &str, object: &str) -> Value {
+    json!({
+        "subject": subject,
+        "predicate": predicate,
+        "object": object,
+    })
+}
+
+fn transform_arguments(client_id: &str, expected_head: u64, assert: Value) -> Value {
+    json!({
+        "actor": ACTOR,
+        "client_id": client_id,
+        "expected_head": expected_head,
+        "policy": "fail",
+        "at": AT,
+        "valid_from": AT,
+        "valid_to": null,
+        "assert": assert,
+        "retract": [],
+        "reinstate": [],
+    })
+}
+
+fn data_quad(subject: &str, predicate: &str, object: &str) -> Quad {
+    Quad::new(
+        NamedNode::new(subject).expect("absolute subject IRI"),
+        NamedNode::new(predicate).expect("absolute predicate IRI"),
+        Term::NamedNode(NamedNode::new(object).expect("absolute object IRI")),
+        GraphName::DefaultGraph,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Criterion 1: a transform commits atomically, and the assertion is readable through query.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ac1_transform_commits_atomically_and_the_assertion_is_queryable() {
+    let (store, digest) = loaded_store();
+    let config = discover_config(&digest, WritePolicy::Enabled, PolicyMode::Strict);
+    let head = store.commit_version().expect("head version");
+    let before = state(&store);
+    let story = "urn:ex:t53-story";
+
+    let sparql = format!("PREFIX fx: <{FX}>\nSELECT ?s WHERE {{ ?s a fx:Story }}");
+    let frames = [
+        tools_call(
+            1,
+            "transform",
+            transform_arguments("t53-ac1", head, json!([assertion(story, RDF_TYPE, STORY)])),
+        ),
+        tools_call(2, "query", json!({"sparql": sparql})),
+    ];
+
+    let replies = serve_frames(&store, &config, &frames);
+    assert_eq!(replies.len(), 2, "one reply per request: {replies:?}");
+
+    let transform = tool_envelope(&replies[0]);
+    assert_eq!(
+        transform["status"], "ok",
+        "the transform with actor and validity commits: {transform}"
+    );
+
+    // "Atomically": one commit allocates the next version, and the data quad is physically there.
+    let after = state(&store);
+    assert_eq!(
+        after.head,
+        before.head + 1,
+        "a transform is one atomic commit, not a data write plus a record write: {after:?}"
+    );
+    assert!(
+        after.quads.contains(&data_quad(story, RDF_TYPE, STORY)),
+        "the asserted data quad is stored: {after:?}"
+    );
+    assert_eq!(
+        activity_subjects(&after.quads).len(),
+        activity_subjects(&before.quads).len() + 1,
+        "the transform record lands in the same commit as the data: {after:?}"
+    );
+
+    let query = tool_envelope(&replies[1]);
+    assert_eq!(
+        query["status"], "ok",
+        "the transformed assertion is readable through query: {query}"
+    );
+    assert!(
+        query["facts"].as_array().is_some_and(|facts| facts
+            .iter()
+            .filter_map(|fact| fact["text"].as_str())
+            .any(|text| text.contains(story))),
+        "the new assertion appears in the query facts: {query}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Criterion 2: a replayed idempotency id rejects cleanly with zero partial state.
+//
+// The client-supplied idempotency key is the transform id (`client_id`); assertion IRIs are
+// minted server-side and cannot be replayed (spec §4.1; src/transform.rs).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ac2_duplicate_transform_id_is_rejected_cleanly_with_zero_partial_state() {
+    let (store, digest) = loaded_store();
+    let config = discover_config(&digest, WritePolicy::Enabled, PolicyMode::Strict);
+    let head = store.commit_version().expect("head version");
+
+    let first = [tools_call(
+        1,
+        "transform",
+        transform_arguments(
+            "t53-duplicate",
+            head,
+            json!([assertion("urn:ex:t53-dup-a", RDF_TYPE, STORY)]),
+        ),
+    )];
+    let first_replies = serve_frames(&store, &config, &first);
+    assert_eq!(
+        tool_envelope(&first_replies[0])["status"],
+        "ok",
+        "the first transform commits"
+    );
+    let baseline = state(&store);
+
+    // Same id again, on the new head. The store's unique check is in the same transaction.
+    let replay = [
+        tools_call(
+            1,
+            "transform",
+            transform_arguments(
+                "t53-duplicate",
+                baseline.head,
+                json!([assertion("urn:ex:t53-dup-b", RDF_TYPE, STORY)]),
+            ),
+        ),
+        request(2, "server/discover", json!({})),
+    ];
+    let replies = serve_frames(&store, &config, &replay);
+    assert_eq!(replies.len(), 2, "one reply per request: {replies:?}");
+
+    assert_rejected(&replies[0], "a duplicate transform id");
+    assert_eq!(
+        state(&store),
+        baseline,
+        "the replay leaves zero partial state: no quad, no activity, no version bump"
+    );
+    assert_eq!(
+        replies[1]["id"], 2,
+        "the stream keeps serving after the rejection"
+    );
+    assert!(
+        replies[1].get("result").is_some(),
+        "discover still answers after a rejected transform: {}",
+        replies[1]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Criterion 3: a stale compare-and-swap rejects cleanly with zero partial state.
+//
+// The primitive's actual conflict condition (src/transform.rs): `expected_head` must equal the
+// store head inside `commit_transform`; a transform built on an old head gets `StoreError::Stale`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ac3_stale_expected_head_is_rejected_cleanly_with_zero_partial_state() {
+    let (store, digest) = loaded_store();
+    let config = discover_config(&digest, WritePolicy::Enabled, PolicyMode::Strict);
+    let head = store.commit_version().expect("head version");
+
+    let first = [tools_call(
+        1,
+        "transform",
+        transform_arguments(
+            "t53-cas-first",
+            head,
+            json!([assertion("urn:ex:t53-cas-a", RDF_TYPE, STORY)]),
+        ),
+    )];
+    let first_replies = serve_frames(&store, &config, &first);
+    assert_eq!(
+        tool_envelope(&first_replies[0])["status"],
+        "ok",
+        "the first transform wins the base"
+    );
+    let baseline = state(&store);
+    assert_eq!(baseline.head, head + 1, "the head moved");
+
+    // Build on the old head: the CAS must lose and write nothing.
+    let stale = [
+        tools_call(
+            1,
+            "transform",
+            transform_arguments(
+                "t53-cas-stale",
+                head,
+                json!([assertion("urn:ex:t53-cas-b", RDF_TYPE, STORY)]),
+            ),
+        ),
+        request(2, "server/discover", json!({})),
+    ];
+    let replies = serve_frames(&store, &config, &stale);
+    assert_eq!(replies.len(), 2, "one reply per request: {replies:?}");
+
+    assert_rejected(&replies[0], "a stale expected_head");
+    assert_eq!(
+        state(&store),
+        baseline,
+        "the stale transform leaves zero partial state: no quad, no activity, no version bump"
+    );
+    assert_eq!(
+        replies[1]["id"], 2,
+        "the stream keeps serving after the conflict"
+    );
+    assert!(
+        replies[1].get("result").is_some(),
+        "discover still answers after a rejected transform: {}",
+        replies[1]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Criterion 4: writes default off, are reported in `server/discover`, and transform is refused.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ac4_writes_are_disabled_by_default_and_transform_is_refused_with_zero_state() {
+    let (store, digest) = loaded_store();
+    // The default deployment: no write opt-in.
+    let config = discover_config(&digest, WritePolicy::Disabled, PolicyMode::Strict);
+    let head = store.commit_version().expect("head version");
+    let baseline = state(&store);
+
+    let frames = [
+        request(1, "server/discover", json!({})),
+        tools_call(
+            2,
+            "transform",
+            transform_arguments(
+                "t53-disabled",
+                head,
+                json!([assertion("urn:ex:t53-disabled-story", RDF_TYPE, STORY)]),
+            ),
+        ),
+    ];
+
+    let replies = serve_frames(&store, &config, &frames);
+    assert_eq!(replies.len(), 2, "one reply per request: {replies:?}");
+
+    let discover = rpc_result(&replies[0]);
+    let manifest = &discover["_meta"]["graph-rag/manifest"];
+    assert_eq!(
+        manifest["policies"]["writes"], "disabled",
+        "write mode is reported as disabled in server/discover: {discover}"
+    );
+    assert_eq!(
+        manifest["capabilities"]["transform"],
+        json!(false),
+        "the transform capability is not advertised while writes are off: {discover}"
+    );
+
+    assert_refused(&replies[1], "transform while writes are disabled");
+    assert_eq!(
+        state(&store),
+        baseline,
+        "a refused disabled-mode transform leaves zero state"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Criterion 5: the validation hook is wired; a `fail` policy rejects with zero state.
+//
+// The hook sees the transform before the store. A strict install refuses an undeclared predicate
+// (spec §4.4); the transform names `policy: "fail"`, so the rejection is the fail policy's.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ac5_fail_policy_rejects_a_violating_transform_with_zero_state() {
+    let (store, digest) = loaded_store();
+    let config = discover_config(&digest, WritePolicy::Enabled, PolicyMode::Strict);
+    let head = store.commit_version().expect("head version");
+
+    // Control: the same hook and policy allow a declared assertion, so the refusal below is about
+    // the violation, not about the hook rejecting every transform.
+    let control = [tools_call(
+        1,
+        "transform",
+        transform_arguments(
+            "t53-fail-control",
+            head,
+            json!([assertion("urn:ex:t53-control", RDF_TYPE, STORY)]),
+        ),
+    )];
+    let control_replies = serve_frames(&store, &config, &control);
+    assert_eq!(
+        tool_envelope(&control_replies[0])["status"],
+        "ok",
+        "a declared assertion commits under the fail policy"
+    );
+    let baseline = state(&store);
+
+    // Violation: a predicate the pack does not declare, under strict mode and `policy: "fail"`.
+    let violating = [tools_call(
+        1,
+        "transform",
+        transform_arguments(
+            "t53-fail-violation",
+            baseline.head,
+            json!([assertion(
+                "urn:ex:t53-violation",
+                UNDECLARED_PREDICATE,
+                "urn:ex:anything",
+            )]),
+        ),
+    )];
+    let replies = serve_frames(&store, &config, &violating);
+
+    assert_refused(&replies[0], "a fail-policy validation violation");
+    assert_eq!(
+        state(&store),
+        baseline,
+        "the rejected transform leaves zero state: no quad, no activity, no version bump"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Criterion 6: approval is not a transform field, is absent from the record, and is a separate
+// assertion.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ac6_approval_is_not_a_transform_field_and_is_asserted_separately() {
+    let (store, digest) = loaded_store();
+    let config = discover_config(&digest, WritePolicy::Enabled, PolicyMode::Strict);
+    let clean_story = "urn:ex:t53-approved-story";
+
+    // A transform that names approval as a field is refused, and leaves zero state.
+    let head = store.commit_version().expect("head version");
+    let baseline = state(&store);
+    let mut with_approval = transform_arguments(
+        "t53-approval-field",
+        head,
+        json!([assertion(clean_story, RDF_TYPE, STORY)]),
+    );
+    with_approval["approval"] = json!({"actor": "urn:actor:carol", "at": AT});
+    let frames = [tools_call(1, "transform", with_approval)];
+    let replies = serve_frames(&store, &config, &frames);
+
+    let refused = assert_refused(&replies[0], "a transform naming an approval field");
+    assert!(
+        refused.get("approval").is_none(),
+        "the transform result does not echo an approval field: {refused}"
+    );
+    assert_eq!(
+        state(&store),
+        baseline,
+        "a transform naming approval leaves zero state"
+    );
+
+    // The same transform without the approval field commits. Its activity record carries no
+    // approval predicate: approval is not part of the transform record.
+    let before = state(&store);
+    let frames = [tools_call(
+        1,
+        "transform",
+        transform_arguments(
+            "t53-approval-clean",
+            before.head,
+            json!([assertion(clean_story, RDF_TYPE, STORY)]),
+        ),
+    )];
+    let replies = serve_frames(&store, &config, &frames);
+    let clean = tool_envelope(&replies[0]);
+    assert_eq!(
+        clean["status"], "ok",
+        "a transform without an approval field commits: {clean}"
+    );
+    assert!(
+        clean.get("approval").is_none(),
+        "the transform result carries no approval field: {clean}"
+    );
+
+    let after = state(&store);
+    let old_activities = activity_subjects(&before.quads);
+    let new_activities: Vec<String> = activity_subjects(&after.quads)
+        .into_iter()
+        .filter(|activity| !old_activities.contains(activity))
+        .collect();
+    assert_eq!(
+        new_activities.len(),
+        1,
+        "the transform writes exactly one activity record: {new_activities:?}"
+    );
+    for activity in &new_activities {
+        for quad in &after.quads {
+            if quad.graph_name == prov_graph() && subject_iri(quad) == Some(activity.as_str()) {
+                let predicate = quad.predicate.as_str().to_lowercase();
+                assert!(
+                    !predicate.contains("approval") && !predicate.contains("approved"),
+                    "the transform record carries no approval predicate: {quad}"
+                );
+            }
+        }
+    }
+
+    // Approval is written as its own dated assertion, not as a transform field. The predicate is a
+    // test placeholder because #32 owns the approval shape; lenient mode accepts the undeclared
+    // term-and-flags it, so this test pins the separation only.
+    let lenient = discover_config(&digest, WritePolicy::Enabled, PolicyMode::Lenient);
+    let head = store.commit_version().expect("head version");
+    let approval_subject = "urn:ex:t53-approval";
+    let sparql = format!("SELECT ?s WHERE {{ ?s <{APPROVAL_PREDICATE}> <urn:actor:carol> }}");
+    let mut approval = transform_arguments(
+        "t53-approval-assertion",
+        head,
+        json!([assertion(
+            approval_subject,
+            APPROVAL_PREDICATE,
+            "urn:actor:carol"
+        )]),
+    );
+    // The undeclared placeholder is accepted-and-flagged, not rejected: warn commits the assertion.
+    approval["policy"] = json!("warn");
+    let frames = [
+        tools_call(1, "transform", approval),
+        tools_call(2, "query", json!({"sparql": sparql})),
+    ];
+    let replies = serve_frames(&store, &lenient, &frames);
+    assert_eq!(
+        tool_envelope(&replies[0])["status"],
+        "ok",
+        "approval is asserted as a separate transform"
+    );
+    let query = tool_envelope(&replies[1]);
+    assert_eq!(
+        query["status"], "ok",
+        "the separate approval assertion is readable: {query}"
+    );
+    assert!(
+        query["facts"].as_array().is_some_and(|facts| facts
+            .iter()
+            .filter_map(|fact| fact["text"].as_str())
+            .any(|text| text.contains(approval_subject))),
+        "the approval is a separate assertion in the graph: {query}"
+    );
+}
