@@ -23,8 +23,11 @@ fallback.
 
 - Pack statements are immutable within their digest. A correction ships as a new pack digest (and,
   under #34, a new graph); a `Transform` cannot retract an individual pack statement because no
-  assertion IRI exists for it. A `Transform` may assert the same statement; that assertion cites
-  its own per-quad assertor while current, and retracting it does not retract the pack's claim.
+  assertion IRI exists for it. A `Transform` may assert the same statement, and that assertion
+  cites its own per-quad assertor while current. If it is retracted, the row also leaves the
+  current view: the store records no per-quad pack membership, so the query cannot tell the
+  retracted assertion from the pack's claim. Rebuilding the graph from the pack restores it;
+  per-quad membership belongs with #34's named-graph work.
 - The loader writes four additional provenance quads for a single ingested graph, in the same
   commit as the data: `<graph> prov:wasAttributedTo <urn:graph:pack:<hex>>`,
   `<graph> prov:wasGeneratedBy <activity>`, `<activity> a prov:Activity`, and
