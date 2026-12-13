@@ -1,14 +1,19 @@
 //! Validated offline pack loader (#41, service spec §2.2/§4.4).
 //!
-//! Pipeline: manifest -> path safety -> size/SHA-256 verify of every payload before any
-//! parse -> parse verified bytes -> map `owl:imports` to entries or refusals -> topological
-//! order with cycle detection -> one commit -> post-store import check.
+//! Pipeline: manifest -> path safety (lexical and canonicalised) -> media-type taxonomy ->
+//! size/SHA-256 verify of every payload before any parse -> parse verified bytes -> map
+//! `owl:imports` to entries or refusals -> topological order with cycle detection -> one
+//! commit with the #66 digest binding -> post-store import check.
 //!
 //! There is no network path in this module: import IRIs are only ever resolved against the
-//! manifest. Refusal-list semantics and media-type policy belong to #49; here a non-Turtle
-//! entry is refused because it can only be a `SERVICE` or remote `@context` reference.
+//! manifest. A non-Turtle entry is `UnsupportedMediaType`; `RemoteReference` is reserved for
+//! an entry or `owl:imports` IRI naming a remote/unpinned resource. The loader never observes
+//! `SERVICE`, which is #46's parse-level refusal.
+//!
+//! Reloading a pack whose digest already binds the default graph is a no-op; a different
+//! digest for that graph is refused before anything is committed.
 
-use crate::model::{GraphName, NamedNode, Quad};
+use crate::model::{GraphName, Literal, NamedNode, Quad, Term};
 use crate::store::{Commit, Store, StoreError, TransformRequest};
 use oxrdf::Triple;
 use oxttl::TurtleParser;
@@ -20,6 +25,13 @@ use std::path::{Component, Path};
 const OWL_IMPORTS: &str = "http://www.w3.org/2002/07/owl#imports";
 const TURTLE: &str = "text/turtle";
 
+// #66: the per-graph pack digest is RDF metadata in the provenance graph.
+const PROVENANCE_GRAPH: &str = "urn:graph:provenance";
+const DEFAULT_GRAPH: &str = "urn:graph:default";
+const PROV_DERIVED_FROM: &str = "http://www.w3.org/ns/prov#wasDerivedFrom";
+const PROV_VALUE: &str = "http://www.w3.org/ns/prov#value";
+const PACK_IRI_PREFIX: &str = "urn:graph:pack:";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackErrorKind {
     /// The manifest is missing, malformed or self-inconsistent.
@@ -28,7 +40,9 @@ pub enum PackErrorKind {
     UnsafePath,
     /// A payload is missing, tampered with, or cannot be verified/parsed.
     Verify,
-    /// An import, `SERVICE`, remote `@context` or other remote reference was refused.
+    /// An entry declares a media type other than `text/turtle`.
+    UnsupportedMediaType,
+    /// An entry or import IRI names a remote/unpinned resource that would need the network.
     RemoteReference,
     /// The import graph is cyclic and cannot be topologically ordered.
     ImportCycle,
@@ -116,6 +130,15 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
     let pack_digest = sha256_hex(&manifest_bytes);
     let manifest = parse_manifest(&manifest_bytes)?;
 
+    // Path safety: canonicalise every payload and require it under the pack root, so a
+    // symlink cannot smuggle in a file from outside. Lexical escapes are refused even when
+    // the target is missing (a canonicalise failure falls through to the verify refusal).
+    let root = fs::canonicalize(dir).map_err(|error| {
+        PackError::new(
+            PackErrorKind::Manifest,
+            format!("cannot resolve pack directory {}: {error}", dir.display()),
+        )
+    })?;
     for entry in &manifest.entries {
         if !is_safe_path(&entry.path) {
             return Err(PackError::new(
@@ -123,6 +146,33 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
                 format!(
                     "entry path {} for <{}> escapes the pack directory",
                     entry.path, entry.iri
+                ),
+            ));
+        }
+        if let Ok(resolved) = fs::canonicalize(dir.join(&entry.path))
+            && !resolved.starts_with(&root)
+        {
+            return Err(PackError::new(
+                PackErrorKind::UnsafePath,
+                format!(
+                    "entry path {} for <{}> resolves outside the pack directory to {}",
+                    entry.path,
+                    entry.iri,
+                    resolved.display()
+                ),
+            ));
+        }
+    }
+
+    // Media taxonomy: only Turtle/SHACL documents are ingested. A non-Turtle media type is a
+    // format refusal, not a remote reference; the loader never sees the document's contents.
+    for entry in &manifest.entries {
+        if entry.media_type != TURTLE {
+            return Err(PackError::new(
+                PackErrorKind::UnsupportedMediaType,
+                format!(
+                    "refused entry <{}>: media type {} is not {TURTLE}",
+                    entry.iri, entry.media_type
                 ),
             ));
         }
@@ -166,19 +216,6 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
         verified.push(Verified { entry, bytes });
     }
 
-    // Media types: a non-Turtle entry can only be a SERVICE or remote @context reference.
-    for payload in &verified {
-        if payload.entry.media_type != TURTLE {
-            return Err(PackError::new(
-                PackErrorKind::RemoteReference,
-                format!(
-                    "refused non-Turtle entry <{}> (media type {}): remote references are not fetched",
-                    payload.entry.iri, payload.entry.media_type
-                ),
-            ));
-        }
-    }
-
     // Parse only the bytes that were verified.
     let mut parsed = Vec::with_capacity(verified.len());
     let mut imports: Vec<Vec<String>> = vec![Vec::new(); verified.len()];
@@ -197,7 +234,7 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
             if triple.predicate.as_str() != OWL_IMPORTS {
                 continue;
             }
-            let crate::model::Term::NamedNode(target) = &triple.object else {
+            let Term::NamedNode(target) = &triple.object else {
                 return Err(PackError::new(
                     PackErrorKind::RemoteReference,
                     format!(
@@ -244,11 +281,33 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
 
     let order = topological_order(&verified, &edges)?;
 
-    // One commit, in dependency order.
+    // Reload: the provenance binding is the source of truth for what is already ingested.
+    // The same digest is an idempotent no-op; a different digest for the same graph is
+    // refused before anything is committed.
+    if let Some(existing) = stored_pack_digest(store)? {
+        if existing != pack_digest {
+            return Err(PackError::new(
+                PackErrorKind::Verify,
+                format!(
+                    "refused rebind of <{DEFAULT_GRAPH}>: store holds {PACK_IRI_PREFIX}{existing}, loading {PACK_IRI_PREFIX}{pack_digest}"
+                ),
+            ));
+        }
+        return Ok(LoadedPack {
+            pack_digest: pack_digest.clone(),
+            commit: Commit {
+                version: store.commit_version()?,
+            },
+            graphs: ingested_graphs(&order, &verified, &pack_digest),
+        });
+    }
+
+    // One commit, in dependency order, with the #66 digest binding in the same transform.
     let mut quads = Vec::new();
     for from in &order {
         quads.extend_from_slice(&parsed[*from]);
     }
+    quads.extend(binding_quads(&pack_digest));
     let expected_head = store.commit_version()?;
     let commit = store.commit_transform(&TransformRequest {
         add: &quads,
@@ -258,6 +317,8 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
     })?;
 
     // Post-store import check: mapped edges and imported content are actually present.
+    // shortcut: this runs after the commit and the store contract has no rollback, so a
+    // failed check leaves the commit in place; upgrade when the store can abort a commit.
     let snapshot = store.snapshot()?;
     for (from, to) in &mapped {
         let import_quad = Quad::new(
@@ -291,18 +352,81 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
         }
     }
 
-    let graphs = order
-        .iter()
-        .map(|from| IngestedGraph {
-            entry_iri: verified[*from].entry.iri.clone(),
-            pack_digest: pack_digest.clone(),
-        })
-        .collect();
+    let graphs = ingested_graphs(&order, &verified, &pack_digest);
     Ok(LoadedPack {
         pack_digest,
         commit,
         graphs,
     })
+}
+
+/// The graphs this load ingested, each carrying the pack digest it was loaded under.
+fn ingested_graphs(order: &[usize], verified: &[Verified], digest: &str) -> Vec<IngestedGraph> {
+    order
+        .iter()
+        .map(|from| IngestedGraph {
+            entry_iri: verified[*from].entry.iri.clone(),
+            pack_digest: digest.to_owned(),
+        })
+        .collect()
+}
+
+fn named(iri: &str) -> NamedNode {
+    NamedNode::new(iri).expect("static IRI constant is absolute")
+}
+
+/// The two #66 binding quads: default graph derived from the content-addressed pack, whose
+/// `prov:value` is the prefixed digest.
+fn binding_quads(digest: &str) -> [Quad; 2] {
+    let provenance = named(PROVENANCE_GRAPH);
+    let pack = named(&format!("{PACK_IRI_PREFIX}{digest}"));
+    [
+        Quad::new(
+            named(DEFAULT_GRAPH),
+            named(PROV_DERIVED_FROM),
+            pack.clone(),
+            provenance.clone(),
+        ),
+        Quad::new(
+            pack,
+            named(PROV_VALUE),
+            Literal::new_simple_literal(format!("sha256:{digest}")),
+            provenance,
+        ),
+    ]
+}
+
+/// The digest already bound to the default graph in `urn:graph:provenance`, if any.
+fn stored_pack_digest<S: Store>(store: &S) -> Result<Option<String>, PackError> {
+    let subject = oxrdf::NamedOrBlankNode::NamedNode(named(DEFAULT_GRAPH));
+    let provenance = GraphName::NamedNode(named(PROVENANCE_GRAPH));
+    let mut digest: Option<String> = None;
+    for quad in store.snapshot()?.quads()? {
+        if quad.subject != subject
+            || quad.predicate.as_str() != PROV_DERIVED_FROM
+            || quad.graph_name != provenance
+        {
+            continue;
+        }
+        let Term::NamedNode(target) = &quad.object else {
+            continue;
+        };
+        let Some(hex) = target.as_str().strip_prefix(PACK_IRI_PREFIX) else {
+            continue;
+        };
+        if let Some(previous) = &digest
+            && previous != hex
+        {
+            return Err(PackError::new(
+                PackErrorKind::Verify,
+                format!(
+                    "store holds conflicting pack bindings for <{DEFAULT_GRAPH}>: {previous} and {hex}"
+                ),
+            ));
+        }
+        digest = Some(hex.to_owned());
+    }
+    Ok(digest)
 }
 
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackError> {
