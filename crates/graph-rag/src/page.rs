@@ -7,7 +7,7 @@
 //! and nothing else: no session, no implicit state, and a handle is useless without its cursor or
 //! on another server.
 
-use crate::response::{Completeness, ENVELOPE_RESERVE_BYTES, ToolResponse};
+use crate::response::{Citation, Completeness, ENVELOPE_RESERVE_BYTES, ToolResponse};
 use crate::transport::usable_payload_bytes;
 use std::collections::HashMap;
 use std::fmt;
@@ -283,17 +283,15 @@ fn page(
     let (facts, path, citations) = match span {
         Span::Facts => (
             full.facts[offset..offset + count].to_vec(),
-            full.path.clone(),
-            full.citations.clone(),
+            // A facts page pages facts only: carrying the result's path would pay for it twice.
+            Vec::new(),
+            citations_for(&full.citations, full.facts.len(), offset, count),
         ),
         Span::Path => (
-            full.facts.clone(),
+            // A path page pages the path only; `trace` results carry no facts.
+            Vec::new(),
             full.path[offset..offset + count].to_vec(),
-            if full.citations.len() == full.path.len() {
-                full.citations[offset..offset + count].to_vec()
-            } else {
-                full.citations.clone()
-            },
+            citations_for(&full.citations, full.path.len(), offset, count),
         ),
     };
     ToolResponse {
@@ -322,6 +320,23 @@ fn page(
                 |_| Some(if complete { FINAL_NOTE } else { PARTIAL_NOTE }.to_owned()),
             ),
         },
+    }
+}
+
+/// The citations of the entries this page returns, when they are parallel to the span.
+///
+/// shortcut: a non-parallel citation array cannot be paired with a page's entries, so it is kept
+/// whole; pair or refuse it once a tool ships facts whose citations differ in length.
+fn citations_for(
+    citations: &[Citation],
+    entries: usize,
+    offset: usize,
+    count: usize,
+) -> Vec<Citation> {
+    if citations.len() == entries {
+        citations[offset..offset + count].to_vec()
+    } else {
+        citations.to_vec()
     }
 }
 
