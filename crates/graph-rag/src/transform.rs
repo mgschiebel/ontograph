@@ -94,7 +94,7 @@ impl std::error::Error for TransformError {}
 
 /// Commits one transform: policy, CAS, duplicate-id check, data quads and provenance in a single
 /// store transaction. Returns `Rejected` before touching the store when the policy refuses.
-pub fn commit<S: Store>(
+pub fn commit<S: Store + ?Sized>(
     store: &S,
     policy: &dyn PolicyHook,
     transform: &Transform<'_>,
@@ -107,6 +107,9 @@ pub fn commit<S: Store>(
     };
     let violations = match policy.check(&checked) {
         PolicyOutcome::Reject(violations) => return Err(TransformError::Rejected(violations)),
+        PolicyOutcome::Fault(detail) => {
+            return Err(TransformError::Store(StoreError::Backend(detail)));
+        }
         PolicyOutcome::Allow => Vec::new(),
         PolicyOutcome::Warn(violations) => violations,
     };

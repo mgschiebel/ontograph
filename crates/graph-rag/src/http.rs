@@ -39,7 +39,7 @@ pub fn serve(
         page_bytes: PAGE_CAP_BYTES,
         ttl_seconds: STATE_HANDLE_TTL_SECONDS,
     }));
-    let registry = tools::service_registry(store, config.mode, &pages);
+    let registry = tools::service_registry(store, config.mode, &pages, config.writes);
     for stream in listener.incoming() {
         let mut stream = stream?;
         // A client that vanishes mid-request must not take the listener down.

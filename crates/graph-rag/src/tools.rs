@@ -3,12 +3,15 @@
 //! a transport can answer `tools/call` without knowing about any of those modules (ticket #70).
 
 use crate::describe;
-use crate::discover::PolicyMode;
+use crate::discover::{PolicyMode, WritePolicy};
+use crate::model::{GraphName, NamedNode, Quad, Term};
 use crate::page::{PageError, PageStore};
+use crate::policy::DeclaredTerms;
 use crate::query::{self, QueryConfig, QueryError, QueryErrorKind, QueryResult};
 use crate::response::{Completeness, ExtractionTrust, Fact, Status, ToolResponse};
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 use crate::trace;
+use crate::transform::{self, Transform, TransformError};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -63,11 +66,13 @@ pub fn service_registry<'a>(
     store: &'a (dyn Store + Send + Sync),
     mode: PolicyMode,
     pages: &'a Mutex<PageStore>,
+    writes: WritePolicy,
 ) -> ToolRegistry<'a> {
     let mut registry = ToolRegistry::new();
     registry.register(QueryTool { store, mode, pages });
     registry.register(DescribeTool { store });
     registry.register(TraceTool { store });
+    registry.register(TransformTool { store, mode, writes });
     registry
 }
 
@@ -189,6 +194,104 @@ impl ToolHandler for TraceTool<'_> {
     }
 }
 
+/// `transform` is the opt-in write over the #43 primitive: the arguments are the primitive's
+/// fields (service spec §3.2/§4.1), and approval is deliberately not one of them.
+struct TransformTool<'a> {
+    store: &'a (dyn Store + Send + Sync),
+    mode: PolicyMode,
+    writes: WritePolicy,
+}
+
+#[derive(serde::Deserialize)]
+struct TransformArguments {
+    actor: String,
+    client_id: String,
+    #[serde(default)]
+    expected_head: Option<u64>,
+    policy: String,
+    at: String,
+    valid_from: String,
+    #[serde(default)]
+    valid_to: Option<String>,
+    #[serde(default)]
+    assert: Vec<AssertionArguments>,
+    #[serde(default)]
+    retract: Vec<String>,
+    #[serde(default)]
+    reinstate: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct AssertionArguments {
+    subject: String,
+    predicate: String,
+    object: String,
+    #[serde(default)]
+    graph: Option<String>,
+}
+
+impl ToolHandler for TransformTool<'_> {
+    fn name(&self) -> &'static str {
+        "transform"
+    }
+
+    fn handle(&self, request: &ToolRequest) -> Result<ToolResponse, ToolError> {
+        if self.writes == WritePolicy::Disabled {
+            return Ok(refusal(Some("writes are disabled for this deployment"), Vec::new()));
+        }
+        let raw: serde_json::Value = serde_json::from_str(&request.input)
+            .map_err(|error| ToolError(format!("transform arguments: {error}")))?;
+        // Approval is a separate dated assertion (§3.5), never a transform field.
+        if raw.get("approval").is_some() {
+            return Ok(refusal(Some(                     "approval is not a transform field; assert approval as its own dated assertion"                         ,                 ), Vec::new()));
+        }
+        let arguments: TransformArguments = serde_json::from_value(raw)
+            .map_err(|error| ToolError(format!("transform arguments: {error}")))?;
+        // `policy` is free-form JSON; only the settled values may reach the hook. Anything else
+        // (`quarantine` is §8 fog, a typo is not `warn`) is an agent-correctable refusal.
+        if !matches!(arguments.policy.as_str(), "fail" | "warn") {
+            return Ok(refusal(Some(&format!(                     "unsupported policy {:?}: use \"fail\" or \"warn\"",                     arguments.policy                 )), Vec::new()));
+        }
+
+        let assert: Vec<Quad> = arguments
+            .assert
+            .iter()
+            .map(assertion_quad)
+            .collect::<Result<_, _>>()?;
+        validate_iri(&arguments.actor)?;
+        for iri in arguments.retract.iter().chain(arguments.reinstate.iter()) {
+            validate_iri(iri)?;
+        }
+        let retract: Vec<&str> = arguments.retract.iter().map(String::as_str).collect();
+        let reinstate: Vec<&str> = arguments.reinstate.iter().map(String::as_str).collect();
+
+        let transform = Transform {
+            actor: &arguments.actor,
+            client_id: &arguments.client_id,
+            expected_head: arguments.expected_head,
+            policy: &arguments.policy,
+            at: &arguments.at,
+            valid_from: &arguments.valid_from,
+            valid_to: arguments.valid_to.as_deref(),
+            assert: &assert,
+            retract: &retract,
+            reinstate: &reinstate,
+        };
+        let hook = DeclaredTerms::new(self.store, self.mode, &arguments.policy);
+        match transform::commit(self.store, &hook, &transform) {
+            Ok(_) => Ok(write_response()),
+            Err(TransformError::Rejected(violations)) => Ok(refusal(Some(&format!("transform rejected by policy: {violations:?}")), Vec::new())),
+            Err(TransformError::Store(StoreError::DuplicateTransform(id))) => {
+                Ok(refusal(Some(&format!("duplicate transform id <{id}>: replay rejected without effects")), Vec::new()))
+            }
+            Err(TransformError::Store(StoreError::Stale { expected, actual })) => {
+                Ok(refusal(Some(&format!("stale expected_head: expected {expected}, actual {actual}; rebase and retry")), Vec::new()))
+            }
+            Err(TransformError::Store(error)) => Err(tool_error(error)),
+        }
+    }
+}
+
 /// The `arguments` object is the handler's input, as compact JSON.
 fn arguments<T: serde::de::DeserializeOwned>(request: &ToolRequest) -> Result<T, ToolError> {
     serde_json::from_str(&request.input)
@@ -259,6 +362,45 @@ fn refusal(hint: Option<&str>, ontology_terms: Vec<String>) -> ToolResponse {
             next_cursor: None,
             full_result_bytes: None,
             note: hint.map(str::to_owned),
+        },
+    }
+}
+
+fn assertion_quad(assertion: &AssertionArguments) -> Result<Quad, ToolError> {
+    let graph = match &assertion.graph {
+        Some(graph) => GraphName::NamedNode(validate_iri(graph)?),
+        None => GraphName::DefaultGraph,
+    };
+    Ok(Quad::new(
+        validate_iri(&assertion.subject)?,
+        validate_iri(&assertion.predicate)?,
+        Term::NamedNode(validate_iri(&assertion.object)?),
+        graph,
+    ))
+}
+
+fn validate_iri(value: &str) -> Result<NamedNode, ToolError> {
+    NamedNode::new(value).map_err(|error| ToolError(format!("invalid IRI {value:?}: {error}")))
+}
+
+/// The `arguments` object is the handler's input, as compact JSON.
+fn write_response() -> ToolResponse {
+    ToolResponse {
+        status: Status::Ok,
+        facts: Vec::new(),
+        citations: Vec::new(),
+        path: Vec::new(),
+        ontology_terms: Vec::new(),
+        completeness: Completeness {
+            returned: 0,
+            offset: 0,
+            total_matches: 0,
+            remaining: 0,
+            complete: true,
+            handle: None,
+            next_cursor: None,
+            full_result_bytes: None,
+            note: None,
         },
     }
 }
