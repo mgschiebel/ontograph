@@ -1,8 +1,11 @@
 # Reference
 
-Normative reference for the graph-rag service. These pages describe what the service does today;
-they are checked by `crates/graph-rag/tests/docs_contract.rs` so they cannot drift from the code
-without a failing test.
+Normative reference for the graph-rag service. These pages describe what the service does today.
+`crates/graph-rag/tests/docs_contract.rs` pins the parts a client would break on: the served tool
+set, the response envelope keys, the status tokens, and the `urn:tg:` terms a transform writes.
+Those drift only when a test fails. The rest of the prose — the manifest field table, the tool
+argument tables, the hint strings and the narrative — is descriptive and reviewed by hand, not
+machine-checked.
 
 - [Graph model](graph-model.md) — assertion, assertion IRI, modification annotation, current,
   validity interval, extraction trust, approval, provenance, pack binding, citations.

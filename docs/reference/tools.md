@@ -143,10 +143,11 @@ fault is a JSON-RPC error, never a result with `status: "error"`. See
 
 ## Pagination
 
-Output is bounded server-side. A result that does not fit one page is returned as a marked
-partial page with a server-minted `handle` and an opaque `next_cursor`; the client continues with
-both. `full_result_bytes` publishes the whole unpaged result's serialized size so receipt can be
-verified. Source: `src/page.rs`, `src/response.rs`; spec §§3.3–3.4.
+`query` and `trace` page; `describe` and `explain` do not (see *Unpaged tools* below). For the
+paging tools, output is bounded server-side. A result that does not fit one page is returned as a
+marked partial page with a server-minted `handle` and an opaque `next_cursor`; the client continues
+with both. `full_result_bytes` publishes the whole unpaged result's serialized size so receipt can
+be verified. Source: `src/tools.rs`, `src/page.rs`, `src/response.rs`; spec §§3.3–3.4.
 
 | Field | Meaning |
 |---|---|
@@ -160,3 +161,11 @@ a state handle lives 900 seconds. A large multi-entry result pages rather than r
 entry larger than the usable body, a page cap that leaves no usable body, an expired or unknown
 handle, or an unknown cursor is a `refused` result with a narrowing hint — never a truncated
 page.
+
+### Unpaged tools
+
+`describe` and `explain` return their whole result directly with `completeness.handle`: `None` and
+`full_result_bytes`: `None`. They are not subject to the page cap and can exceed the declared
+32,768 bytes. This is a known gap, stated rather than papered over: `describe` is unpaged, and
+`explain` paging is #75. Source: `DescribeTool`/`ExplainTool` in `src/tools.rs`, `src/describe.rs`,
+`src/explain.rs`.

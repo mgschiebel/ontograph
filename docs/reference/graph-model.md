@@ -31,6 +31,18 @@ An assertion whose latest applicable modification annotation at the read time is
 reverse, not a retraction. `query` and `describe` read only current assertions; `trace` still
 reports a retracted edge and marks it. Source: `GLOSSARY.md` *Current*; ADR-0003; spec §3.3.
 
+## Stale
+
+Closing an assertion's validity interval does not retract it. A lapsed assertion (`validTo` passed,
+not retracted) is still current, so it **stays in `query`'s view**, and its fact text is marked
+`[stale: validity closed]` (`query_response` in `src/tools.rs`). `trace` likewise keeps a stale
+edge in the path and marks it, and marks a retracted edge separately. Source: `src/tools.rs`,
+`src/trace.rs`; ADR-0005 decision 2; spec §3.3.
+
+`current` and `not stale` are different predicates. *Current* is the modification-annotation fold
+(assert/reverse versus retraction); *stale* is the truth interval (`urn:tg:validFrom`/`validTo`).
+An assertion can be current and stale at once, which is exactly the lapsed case `query` reports.
+
 ## Validity interval
 
 The interval during which an assertion is claimed true, carried on the **assertion statement** as

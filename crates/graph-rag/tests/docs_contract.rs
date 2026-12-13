@@ -15,8 +15,9 @@ use graph_rag::response::{
     Citation, Completeness, ExtractionTrust, Fact, Status, ToolResponse, Validity,
 };
 use graph_rag::store::{MemoryStore, Store};
-use graph_rag::transform::{Transform, commit_with_trust};
+use graph_rag::transform::{Transform, TransformError, commit_with_trust};
 use graph_rag::transport;
+use oxrdf::NamedOrBlankNode;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -437,4 +438,138 @@ fn transform_written_urn_terms() -> Vec<String> {
 
 fn named(iri: &str) -> NamedNode {
     NamedNode::new(iri).unwrap_or_else(|error| panic!("valid IRI {iri:?}: {error}"))
+}
+
+/// `vocabulary.md` says the service treats its `urn:tg:` terms as declared in every policy mode,
+/// so a strict install can still write approval, validity and trust. A strict/`fail` transform
+/// asserting the approval triple must therefore commit, and the quads it writes are the ones
+/// `graph-model.md` and `vocabulary.md` describe. A strict/`fail` transform using a predicate the
+/// pack does not declare must still be rejected, proving strict is enforced rather than only set.
+#[test]
+fn strict_mode_declares_service_terms_for_the_approval_transform() {
+    const AT: &str = "2026-12-13T10:00:00.000Z";
+    const UNTIL: &str = "2026-12-14T10:00:00.000Z";
+    const ACTOR: &str = "urn:actor:docs-contract-strict";
+    const APPROVED: &str = "urn:assertion:00000000000000000000000001";
+    const PROV_ATTRIBUTED_TO: &str = "http://www.w3.org/ns/prov#wasAttributedTo";
+    const RDF_PREDICATE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#predicate";
+    const RDF_OBJECT: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#object";
+
+    let store = MemoryStore::open(Path::new("memory")).expect("memory store opens");
+    let approval = [Quad::new(
+        named(ACTOR),
+        named("urn:tg:approves"),
+        Term::NamedNode(named(APPROVED)),
+        GraphName::DefaultGraph,
+    )];
+    let transform = Transform {
+        actor: ACTOR,
+        client_id: "docs-contract-strict-approval",
+        expected_head: None,
+        policy: "fail",
+        at: AT,
+        valid_from: AT,
+        valid_to: Some(UNTIL),
+        assert: &approval,
+        retract: &[],
+        reinstate: &[],
+    };
+    let hook = DeclaredTerms::new(&store, PolicyMode::Strict, "fail");
+    let committed = commit_with_trust(&store, &hook, &transform, ExtractionTrust::Curated)
+        .expect("urn:tg:approves is a declared service term under strict");
+    let approval_assertion = committed
+        .assertions
+        .first()
+        .expect("one assertion identity for the approval quad")
+        .clone();
+
+    let quads = store.snapshot().expect("snapshot").quads().expect("quads");
+    assert!(
+        quads.contains(&Quad::new(
+            named(ACTOR),
+            named("urn:tg:approves"),
+            Term::NamedNode(named(APPROVED)),
+            GraphName::DefaultGraph,
+        )),
+        "the strict approval writes the urn:tg:approves data quad: {quads:?}"
+    );
+    assert_eq!(
+        object_of(&quads, &approval_assertion, RDF_PREDICATE),
+        Some(&Term::NamedNode(named("urn:tg:approves"))),
+        "graph-model.md: the approval assertion's predicate is urn:tg:approves: {quads:?}"
+    );
+    assert_eq!(
+        object_of(&quads, &approval_assertion, RDF_OBJECT),
+        Some(&Term::NamedNode(named(APPROVED))),
+        "graph-model.md: the approval assertion's object is the approved assertion IRI: {quads:?}"
+    );
+    assert_eq!(
+        object_of(&quads, &approval_assertion, PROV_ATTRIBUTED_TO),
+        Some(&Term::NamedNode(named(ACTOR))),
+        "graph-model.md: the approving actor is prov:wasAttributedTo: {quads:?}"
+    );
+    assert_eq!(
+        literal_value(&quads, &approval_assertion, "urn:tg:validFrom"),
+        Some(AT),
+        "vocabulary.md: the strict transform writes urn:tg:validFrom on the approval statement"
+    );
+    assert_eq!(
+        literal_value(&quads, &approval_assertion, "urn:tg:validTo"),
+        Some(UNTIL),
+        "vocabulary.md: the strict transform writes urn:tg:validTo on the approval statement"
+    );
+    assert_eq!(
+        literal_value(&quads, &approval_assertion, "urn:tg:extractionTrust"),
+        Some("curated"),
+        "vocabulary.md: the strict transform writes urn:tg:extractionTrust on the approval statement"
+    );
+
+    // Negative control: strict/`fail` is real, so an undeclared predicate is still refused.
+    let undeclared = [Quad::new(
+        named("urn:example:strict-subject"),
+        named("urn:example:strict-undeclaredPredicate"),
+        Term::NamedNode(named("urn:example:strict-object")),
+        GraphName::DefaultGraph,
+    )];
+    let refused = Transform {
+        actor: ACTOR,
+        client_id: "docs-contract-strict-undeclared",
+        expected_head: None,
+        policy: "fail",
+        at: AT,
+        valid_from: AT,
+        valid_to: None,
+        assert: &undeclared,
+        retract: &[],
+        reinstate: &[],
+    };
+    let hook = DeclaredTerms::new(&store, PolicyMode::Strict, "fail");
+    assert!(
+        matches!(
+            commit_with_trust(&store, &hook, &refused, ExtractionTrust::Curated),
+            Err(TransformError::Rejected(_))
+        ),
+        "strict mode rejects an undeclared predicate, so the approval commit is not vacuous"
+    );
+}
+
+fn object_of<'a>(quads: &'a [Quad], subject: &str, predicate: &str) -> Option<&'a Term> {
+    quads.iter().find_map(|quad| {
+        (subject_of(quad) == Some(subject) && quad.predicate.as_str() == predicate)
+            .then_some(&quad.object)
+    })
+}
+
+fn literal_value<'a>(quads: &'a [Quad], subject: &str, predicate: &str) -> Option<&'a str> {
+    match object_of(quads, subject, predicate) {
+        Some(Term::Literal(literal)) => Some(literal.value()),
+        _ => None,
+    }
+}
+
+fn subject_of(quad: &Quad) -> Option<&str> {
+    match &quad.subject {
+        NamedOrBlankNode::NamedNode(node) => Some(node.as_str()),
+        NamedOrBlankNode::BlankNode(_) => None,
+    }
 }
