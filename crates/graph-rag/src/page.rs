@@ -2,13 +2,14 @@
 //! reserve, an explicit server-minted state handle plus opaque cursor that expires at the
 //! configured TTL, and refusal instead of truncation.
 //!
-//! A page is measured as the serialized [`ToolResponse`] body; the JSON-RPC envelope is what the
-//! reserve pays for. The store keeps the full results it minted handles for — plus their cursors —
-//! and nothing else: no session, no implicit state, and a handle is useless without its cursor or
-//! on another server.
+//! A page is measured as the carried `tools/call` result the transport emits (#84): the
+//! envelope plus its `content` text block and `structuredContent` copies. The JSON-RPC frame on
+//! top is what the reserve pays for. The store keeps the full results it minted handles for — plus
+//! their cursors — and nothing else: no session, no implicit state, and a handle is useless without
+//! its cursor or on another server.
 
 use crate::response::{Citation, Completeness, ENVELOPE_RESERVE_BYTES, ToolResponse};
-use crate::transport::usable_payload_bytes;
+use crate::transport::{carried_value, usable_payload_bytes};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -81,7 +82,7 @@ enum Span {
 struct StoredResult {
     /// The complete result, with its facts/path in order.
     response: ToolResponse,
-    /// The complete result's serialized size, published on every page.
+    /// The complete result's carried wire size, published on every page.
     full_result_bytes: usize,
     expires_at: u64,
     span: Span,
@@ -156,9 +157,9 @@ impl PageStore {
         }
 
         let total = span_len(&response, span);
-        let full_result_bytes = serialized_len(&response);
+        let full_result_bytes = carried_len(&response);
         let complete = page(&response, 0, total, full_result_bytes, None, span);
-        if serialized_len(&complete) <= usable {
+        if carried_len(&complete) <= usable {
             return Ok(complete);
         }
 
@@ -166,7 +167,7 @@ impl PageStore {
         // Refuse up front: an entry that cannot fit a page on its own would be truncated later.
         for offset in 0..total {
             let alone = page(&response, offset, 1, full_result_bytes, Some(&handle), span);
-            if serialized_len(&alone) > usable {
+            if carried_len(&alone) > usable {
                 return Err(indivisible_fact(usable));
             }
         }
@@ -257,7 +258,7 @@ fn slice(
     while low < high {
         let mid = low + (high - low).div_ceil(2);
         let candidate = page(full, offset, mid, full_result_bytes, Some(handle), span);
-        if serialized_len(&candidate) <= usable {
+        if carried_len(&candidate) <= usable {
             low = mid;
         } else {
             high = mid - 1;
@@ -348,9 +349,9 @@ fn citations_for(
     }
 }
 
-fn serialized_len(response: &ToolResponse) -> usize {
-    serde_json::to_vec(response)
-        .expect("the tool result serializes")
+fn carried_len(response: &ToolResponse) -> usize {
+    serde_json::to_vec(&carried_value(response))
+        .expect("the carried tool result serializes")
         .len()
 }
 

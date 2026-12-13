@@ -12,7 +12,9 @@ use crate::discover::{
     ResultType, UndeclaredTerms, Validation, WritePolicy,
 };
 use crate::page::{PageConfig, PageStore};
-use crate::response::{ENVELOPE_RESERVE_BYTES, PAGE_CAP_BYTES, STATE_HANDLE_TTL_SECONDS};
+use crate::response::{
+    ENVELOPE_RESERVE_BYTES, PAGE_CAP_BYTES, STATE_HANDLE_TTL_SECONDS, ToolResponse,
+};
 use crate::store::Store;
 use crate::tools::{self, ToolRegistry, ToolRequest};
 use serde_json::{Value, json};
@@ -271,13 +273,18 @@ fn call_tool(id: &Value, registry: &ToolRegistry<'_>, params: Option<&Value>) ->
         input: arguments.to_string(),
     };
     match registry.dispatch(&request) {
-        Some(Ok(response)) => match serde_json::to_value(response) {
-            Ok(result) => result_reply(id.clone(), tool_result_carrier(result)),
-            Err(error) => error_reply(id.clone(), INTERNAL_ERROR, error.to_string()),
-        },
+        Some(Ok(response)) => result_reply(id.clone(), carried_value(&response)),
         Some(Err(error)) => error_reply(id.clone(), INTERNAL_ERROR, error.to_string()),
         None => error_reply(id.clone(), INVALID_PARAMS, format!("unknown tool: {name}")),
     }
+}
+
+/// The `tools/call` result the transport emits (#84): the §3.3 envelope plus its carrier copies.
+/// The pager measures pages by this value, so the wire shape cannot drift from the size check.
+pub(crate) fn carried_value(response: &ToolResponse) -> Value {
+    tool_result_carrier(
+        serde_json::to_value(response).expect("a ToolResponse serializes to a JSON object"),
+    )
 }
 
 /// The standard MCP tool-result carrier, alongside the §3.3 envelope (#84): one `text` block
