@@ -10,6 +10,7 @@ pub mod model {
 pub mod discover;
 pub mod pack;
 pub mod policy;
+pub mod query;
 pub mod response;
 pub mod store;
 pub mod tools;
