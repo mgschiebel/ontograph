@@ -16,6 +16,7 @@ pub mod pack;
 pub mod page;
 pub mod policy;
 pub mod query;
+pub(crate) mod ranking;
 pub mod response;
 pub mod store;
 pub mod tools;
