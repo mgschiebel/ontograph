@@ -235,6 +235,10 @@ fn envelope(
             total_matches,
             remaining: total_matches.saturating_sub(returned),
             complete: returned >= total_matches,
+            handle: None,
+            next_cursor: None,
+            full_result_bytes: None,
+            note: None,
         },
     }
 }

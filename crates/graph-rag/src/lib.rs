@@ -12,6 +12,7 @@ pub mod discover;
 pub mod install;
 pub mod oauth;
 pub mod pack;
+pub mod page;
 pub mod policy;
 pub mod query;
 pub mod response;

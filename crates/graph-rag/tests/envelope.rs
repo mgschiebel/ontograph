@@ -35,6 +35,10 @@ fn empty_completeness() -> Completeness {
         total_matches: 0,
         remaining: 0,
         complete: true,
+        handle: None,
+        next_cursor: None,
+        full_result_bytes: None,
+        note: None,
     }
 }
 
@@ -84,6 +88,10 @@ fn rich_response() -> ToolResponse {
             total_matches: 30,
             remaining: 28,
             complete: false,
+            handle: None,
+            next_cursor: None,
+            full_result_bytes: None,
+            note: None,
         },
     }
 }
@@ -181,6 +189,10 @@ fn truncated_result_is_marked_partial_on_the_wire() {
         total_matches: 30,
         remaining: 0,
         complete: true,
+        handle: None,
+        next_cursor: None,
+        full_result_bytes: None,
+        note: None,
     };
     assert!(
         lying.is_partial(),
@@ -204,6 +216,10 @@ fn truncated_result_is_marked_partial_on_the_wire() {
         total_matches: 3,
         remaining: 0,
         complete: true,
+        handle: None,
+        next_cursor: None,
+        full_result_bytes: None,
+        note: None,
     };
     assert!(!honest.is_partial());
     assert_eq!(

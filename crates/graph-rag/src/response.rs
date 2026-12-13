@@ -50,6 +50,14 @@ pub struct Completeness {
     pub total_matches: usize,
     pub remaining: usize,
     pub complete: bool,
+    /// Minted state handle; set only when the result spans more than one page (§3.4).
+    pub handle: Option<String>,
+    /// Opaque continuation cursor, valid only together with `handle`.
+    pub next_cursor: Option<String>,
+    /// The whole, unpaged result's serialized size, so the client can verify receipt.
+    pub full_result_bytes: Option<String>,
+    /// Human-readable partial-result marker.
+    pub note: Option<String>,
 }
 
 impl Completeness {
@@ -61,15 +69,28 @@ impl Completeness {
     }
 }
 
-/// `complete` is rendered from the counts, so a lying flag cannot hide a truncated page.
+/// `complete` is rendered from the counts, so a lying flag cannot hide a truncated page. The
+/// pagination fields are omitted when absent, so an unpaged result stays byte-identical.
 impl Serialize for Completeness {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut state = serializer.serialize_struct("Completeness", 5)?;
+        let mut state = serializer.serialize_struct("Completeness", 9)?;
         state.serialize_field("returned", &self.returned)?;
         state.serialize_field("offset", &self.offset)?;
         state.serialize_field("total_matches", &self.total_matches)?;
         state.serialize_field("remaining", &self.remaining)?;
         state.serialize_field("complete", &!self.is_partial())?;
+        if let Some(handle) = &self.handle {
+            state.serialize_field("handle", handle)?;
+        }
+        if let Some(next_cursor) = &self.next_cursor {
+            state.serialize_field("next_cursor", next_cursor)?;
+        }
+        if let Some(full_result_bytes) = &self.full_result_bytes {
+            state.serialize_field("full_result_bytes", full_result_bytes)?;
+        }
+        if let Some(note) = &self.note {
+            state.serialize_field("note", note)?;
+        }
         state.end()
     }
 }
