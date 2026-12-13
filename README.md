@@ -1,0 +1,164 @@
+# graph-rag
+
+graph-rag is a local MCP service that owns an RDF graph and answers agent queries from it with
+citations. It loads a digest-pinned ontology pack, serves five tools over newline-delimited
+JSON-RPC on stdio, and discloses the pack, counts and policies in `server/discover`.
+
+## First ten minutes
+
+Run everything from the repository root. The store is a directory; `/tmp` is disposable.
+
+```sh
+cargo build --offline --bin graph-rag
+```
+
+### 1. Install the example pack
+
+```sh
+rm -rf /tmp/graph-rag-quickstart
+./target/debug/graph-rag install /tmp/graph-rag-quickstart docs/examples/minimal-pack
+```
+
+Expected stdout — one JSON report (one line on the wire, wrapped here):
+
+```json
+{"counts":{"classes":6,"edges":26,"nodes":25,"properties":13},"pack":{"digest":"sha256:90a6aa73b11b2ccc889f752851ab4d2a5902a86638e6ef53a2b5a019e24a3df1","id":"graph-rag-minimal-pack","version":"1"},"refusals":[{"iri":"https://schema.org/version/30.1/schemaorg-current-https.ttl","reason":"living vocabulary not pinned by this example; the loader maps the owl:imports edge to this refusal instead of fetching it"}],"validation":"unvalidated"}
+```
+
+`pack.digest` is the SHA-256 of `manifest.json`; `counts` is the installed graph;
+`validation` stays `unvalidated` because no SHACL pass exists.
+
+### 2. Discover, then ask
+
+There is no `initialize` handshake and no session. Start the service on the store and send one
+JSON object per line; it replies one line per request, in order. This block is the whole
+walkthrough after install:
+
+```sh
+./target/debug/graph-rag /tmp/graph-rag-quickstart <<'EOF'
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"query","arguments":{"sparql":"SELECT ?class ?kind WHERE { ?class a ?kind . FILTER (?kind = <http://www.w3.org/2002/07/owl#Class> || ?kind = <http://www.w3.org/2000/01/rdf-schema#Class>) } LIMIT 100"}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"describe","arguments":{"iri":"https://example.org/minimal-pack#Component"}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"query","arguments":{"sparql":"SELECT ?label WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?label }"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"explain","arguments":{"from":"https://example.org/minimal-pack#alpha"}}}
+EOF
+```
+
+The replies below are abridged for width as noted; [the transcript](docs/quickstart/transcript.txt)
+holds the exact wire frames.
+
+**id 1 — `server/discover`.** The mandatory first call. Excerpt: `instructions`, `limits` and the
+`tools` array are omitted.
+
+```json
+{
+  "supportedVersions": ["2026-07-28"],
+  "capabilities": {"tools": {}},
+  "ttlMs": 60000,
+  "cacheScope": "public",
+  "resultType": "complete",
+  "_meta": {"graph-rag/manifest": {
+    "pack": {"id": "graph-rag-minimal-pack", "version": "1", "digest": "sha256:90a6aa73b11b2ccc889f752851ab4d2a5902a86638e6ef53a2b5a019e24a3df1"},
+    "counts": {"classes": 6, "properties": 13, "nodes": 25, "edges": 26},
+    "policies": {"mode": "strict", "writes": "disabled", "undeclared_terms": "refused"},
+    "capabilities": {"as_of": false, "trace": true, "transform": false},
+    "validation": "unvalidated"
+  }}
+}
+```
+
+The pack is **strict**: a query naming a term the pack does not declare is refused before
+evaluation, and the offending term is named.
+
+**id 2 — explore the vocabulary.** `discover` tells a client to `describe` a class but gives only
+counts, not the class IRIs. This bounded query lists the declared classes without a new tool. It
+is strict-safe because `rdf:type`, `rdfs:Class` and `owl:Class` are builtin; the only data term is
+the variable.
+
+```sparql
+SELECT ?class ?kind WHERE {
+  ?class a ?kind .
+  FILTER (?kind = <http://www.w3.org/2002/07/owl#Class>
+       || ?kind = <http://www.w3.org/2000/01/rdf-schema#Class>)
+} LIMIT 100
+```
+
+Expected reply (`status` and fact exact; the `citations`, `path` and `ontology_terms` keys are
+omitted here — one graph-level citation, empty `path`, empty `ontology_terms` on the wire):
+
+```json
+{
+  "status": "ok",
+  "facts": [{"text": "?class = <https://example.org/minimal-pack#Component> ; ?kind = <http://www.w3.org/2002/07/owl#Class>", "extractionTrust": "curated"}],
+  "completeness": {"returned": 1, "offset": 0, "total_matches": 1, "remaining": 0, "complete": true}
+}
+```
+
+To list properties instead, replace the two class kinds in the `FILTER` with
+`<http://www.w3.org/2002/07/owl#ObjectProperty>` and
+`<http://www.w3.org/2002/07/owl#DatatypeProperty>`; the example pack answers with `dependsOn`
+(ObjectProperty) and `hasLabel` (DatatypeProperty). Do not reach for `DISTINCT` or `COUNT`: they
+are outside the bounded subset.
+
+**id 3 — `describe` one class.** One fact per instance, plus the graph-level pack citation.
+Abridged: the first of three facts is shown (`beta` and `gamma` are the other two); the one
+citation and empty `path` are omitted.
+
+```json
+{
+  "status": "ok",
+  "facts": [{"text": "<https://example.org/minimal-pack#alpha> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://example.org/minimal-pack#Component> ; <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn> <https://example.org/minimal-pack#beta> ; <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> \"alpha\"", "extractionTrust": "curated"}],
+  "ontology_terms": ["http://www.w3.org/1999/02/22-rdf-syntax-ns#type", "https://example.org/minimal-pack#dependsOn", "https://example.org/minimal-pack#hasLabel"],
+  "completeness": {"returned": 3, "offset": 0, "total_matches": 3, "remaining": 0, "complete": true}
+}
+```
+
+**id 4 — `query` a competency question.** "What is `alpha` called?" The term is declared, so
+strict mode answers; an undeclared term would be `refused` with the offending IRI in
+`ontology_terms`. Abridged: the one graph-level citation, empty `path` and empty `ontology_terms`
+are omitted.
+
+```json
+{
+  "status": "ok",
+  "facts": [{"text": "?label = \"alpha\"", "extractionTrust": "curated"}],
+  "completeness": {"returned": 1, "offset": 0, "total_matches": 1, "remaining": 0, "complete": true}
+}
+```
+
+**id 5 — `explain` a path.** `explain` takes exactly one of `iri` or `from`. With `from`, it
+returns the same walk as `trace`, each path entry carrying its own citation. Expected reply
+(status and path exact; two citations, one per entry, and empty `ontology_terms` omitted):
+
+```json
+{
+  "status": "ok",
+  "facts": [],
+  "path": [
+    "<https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn> <https://example.org/minimal-pack#beta>",
+    "<https://example.org/minimal-pack#beta> <https://example.org/minimal-pack#dependsOn> <https://example.org/minimal-pack#gamma>"
+  ],
+  "completeness": {"returned": 2, "offset": 0, "total_matches": 2, "remaining": 0, "complete": true}
+}
+```
+
+`explain` with `iri` explains managed per-quad assertions. This pack's bulk data has no assertion
+nodes: its provenance is the graph binding (ADR-0004), so `{"iri": "...alpha"}` is `no_results`
+here. The path form above is the explanation this pack supports today.
+
+## Connect a harness
+
+See [docs/quickstart/harness-config.md](docs/quickstart/harness-config.md) for a stdio MCP
+config block. The carrier is documented there: `tools/call` returns the envelope directly under
+`result`. No third-party harness was tested.
+
+## Reference
+
+- [Reference index](docs/reference/README.md): [discover](docs/reference/discover.md),
+  [tools](docs/reference/tools.md), [vocabulary](docs/reference/vocabulary.md),
+  [graph model](docs/reference/graph-model.md), [failures](docs/reference/failures.md).
+- [Pack authoring](docs/guides/pack-authoring.md),
+  [schema authoring](docs/guides/schema-authoring.md),
+  [validation](docs/guides/validation.md).
+- Internals: [service spec](docs/spec/service-spec.md),
+  [ADR-0004 (bulk pack citations)](docs/adr/0004-pack-data-citations.md), [GLOSSARY](GLOSSARY.md).
