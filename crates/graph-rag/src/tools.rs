@@ -4,7 +4,7 @@
 
 use crate::describe;
 use crate::discover::PolicyMode;
-use crate::page::PageStore;
+use crate::page::{PageError, PageStore};
 use crate::query::{self, QueryConfig, QueryError, QueryErrorKind, QueryResult};
 use crate::response::{Completeness, ExtractionTrust, Fact, Status, ToolResponse};
 use crate::store::Store;
@@ -104,7 +104,7 @@ impl ToolHandler for QueryTool<'_> {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .follow(handle, cursor, now_seconds())
-                .map_err(tool_error);
+                .or_else(page_failure);
         }
         let Some(sparql) = arguments.sparql else {
             return Err(ToolError(
@@ -123,7 +123,7 @@ impl ToolHandler for QueryTool<'_> {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .first(query_response(result), now_seconds())
-            .map_err(tool_error)
+            .or_else(page_failure)
     }
 }
 
@@ -232,13 +232,23 @@ fn named_terms(error: &QueryError) -> Vec<String> {
         .collect()
 }
 
+/// A page refusal is an answer the caller can correct (§3.4, #48): an over-cap result or a dead
+/// handle yields the refusal carrier with its recovery hint, never a truncated page or `-32603`.
+fn page_failure(error: PageError) -> Result<ToolResponse, ToolError> {
+    Ok(refusal(error.hint(), Vec::new()))
+}
+
 fn refusal_response(error: &QueryError) -> ToolResponse {
+    refusal(error.hint(), named_terms(error))
+}
+
+fn refusal(hint: Option<&str>, ontology_terms: Vec<String>) -> ToolResponse {
     ToolResponse {
         status: Status::Refused,
         facts: Vec::new(),
         citations: Vec::new(),
         path: Vec::new(),
-        ontology_terms: named_terms(error),
+        ontology_terms,
         completeness: Completeness {
             returned: 0,
             offset: 0,
@@ -248,7 +258,7 @@ fn refusal_response(error: &QueryError) -> ToolResponse {
             handle: None,
             next_cursor: None,
             full_result_bytes: None,
-            note: error.hint().map(str::to_owned),
+            note: hint.map(str::to_owned),
         },
     }
 }
