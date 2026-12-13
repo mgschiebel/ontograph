@@ -20,8 +20,11 @@ the service's own data. The choice is hard to reverse once external graphs carry
 2. **Validity lives on the assertion statement.** `urn:tg:validFrom` and `urn:tg:validTo`, `xsd:dateTime`,
    on `urn:assertion:<ULID>` — the same node ADR-0003 already reifies and citations already read. The
    activity keeps record lifetime only. Absent `validTo` = open-ended.
-3. **Approval is its own assertion.** `urn:tg:approves` in `urn:graph:provenance`, object = the approved
-   assertion IRI, with `prov:wasAttributedTo` actor and a dated interval. It reuses the assertion model
+3. **Approval is its own assertion.** `urn:tg:approves` data quad in the graph it asserts into (the
+   default graph unless a named one is given), with its reified `rdf:Statement` in
+   `urn:graph:provenance` like every other assertion (ADR-0003); object = the approved assertion IRI,
+   with `prov:wasAttributedTo` actor and a dated interval on that statement. Its citation comes from
+   the data graph's binding, never borrowed from the approved assertion. It reuses the assertion model
    literally (#8: "a dated assertion by an actor that something is accepted"), stays separable from the
    approved record, and is independently retractable. PROV-O has no approval predicate (#28), which is
    why this term is minted.
