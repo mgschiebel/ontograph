@@ -127,7 +127,15 @@ pub fn commit<S: Store + ?Sized>(
     let mut assertions = Vec::with_capacity(transform.assert.len());
     for quad in transform.assert {
         let assertion = format!("urn:assertion:{}", mint_ulid());
-        push_statement(&mut add, &assertion, quad, transform.actor, &activity);
+        push_statement(
+            &mut add,
+            &assertion,
+            quad,
+            transform.actor,
+            &activity,
+            transform.valid_from,
+            transform.valid_to,
+        );
         add.push(prov_quad(
             &activity,
             PROV_GENERATED,
@@ -397,7 +405,29 @@ fn in_prov_graph(q: &Quad) -> bool {
     q.graph_name == GraphName::NamedNode(nn(PROV_GRAPH))
 }
 
-fn push_statement(add: &mut Vec<Quad>, assertion: &str, quad: &Quad, actor: &str, activity: &str) {
+fn push_statement(
+    add: &mut Vec<Quad>,
+    assertion: &str,
+    quad: &Quad,
+    actor: &str,
+    activity: &str,
+    valid_from: &str,
+    valid_to: Option<&str>,
+) {
+    // ADR-0005: the truth interval lives on the assertion statement; the activity keeps a copy as
+    // record metadata.
+    add.push(prov_quad(
+        assertion,
+        TG_VALID_FROM,
+        typed(valid_from, XSD_DATETIME),
+    ));
+    if let Some(valid_to) = valid_to {
+        add.push(prov_quad(
+            assertion,
+            TG_VALID_TO,
+            typed(valid_to, XSD_DATETIME),
+        ));
+    }
     add.push(prov_quad(
         assertion,
         RDF_TYPE,
