@@ -1064,7 +1064,7 @@ fn cite(
     }))
 }
 
-fn citation_for(
+pub(crate) fn citation_for(
     quad: &Quad,
     provenance: &[Quad],
     assertions: &AssertionStatus,
@@ -1332,7 +1332,7 @@ fn subject_text(term: &Term) -> String {
     }
 }
 
-fn graph_text(graph: &GraphName) -> String {
+pub(crate) fn graph_text(graph: &GraphName) -> String {
     match graph {
         GraphName::DefaultGraph => DEFAULT_GRAPH.to_owned(),
         GraphName::NamedNode(node) => node.as_str().to_owned(),

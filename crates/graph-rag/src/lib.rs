@@ -7,6 +7,7 @@ pub mod model {
     pub use oxrdf::{GraphName, Literal, NamedNode, Quad, Term};
 }
 
+pub mod describe;
 pub mod discover;
 pub mod pack;
 pub mod policy;
