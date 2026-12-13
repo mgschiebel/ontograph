@@ -272,12 +272,25 @@ fn call_tool(id: &Value, registry: &ToolRegistry<'_>, params: Option<&Value>) ->
     };
     match registry.dispatch(&request) {
         Some(Ok(response)) => match serde_json::to_value(response) {
-            Ok(result) => result_reply(id.clone(), result),
+            Ok(result) => result_reply(id.clone(), tool_result_carrier(result)),
             Err(error) => error_reply(id.clone(), INTERNAL_ERROR, error.to_string()),
         },
         Some(Err(error)) => error_reply(id.clone(), INTERNAL_ERROR, error.to_string()),
         None => error_reply(id.clone(), INVALID_PARAMS, format!("unknown tool: {name}")),
     }
+}
+
+/// The standard MCP tool-result carrier, alongside the §3.3 envelope (#84): one `text` block
+/// whose text is the envelope's JSON, plus the same object as `structuredContent`.
+fn tool_result_carrier(mut envelope: Value) -> Value {
+    let text = envelope.to_string();
+    let structured = envelope.clone();
+    let object = envelope
+        .as_object_mut()
+        .expect("a ToolResponse serializes to a JSON object");
+    object.insert("content".to_owned(), json!([{"type": "text", "text": text}]));
+    object.insert("structuredContent".to_owned(), structured);
+    envelope
 }
 
 fn result_reply(id: Value, result: Value) -> Value {

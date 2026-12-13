@@ -125,6 +125,16 @@ completeness.note
 - `completeness.complete` is computed from the counts; a partial result is never presented as
   complete.
 
+### MCP carrier
+
+A `tools/call` `result` carries MCP's standard tool-result carrier **alongside** the envelope,
+not instead of it: the six envelope fields stay at the top level, `content` is a single
+`{"type": "text", "text": "<envelope JSON>"}` block, and `structuredContent` is the same
+envelope object. A refusal uses the same shape with `status: "refused"` and sets no `isError`.
+A genuine fault stays a JSON-RPC error frame ([failures.md](failures.md)), and
+`server/discover` carries no carrier. Source: `src/transport.rs` `tool_result_carrier`; ticket
+#84.
+
 ### Status vocabulary
 
 `status` is one of five tokens. Source: `src/response.rs` `Status`; spec §3.3.
