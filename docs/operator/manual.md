@@ -219,8 +219,8 @@ arguments in [tools](../reference/tools.md).
 | `--http address … is not loopback` | Non-loopback bind. | Use `127.0.0.1:<port>`. |
 | Exit 2 with usage text | Wrong verb or argument count. | Match the command shapes above. |
 | `discover` shows `unconfigured` | No pack installed, or a typo path was created on start. | Run `install`, or point at the right directory. |
-| `discover` shows `mismatch` | The sidecar disagrees with the graph binding. | Do not treat either as identity; reinstall the pack or restore its `pack.json`. |
-| `status: refused`, hint "load the graph through the pack loader" | The store was written without a pack binding, so facts cannot be cited. | Install a pack into a fresh store; uncited data is not served. |
+| `discover` shows `mismatch` | The sidecar disagrees with the graph binding. | Restore the correct `pack.json`; `install` itself refuses a different sidecar digest for the same entry set. Do not treat either value as identity. |
+| `status: refused`, hint "load the graph through the pack loader" | Raw data with no pack binding **and** no current per-quad assertion, so it cannot be cited. | Install a pack into a fresh store; uncited data is not served. |
 | `status: refused`, hint "declare the term …" | Strict mode saw an undeclared class or predicate. | Declare it in the pack, or query a declared term; there is no lenient switch. |
 | Empty answer | `no_results` (nothing there) vs `no_path` (trace gap; note names the missing type). | Use `describe` before `trace`; these are answers, not faults. |
 | Fewer rows than expected | The result was bounded and paged. | Follow `handle` + `next_cursor`, or add a narrower `FILTER`/smaller `LIMIT`. |
