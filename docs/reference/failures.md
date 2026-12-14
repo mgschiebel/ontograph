@@ -35,6 +35,7 @@ the exact wording and punctuation are not pinned by the contract. Read the serve
 | Result exceeds the 100-row cap | `add LIMIT 100 or fewer to choose a bound, or narrow the pattern with a FILTER` |
 | Row cannot be cited (no pack binding / digest) | `load the graph through the pack loader before querying it` (or the specific binding fault) |
 | Single fact larger than the usable page body | `narrow the request or use shorter text so one fact fits, or raise the page size` |
+| `explain` by `iri` larger than the page cap | `narrow the request: explain one assertion at a time` |
 | Page cap leaves no usable body | `raise the page size above the envelope reserve, or narrow the request` |
 | Expired state handle | `repeat the original request to page the result again` |
 | Unknown state handle | `repeat the original request to start a fresh result` |

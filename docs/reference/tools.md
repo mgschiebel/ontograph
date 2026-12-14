@@ -57,8 +57,11 @@ a truncation. A stale or retracted edge stays in the path and is marked. No reac
 |---|---|---|
 | `iri` | string | Provenance/derivation for a node or assertion. |
 | `from` | string | A path answer, the same walk as `trace`. |
+| `handle` + `cursor` | string, string | Continue a paged path explanation. |
 
-Pass exactly one. An unknown entity is `no_results`.
+Pass exactly one of `iri`/`from`. An unknown entity is `no_results`. The `from` form pages like
+`trace` when the path exceeds the page cap. The `iri` form is one record, not a pageable span: a
+single explanation over the cap is refused with a narrowing hint rather than sent whole.
 
 ## `transform`
 

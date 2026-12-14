@@ -127,6 +127,40 @@ impl PageStore {
         self.first_span(response, now_seconds, Span::Path)
     }
 
+    /// Pass through a result that has no pageable span (an `explain` by IRI) only when it fits a
+    /// page. A single oversized explanation is refused with a narrowing hint, never sent whole
+    /// (§3.4, #75).
+    pub fn single_frame(&self, response: ToolResponse) -> Result<ToolResponse, PageError> {
+        let usable = self.page_capacity()?;
+        let carried = carried_len(&response);
+        if carried > usable {
+            return Err(PageError::new(
+                PageErrorKind::OverCap,
+                format!(
+                    "the explanation's carried result of {carried} bytes exceeds the {} byte page cap",
+                    self.config.page_bytes
+                ),
+                "narrow the request: explain one assertion at a time",
+            ));
+        }
+        Ok(response)
+    }
+
+    fn page_capacity(&self) -> Result<usize, PageError> {
+        let usable = self.usable();
+        if usable == 0 {
+            return Err(PageError::new(
+                PageErrorKind::OverCap,
+                format!(
+                    "the declared page cap of {} bytes leaves no usable body after the {} byte envelope reserve",
+                    self.config.page_bytes, ENVELOPE_RESERVE_BYTES,
+                ),
+                "raise the page size above the envelope reserve, or narrow the request",
+            ));
+        }
+        Ok(usable)
+    }
+
     fn first_span(
         &mut self,
         response: ToolResponse,
@@ -144,18 +178,7 @@ impl PageStore {
             ));
         }
 
-        let usable = self.usable();
-        if usable == 0 {
-            return Err(PageError::new(
-                PageErrorKind::OverCap,
-                format!(
-                    "the declared page cap of {} bytes leaves no usable body after the {} byte envelope reserve",
-                    self.config.page_bytes, ENVELOPE_RESERVE_BYTES,
-                ),
-                "raise the page size above the envelope reserve, or narrow the request",
-            ));
-        }
-
+        let usable = self.page_capacity()?;
         let total = span_len(&response, span);
         let full_result_bytes = carried_len(&response);
         let complete = page(&response, 0, total, full_result_bytes, None, span);

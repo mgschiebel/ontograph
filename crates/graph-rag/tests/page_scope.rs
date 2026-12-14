@@ -15,8 +15,8 @@
 //! - the #48 contract survives: every row once, one `full_result_bytes` on every page, handle and
 //!   cursor required together, every body under the usable page body, and the final page's
 //!   `complete`/`remaining`;
-//! - `explain`'s path form, which delegates to `trace`, keeps path and citations parallel when
-//!   its result is paged.
+//! - `explain`'s path form is paged by the tool through the shared page store and keeps path and
+//!   citations parallel (#75).
 //!
 //! Paging needs one server-side page store across several calls, which `transport::serve` does
 //! not expose (it mints a fresh store per invocation). These tests therefore drive `tools/call`
@@ -28,9 +28,8 @@
 //! JSON-RPC envelope rides on top and is paid for by `ENVELOPE_RESERVE_BYTES`, so the usable
 //! carried body is `PAGE_CAP_BYTES - ENVELOPE_RESERVE_BYTES`.
 //!
-//! `explain`'s path form currently runs through `ExplainTool`, which has no `PageStore`: the tool
-//! itself never pages. The last test pages the tool's path result through the public `PageStore`
-//! seam, which is the only paging boundary reachable for that tool today.
+//! `explain`'s path form runs through `ExplainTool`, which shares the server's `PageStore`; the
+//! tool pages the path rather than sending it whole (#75).
 
 use graph_rag::discover::{PolicyMode, WritePolicy};
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
@@ -833,84 +832,37 @@ fn paged_query_keeps_the_page_contract_fields_and_rows() {
 }
 
 // ---------------------------------------------------------------------------
-// Criterion 5: `explain`'s path form (which delegates to `trace`) stays parallel when paged.
+// Criterion 5: `explain`'s path form is paged by the tool itself and stays parallel (#75).
 //
-// `ExplainTool` has no `PageStore`, so the tool result itself is not paged by `tools/call`; the
-// public `PageStore` seam is the pager for that response. Every page must still cite each path
-// entry with that entry's citation.
+// The tool shares the server's `PageStore`; every page must cite each path entry with that
+// entry's citation, and every entry must arrive exactly once.
 // ---------------------------------------------------------------------------
 
 #[test]
 fn paged_explain_path_keeps_path_and_citations_parallel() {
     let (store, digest, leaves) = fan_out_store(140, 180);
     let tool_pages = fresh_pages();
-    let response = try_dispatch(
-        &store,
-        &tool_pages,
-        "explain",
-        json!({"from": iri("test-1")}),
-    )
-    .unwrap_or_else(|error| panic!("explain must answer with a tool result: {error}"));
-    assert_eq!(
-        response.status,
-        Status::Ok,
-        "the fan-out path is an explainable path"
-    );
-    assert!(
-        response.path.len() > 1,
-        "the path form returns trace's path entries"
-    );
-    assert_eq!(
-        response.path.len(),
-        response.citations.len(),
-        "the unpaged path form already cites every path entry"
-    );
 
-    let mut pager = PageStore::new(config());
-    let mut frames = vec![pager
-        .first_path(response, 1_000)
-        .expect("a legal explain path pages; it is not refused")];
-    while frames.last().unwrap().completeness.next_cursor.is_some() {
-        assert!(
-            frames.len() < MAX_PAGES,
-            "paging never converged after {} pages",
-            frames.len()
-        );
-        let last = frames.last().unwrap();
-        let handle = last
-            .completeness
-            .handle
-            .as_deref()
-            .expect("a partial page mints a handle");
-        let cursor = last
-            .completeness
-            .next_cursor
-            .as_deref()
-            .expect("a partial page carries a cursor");
-        frames.push(
-            pager
-                .follow(handle, cursor, 1_000)
-                .expect("a live handle and cursor continue the path"),
-        );
-    }
-
+    let frames = page_through(&store, &tool_pages, "explain", json!({"from": iri("test-1")}));
     assert!(
         frames.len() > 1,
         "the fan-out path is larger than one page, got {} page(s)",
         frames.len()
     );
 
-    let mut entries = Vec::new();
+    let mut entries: Vec<String> = Vec::new();
     for (index, frame) in frames.iter().enumerate() {
+        let page_path = path(frame);
+        let page_citations = citations(frame);
         assert_eq!(
-            frame.path.len(),
-            frame.citations.len(),
+            page_path.len(),
+            page_citations.len(),
             "page {} must cite every path entry it returns, {} entries but {} citations",
             index + 1,
-            frame.path.len(),
-            frame.citations.len()
+            page_path.len(),
+            page_citations.len()
         );
-        for (entry, citation) in frame.path.iter().zip(&frame.citations) {
+        for (entry, citation) in page_path.iter().zip(&page_citations) {
             if let Some(leaf) = leaf_index(entry) {
                 assert_eq!(
                     citation.assertor,
@@ -1069,5 +1021,104 @@ fn first_on_a_path_result_does_not_return_an_empty_page() {
     assert_eq!(
         page.citations, full_citations,
         "the path's parallel citations survive `first`"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Criterion 6 (#75): `explain` by IRI is one frame or a refusal, never an over-cap frame.
+// ---------------------------------------------------------------------------
+
+/// One managed assertion whose object literal exceeds the page cap on its own.
+fn oversized_explanation_store() -> MemoryStore {
+    let store = MemoryStore::open(Path::new("memory")).expect("in-memory store");
+    let data = Quad::new(
+        node("urn:ex:t75-big"),
+        node("urn:ex:blob"),
+        literal(&"x".repeat(40_000)),
+        GraphName::DefaultGraph,
+    );
+    let assertion = "urn:assertion:t75-big";
+    let activity = "urn:activity:t75-big";
+    let mut quads = vec![data.clone()];
+    quads.extend(assertion_quads(&data, assertion, "did:example:t75", VALID_FROM));
+    quads.push(Quad::new(
+        node(assertion),
+        node(PROV_GENERATED_BY),
+        named(activity),
+        provenance(),
+    ));
+    quads.extend(activity_quads(activity, VALID_FROM, 2, &[assertion]));
+    commit(&store, &quads, "t75-oversized");
+    store
+}
+
+#[test]
+fn an_over_cap_explain_by_iri_is_refused_with_a_hint() {
+    let store = oversized_explanation_store();
+    let pages = fresh_pages();
+    let refusal = dispatch(&store, &pages, "explain", json!({"iri": "urn:ex:t75-big"}));
+
+    assert_eq!(
+        refusal["status"],
+        json!("refused"),
+        "one explanation larger than the page cap is refused, not sent whole: {refusal}"
+    );
+    assert_eq!(
+        refusal["completeness"]["handle"],
+        Value::Null,
+        "a refused explanation mints no paging handle: {refusal}"
+    );
+    let note = refusal["completeness"]["note"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the refusal carries its corrective hint: {refusal}"));
+    assert!(
+        note.contains("narrow") || note.contains("assertion"),
+        "the hint tells the caller how to narrow the request: {note}"
+    );
+}
+
+#[test]
+fn a_small_explain_by_iri_stays_one_complete_frame() {
+    let (store, _digest, _leaves) = fan_out_store(2, 10);
+    let pages = fresh_pages();
+    let answer = dispatch(
+        &store,
+        &pages,
+        "explain",
+        json!({"iri": "urn:assertion:t72-edge-0000"}),
+    );
+
+    assert_eq!(answer["status"], json!("ok"), "the small explanation answers: {answer}");
+    assert_eq!(
+        answer["completeness"]["complete"],
+        json!(true),
+        "an explanation that fits is not made partial: {answer}"
+    );
+    assert_eq!(
+        answer["completeness"]["handle"],
+        Value::Null,
+        "an unpaged explanation mints no handle: {answer}"
+    );
+}
+
+#[test]
+fn an_unknown_explain_page_handle_is_a_refusal_not_a_fault() {
+    let store = oversized_explanation_store();
+    let pages = fresh_pages();
+    let refusal = dispatch(
+        &store,
+        &pages,
+        "explain",
+        json!({"handle": "0123456789abcdef0123456789abcdef", "cursor": "c1"}),
+    );
+
+    assert_eq!(
+        refusal["status"],
+        json!("refused"),
+        "a page failure is a refusal result, not -32603: {refusal}"
+    );
+    assert!(
+        refusal["completeness"]["note"].as_str().is_some(),
+        "the refusal carries its corrective hint: {refusal}"
     );
 }

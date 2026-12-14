@@ -73,7 +73,7 @@ pub fn service_registry<'a>(
     registry.register(QueryTool { store, mode, pages });
     registry.register(DescribeTool { store });
     registry.register(TraceTool { store, pages });
-    registry.register(ExplainTool { store });
+    registry.register(ExplainTool { store, pages });
     registry.register(TransformTool { store, mode, writes });
     registry
 }
@@ -216,9 +216,11 @@ impl ToolHandler for TraceTool<'_> {
 }
 
 /// `explain` takes `{"iri": "<iri>"}` for a node or assertion, or `{"from": "<iri>"}` for a path
-/// (service spec §3.2, #59).
+/// (service spec §3.2, #59), or `{"handle": "...", "cursor": "..."}` to continue a paged path
+/// explanation (#75).
 struct ExplainTool<'a> {
     store: &'a (dyn Store + Send + Sync),
+    pages: &'a Mutex<PageStore>,
 }
 
 #[derive(serde::Deserialize)]
@@ -227,6 +229,10 @@ struct ExplainArguments {
     iri: Option<String>,
     #[serde(default)]
     from: Option<String>,
+    #[serde(default)]
+    handle: Option<String>,
+    #[serde(default)]
+    cursor: Option<String>,
 }
 
 impl ToolHandler for ExplainTool<'_> {
@@ -236,12 +242,31 @@ impl ToolHandler for ExplainTool<'_> {
 
     fn handle(&self, request: &ToolRequest) -> Result<ToolResponse, ToolError> {
         let arguments: ExplainArguments = arguments(request)?;
+        if let (Some(handle), Some(cursor)) = (&arguments.handle, &arguments.cursor) {
+            return self
+                .pages
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .follow(handle, cursor, now_seconds())
+                .or_else(page_failure);
+        }
         match explain::explain(
             self.store,
             arguments.iri.as_deref(),
             arguments.from.as_deref(),
         ) {
-            Ok(response) => Ok(response),
+            Ok(response) if arguments.from.is_some() => self
+                .pages
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .first_path(response, now_seconds())
+                .or_else(page_failure),
+            Ok(response) => self
+                .pages
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .single_frame(response)
+                .or_else(page_failure),
             Err(error) => query_failure(error),
         }
     }
