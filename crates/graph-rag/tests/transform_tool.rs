@@ -79,6 +79,7 @@ fn discover_config(digest: &str, writes: WritePolicy, mode: PolicyMode) -> Disco
         },
         writes,
         mode,
+        refusals: Vec::new(),
     }
 }
 

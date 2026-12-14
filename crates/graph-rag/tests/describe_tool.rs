@@ -561,6 +561,7 @@ fn discover_manifest_stays_compact_after_a_pack_load() {
         },
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Strict,
+            refusals: Vec::new(),
     };
 
     let manifest = discover(&store, &config).expect("discover reads the loaded pack");

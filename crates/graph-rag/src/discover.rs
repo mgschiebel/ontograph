@@ -127,6 +127,15 @@ pub struct DiscoverManifest {
     pub policies: ManifestPolicies,
     pub capabilities: ManifestCapabilities,
     pub validation: Validation,
+    pub refusals: Vec<Refusal>,
+}
+
+/// A manifest-declared import refusal: a loadable caveat, reported by install and discover.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Refusal {
+    pub iri: String,
+    #[serde(default)]
+    pub reason: String,
 }
 
 /// Deployment inputs the caller owns; the service derives everything else.
@@ -135,6 +144,7 @@ pub struct DiscoverConfig {
     pub pack: PackIdentity,
     pub writes: WritePolicy,
     pub mode: PolicyMode,
+    pub refusals: Vec<Refusal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,6 +231,7 @@ pub fn discover(store: &dyn Store, config: &DiscoverConfig) -> Result<DiscoverRe
                 transform: writes_enabled,
             },
             validation: Validation::Unvalidated,
+            refusals: config.refusals.clone(),
         },
     })
 }

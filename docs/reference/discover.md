@@ -37,6 +37,7 @@ Published under `_meta["graph-rag/manifest"]`. It is compact, not a full ontolog
 | `capabilities.trace` | True when `trace` is served. |
 | `capabilities.transform` | True only when writes are enabled; `transform` is served but refuses while writes are off. |
 | `validation` | `unvalidated` or `validated`; a shape triple is not a validation result, so today it is `unvalidated`. |
+| `refusals` | The pack's declared import exclusions, `[{iri, reason}]`: loadable caveats, also echoed by the install report. An unused refusal refuses the install. |
 
 **The rule.** The manifest lists only tools the dispatch table actually serves, and a capability
 flag is `true` only when the corresponding tool is served. A tool the service cannot call must not

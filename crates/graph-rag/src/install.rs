@@ -22,12 +22,7 @@ use std::path::{Path, PathBuf};
 const RECORD_FILE: &str = "pack.json";
 const DEFAULT_GRAPH: &str = "urn:graph:default";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Refusal {
-    pub iri: String,
-    #[serde(default)]
-    pub reason: String,
-}
+pub use crate::discover::Refusal;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackRecord {
@@ -230,6 +225,7 @@ fn config_for(record: &PackRecord) -> DiscoverConfig {
         },
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Strict,
+        refusals: record.refusals.clone(),
     }
 }
 

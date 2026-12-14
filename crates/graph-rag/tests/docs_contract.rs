@@ -83,6 +83,7 @@ fn sample_config(writes: WritePolicy) -> DiscoverConfig {
         },
         writes,
         mode: PolicyMode::Lenient,
+        refusals: Vec::new(),
     }
 }
 

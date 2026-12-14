@@ -1,13 +1,13 @@
 {
   "pack": "graph-rag-t37",
-  "packVersion": "1",
+  "packVersion": "2",
   "created": "2026-12-12T22:00:00Z",
   "entries": [
     {
       "iri": "https://graph-rag.example/t37/pack/ontology.ttl",
       "path": "payloads/ontology.ttl",
-      "sha256": "c06ccbaca34435a01cc28c38f994c323540f404d16fbff26831bb499929d845f",
-      "size": 904,
+      "sha256": "db62da85e5ba17af35c7bfd5c67d67eff6a00c6e1aafa1dda5f007371527589b",
+      "size": 984,
       "origin": "local fixture authored for graph-rag #37 (2026-12-12)",
       "license": {
         "id": "CC0-1.0",

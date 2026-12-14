@@ -766,3 +766,73 @@ fn no_socket_or_dns_call_during_load_inside_a_masked_namespace() {
         "offline child did not report success:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// #33/#49: refusal semantics — a used refusal is a caveat; a stale or pinned one fails.
+// ---------------------------------------------------------------------------
+
+const IMPORT_A: &str = r#"@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix fx: <https://pack.example/ns#> .
+<https://pack.example/a.ttl> a owl:Ontology ;
+    owl:imports <https://pack.example/c.ttl> .
+fx:alpha a fx:Thing .
+"#;
+
+const UNUSED: &str = "https://pack.example/unused.ttl";
+const IMPORTED: &str = "https://pack.example/c.ttl";
+
+#[test]
+fn a_used_refusal_is_a_loadable_caveat() {
+    let pack = build_pack(
+        &[Entry::turtle(ONTOLOGY, "a.ttl", IMPORT_A)],
+        &[(IMPORTED, "living vocabulary not pinned")],
+    );
+    let store = memory();
+    let loaded = load_ok(pack.dir(), &store);
+    assert_eq!(loaded.graphs.len(), 1, "the import is recorded and skipped");
+}
+
+#[test]
+fn an_unused_refusal_is_a_manifest_error() {
+    let pack = build_pack(
+        &[Entry::turtle(ONTOLOGY, "a.ttl", A_TTL)],
+        &[(UNUSED, "stale manifest entry")],
+    );
+    let error = load_err(pack.dir(), &memory());
+    assert_eq!(error.kind(), PackErrorKind::Manifest);
+    assert!(
+        error.to_string().contains("unused refusal"),
+        "the refusal names the stale entry: {error}"
+    );
+}
+
+#[test]
+fn a_refusal_naming_a_pinned_entry_is_a_manifest_error() {
+    let pack = build_pack(
+        &[Entry::turtle(ONTOLOGY, "a.ttl", A_TTL)],
+        &[(ONTOLOGY, "cannot refuse what is pinned")],
+    );
+    let error = load_err(pack.dir(), &memory());
+    assert_eq!(error.kind(), PackErrorKind::Manifest);
+    assert!(
+        error.to_string().contains("already pins"),
+        "the refusal says the entry is pinned: {error}"
+    );
+}
+
+#[test]
+fn duplicate_entry_iris_fail_closed() {
+    let pack = build_pack(
+        &[
+            Entry::turtle(ONTOLOGY, "a.ttl", A_TTL),
+            Entry::turtle(ONTOLOGY, "second.ttl", B_TTL),
+        ],
+        &[],
+    );
+    let error = load_err(pack.dir(), &memory());
+    assert_eq!(error.kind(), PackErrorKind::Manifest);
+    assert!(
+        error.to_string().contains("duplicate entry IRI"),
+        "the duplicate is named: {error}"
+    );
+}

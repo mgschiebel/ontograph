@@ -41,6 +41,7 @@ fn sample_config() -> DiscoverConfig {
         },
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Strict,
+        refusals: Vec::new(),
     }
 }
 
@@ -345,9 +346,9 @@ fn empty_store_still_returns_a_valid_discover_result() {
 
 const FX: &str = "https://graph-rag.example/t37/pack#";
 /// The fixture's actual graph shape after the loader commits its pack binding: 7 distinct
-/// rdf:type objects, 13 predicates, 32 nodes, 35 stored quads. Pinned here so counts cannot
+/// rdf:type objects, 14 predicates, 33 nodes, 36 stored quads. Pinned here so counts cannot
 /// regress to a constant that agrees with itself.
-const FIXTURE_COUNTS: [u64; 4] = [7, 13, 32, 35];
+const FIXTURE_COUNTS: [u64; 4] = [7, 14, 33, 36];
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 

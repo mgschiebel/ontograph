@@ -327,6 +327,7 @@ fn local_stdio_requires_no_mcp_auth() {
         },
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Strict,
+            refusals: Vec::new(),
     };
     let request = json!({
         "jsonrpc": "2.0",

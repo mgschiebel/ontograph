@@ -468,6 +468,17 @@ fn installed_store_answers_discover_and_query_over_stdio() {
         manifest["validation"], "unvalidated",
         "discover discloses the same validation state as the report: {manifest}"
     );
+    assert_eq!(
+        &manifest["refusals"],
+        section(&report, "refusals"),
+        "discover lists the same refusal caveats as the install report: {manifest}"
+    );
+    assert!(
+        manifest["refusals"]
+            .as_array()
+            .is_some_and(|refusals| !refusals.is_empty()),
+        "the fixture's used refusal is disclosed by discover: {manifest}"
+    );
 
     assert_answers_with(&mut client, &expected_digest, "requirement-1");
 }

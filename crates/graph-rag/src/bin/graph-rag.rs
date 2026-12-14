@@ -102,6 +102,7 @@ fn config_for(
 ) -> Result<DiscoverConfig, Box<dyn std::error::Error>> {
     let binding = pack::stored_pack_digest(store)?.map(|hex| format!("sha256:{hex}"));
     let record = install::stored_record(path);
+    let refusals = record.as_ref().map(|record| record.refusals.clone()).unwrap_or_default();
     let pack = match (binding, record) {
         (Some(binding), Some(record)) if record.digest != binding => PackIdentity {
             id: "mismatch".to_owned(),
@@ -127,5 +128,6 @@ fn config_for(
         pack,
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Strict,
+        refusals,
     })
 }

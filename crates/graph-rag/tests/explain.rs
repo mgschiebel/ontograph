@@ -359,6 +359,7 @@ fn explain(store: &MemoryStore, digest: &str, arguments: Value) -> Value {
         },
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Lenient,
+            refusals: Vec::new(),
     };
     let frame = json!({
         "jsonrpc": "2.0",
@@ -428,6 +429,7 @@ fn writer_config(digest: &str) -> DiscoverConfig {
         },
         writes: WritePolicy::Enabled,
         mode: PolicyMode::Lenient,
+        refusals: Vec::new(),
     }
 }
 

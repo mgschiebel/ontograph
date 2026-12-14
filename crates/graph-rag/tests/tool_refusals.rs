@@ -51,6 +51,7 @@ fn discover_config(digest: &str, mode: PolicyMode) -> DiscoverConfig {
         },
         writes: WritePolicy::Disabled,
         mode,
+        refusals: Vec::new(),
     }
 }
 

@@ -103,6 +103,7 @@ fn config(digest: &str) -> DiscoverConfig {
         },
         writes: WritePolicy::Enabled,
         mode: PolicyMode::Lenient,
+        refusals: Vec::new(),
     }
 }
 

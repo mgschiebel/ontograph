@@ -276,6 +276,7 @@ fn trace(store: &MemoryStore, digest: &str, arguments: Value) -> Value {
         },
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Lenient,
+            refusals: Vec::new(),
     };
     let frame = json!({
         "jsonrpc": "2.0",

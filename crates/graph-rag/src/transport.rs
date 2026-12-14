@@ -356,6 +356,11 @@ fn manifest_value(manifest: &DiscoverManifest) -> Value {
             "transform": manifest.capabilities.transform,
         },
         "validation": validation(manifest.validation),
+        "refusals": manifest
+            .refusals
+            .iter()
+            .map(|refusal| json!({"iri": refusal.iri, "reason": refusal.reason}))
+            .collect::<Vec<_>>(),
     })
 }
 
@@ -419,6 +424,7 @@ mod tests {
             },
             writes: WritePolicy::Disabled,
             mode: PolicyMode::Strict,
+                    refusals: Vec::new(),
         };
         let wire = discover_value(&discover::discover(&store, &config).unwrap());
 

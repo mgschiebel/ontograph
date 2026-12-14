@@ -264,6 +264,7 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
     // Resolve every import to a manifest entry or a recorded refusal; refuse the rest by IRI.
     let mut edges: Vec<Vec<usize>> = vec![Vec::new(); verified.len()];
     let mut mapped: Vec<(usize, usize)> = Vec::new();
+    let mut used_refusals: HashSet<String> = HashSet::new();
     for from in 0..verified.len() {
         for target in std::mem::take(&mut imports[from]) {
             if target.starts_with("file:") {
@@ -279,6 +280,7 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
                 edges[from].push(to);
                 mapped.push((from, to));
             } else if manifest.refusals.contains(&target) {
+                used_refusals.insert(target);
                 continue;
             } else {
                 return Err(PackError::new(
@@ -290,6 +292,15 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
                 ));
             }
         }
+    }
+
+    if let Some(unused) = manifest.refusals.iter().find(|iri| !used_refusals.contains(*iri)) {
+        return Err(PackError::new(
+            PackErrorKind::Manifest,
+            format!(
+                "unused refusal <{unused}>: no payload imports it; remove the stale manifest entry"
+            ),
+        ));
     }
 
     let order = topological_order(&verified, &edges)?;
@@ -521,6 +532,11 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackError> {
     if let Some(list) = value.get("refusals").and_then(serde_json::Value::as_array) {
         for refusal in list {
             if let Some(iri) = refusal.get("iri").and_then(serde_json::Value::as_str) {
+                if seen.contains(iri) {
+                    return Err(malformed(&format!(
+                        "refusal <{iri}> names an entry this manifest already pins"
+                    )));
+                }
                 refusals.insert(iri.to_owned());
             }
         }

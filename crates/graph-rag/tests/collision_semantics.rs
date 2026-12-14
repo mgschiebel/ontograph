@@ -38,6 +38,7 @@ fn config() -> DiscoverConfig {
         },
         writes: WritePolicy::Enabled,
         mode: PolicyMode::Lenient,
+        refusals: Vec::new(),
     }
 }
 

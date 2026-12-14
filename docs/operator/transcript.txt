@@ -26,15 +26,15 @@ $ ./target/debug/graph-rag install /tmp/graph-rag-operator/store docs/examples/m
 
 ```console
 $ ./target/debug/graph-rag install /tmp/graph-rag-operator/store fixtures/test-pack
-{"counts":{"classes":7,"edges":35,"nodes":32,"properties":13},"pack":{"digest":"sha256:7a84013a3d3b70c82c2173f815824e899373f1825eee21467c7c57937a93ebd5","id":"graph-rag-t37","version":"1"},"refusals":[{"iri":"https://schema.org/version/30.1/schemaorg-current-https.ttl","reason":"living vocabulary not pinned in this test pack; the loader must refuse it rather than fetch it"}],"validation":"unvalidated"}
+{"counts":{"classes":7,"edges":36,"nodes":33,"properties":14},"pack":{"digest":"sha256:bfb2957ea8766ff0314cb3d584238d5daac9bd30c0881f00c36fec55aa4501ad","id":"graph-rag-t37","version":"2"},"refusals":[{"iri":"https://schema.org/version/30.1/schemaorg-current-https.ttl","reason":"living vocabulary not pinned in this test pack; the loader must refuse it rather than fetch it"}],"validation":"unvalidated"}
 ```
 
 ## The replacement answers
 
 ```console
 $ printf discover + query | ./target/debug/graph-rag /tmp/graph-rag-operator/store
-{"id":1,…,"result":{"_meta":{"graph-rag/manifest":{"pack":{"digest":"sha256:7a84013a…","id":"graph-rag-t37","version":"1"},"policies":{"mode":"strict","undeclared_terms":"refused","writes":"disabled"},"validation":"unvalidated",…}}}}
-{"id":2,…,"result":{"status":"ok","facts":[{"text":"?label = \"The service answers a lookup with citations.\"",…}],"citations":[{"packDigest":"sha256:7a84013a…",…}],…}}
+{"id":1,…,"result":{"_meta":{"graph-rag/manifest":{"pack":{"digest":"sha256:bfb2957e…","id":"graph-rag-t37","version":"2"},"policies":{"mode":"strict","undeclared_terms":"refused","writes":"disabled"},"validation":"unvalidated",…}}}}
+{"id":2,…,"result":{"status":"ok","facts":[{"text":"?label = \"The service answers a lookup with citations.\"",…}],"citations":[{"packDigest":"sha256:bfb2957e…",…}],…}}
 ```
 
 ## Rollback restores it
