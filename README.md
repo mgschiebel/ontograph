@@ -165,5 +165,8 @@ genuine fault stays a JSON-RPC error frame. No third-party harness was tested.
 - [Pack authoring](docs/guides/pack-authoring.md),
   [schema authoring](docs/guides/schema-authoring.md),
   [validation](docs/guides/validation.md).
+- [Operator manual](docs/operator/manual.md): install, upgrade, rollback, configuration, limits,
+  environment assumptions and troubleshooting, with a
+  [recorded transcript](docs/operator/transcript.txt).
 - Internals: [service spec](docs/spec/service-spec.md),
   [ADR-0004 (bulk pack citations)](docs/adr/0004-pack-data-citations.md), [GLOSSARY](GLOSSARY.md).
