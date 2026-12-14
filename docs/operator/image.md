@@ -1,0 +1,94 @@
+# Running the release image
+
+The first-release artefact is an OCI image containing one stripped static-musl binary and no
+base image or userland. It serves the same stdio and loopback HTTP transports as the bare binary.
+Sources: `Containerfile`, `scripts/build-image.sh`, `scripts/smoke-image.sh`, `docs/purity.md`;
+ticket #63.
+
+## Build
+
+```sh
+scripts/build-image.sh
+```
+
+It builds `target/x86_64-unknown-linux-musl/release/graph-rag` with
+`scripts/check-static-musl.sh` (static, stripped, T1 ≤ 8 MiB, no C/C++ build crate), stages only
+that file as the build context, and tags `graph-rag:local` by default (`IMAGE=`, `VERSION=`,
+`CONTAINER_ENGINE=` override).
+
+Measured 2026-12-14, commit `da153aa`:
+
+| Artefact | Size | Notes |
+|---|---|---|
+| Binary | 2,704,280 bytes (2.58 MiB) | static-pie, stripped; 5.42 MiB under T1 |
+| Image | 2,708,689 bytes (2.58 MiB) | one layer, `FROM scratch` |
+| Binary digest | `sha256:d9cd7e7bbb54ed05a022c2b8eb74935f550bdcefd654fba341772a04d7c2f30e` | `sha256sum` |
+| TLS provider | **none linked** | no `rustls`, `ring` or OpenSSL in `Cargo.lock`; HTTP is plaintext and loopback-only. When TLS lands, record `ring` (last tier) or a pure-Rust provider here. |
+
+## Run
+
+The image's `CMD` is `/data/store`. **Mount a directory at `/data`, not at the store path
+itself**: `install` swaps the store directory with `rename(2)`, and renaming over a mount point
+fails with `EBUSY`. A store at `/data/store` works because its siblings stay inside the mount.
+
+```sh
+# install an example pack into a named volume
+docker volume create graph-rag-store
+docker run --rm -v graph-rag-store:/data \
+  -v "$PWD/docs/examples/minimal-pack:/pack:ro" \
+  graph-rag:local install /data/store /pack
+```
+
+stdio (the harness case):
+
+```sh
+docker run --rm -i -v graph-rag-store:/data graph-rag:local
+```
+
+If `args` are omitted, `/data/store` is used. The harness config is the same as
+[harness-config.md](../quickstart/harness-config.md), with `docker run --rm -i -v
+graph-rag-store:/data graph-rag:local` as `command`/`args`.
+
+Loopback HTTP: the binary keeps its loopback-only guard, so publish nothing. Run the container on
+the host network and reach the host's loopback:
+
+```sh
+docker run --rm --network host -v graph-rag-store:/data \
+  graph-rag:local /data/store --http 127.0.0.1:8787
+curl -s ... http://127.0.0.1:8787/mcp
+```
+
+True remote (non-loopback, TLS, auth) is not available in this release; see the operator manual
+and #78.
+
+## Limits of this artefact
+
+- **No base image, no shell, no package manager.** `FROM scratch`; the only file is
+  `/graph-rag`. Do not expect `sh`, `ls`, or a debugger inside the container.
+- **Root by default.** The container runs the binary as the container's root. Mount the data
+  directory writable by that uid, or pass `--user <uid>:<gid>` with a directory that uid owns.
+- **Store must be a subdirectory of the mount** (the `EBUSY` rule above).
+- **No TLS and no auth** on HTTP; loopback-only is enforced by the binary. The same-uid trust
+  boundary from the operator manual still applies.
+- **One server per store.** A second container on the same store fails with the redb lock error.
+- **Read-only or immutable rootfs is fine**; only the mounted data directory is written.
+
+## Verification
+
+`scripts/smoke-image.sh` runs the shipped image end to end: install the example pack into a
+mounted store, stdio `server/discover` reports the pack, a loopback HTTP `POST /mcp` returns 200,
+and `/bin/sh` is absent. It requires an OCI engine (`podman` or `docker`) and network-free local
+images.
+
+```console
+$ scripts/smoke-image.sh
+1. install the example pack into a mounted store
+{"counts":{"classes":6,"edges":26,"nodes":25,"properties":13},"pack":{"digest":"sha256:90a6…","id":"graph-rag-minimal-pack","version":"1"},…}
+2. stdio discover
+   discover reports the installed pack
+3. loopback HTTP (host network: the binary keeps its loopback-only guard)
+   POST /mcp -> 200
+4. no distro userland in the runtime artefact
+   /bin/sh absent
+ok: graph-rag:local
+```

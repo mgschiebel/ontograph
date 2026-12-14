@@ -115,6 +115,12 @@ A rollback succeeds silently (no stdout, exit 0). It restores the whole director
 Rollback has the same brief-absence window while it renames directories. Stop clients, or restart
 them after it completes.
 
+## Running from the image
+
+The release OCI image carries this same static-musl binary with no base image or userland. Build
+and run instructions, including the `/data/store` mount rule and the loopback-HTTP pattern, are in
+[image.md](image.md).
+
 ## Configuration
 
 ```text

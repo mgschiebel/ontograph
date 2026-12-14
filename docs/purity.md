@@ -9,9 +9,11 @@ record required by acceptance criterion 2 of #36 and by the purity axis in servi
 | Check | Result | Evidence |
 |---|---|---|
 | Purity tier | **pure Rust (tier 1)**: no C/C++ source compiled, no `cc`/`bindgen`/`cmake`/`-sys` build crate | `Cargo.lock` and `cargo tree -e normal,build` have no such package; poisoned-toolchain build below |
-| T1 size boundary | **≤ 8 MiB (T1)** | 1,204,920 bytes = **1.15 MiB**; 7,183,688 bytes = 6.85 MiB headroom |
+| T1 size boundary | **≤ 8 MiB (T1)** | 2,704,280 bytes = **2.58 MiB**; 5,684,328 bytes = 5.42 MiB headroom |
 | Binary shape | static, stripped | `file`: `ELF 64-bit LSB pie executable … static-pie linked … stripped` |
-| Binary digest | `sha256:4070308a6ed1d0698456b453f500878b95e887cdbe33ace27d2aaa04e8e464ed` | `sha256sum` on the artifact |
+| Binary digest | `sha256:d9cd7e7bbb54ed05a022c2b8eb74935f550bdcefd654fba341772a04d7c2f30e` | `sha256sum` on the artefact at `da153aa` |
+| TLS provider | **none linked** | `Cargo.lock` has no `rustls`, `ring` or OpenSSL package. HTTP is plaintext and loopback-only. When TLS lands it must record `ring` (last tier) or a pure-Rust provider here. |
+| OCI image | 2,708,689 bytes (2.58 MiB), `FROM scratch` | `scripts/build-image.sh`; see [operator/image.md](operator/image.md) |
 
 **Measurement method.** `scripts/check-static-musl.sh` runs
 `cargo build --release --bins --target x86_64-unknown-linux-musl --locked`, then `file -b` on
@@ -19,11 +21,11 @@ record required by acceptance criterion 2 of #36 and by the purity axis in servi
 above is the `stat` byte count. The profile is `lto = "fat"`, `codegen-units = 1`, `strip = true`,
 `panic = "abort"`.
 
-**Scope caveat.** This is the store-only foundation artifact: `graph-rag` opens the store and
-reports version/head and has no MCP, TLS or pack loader yet. It is therefore smaller than the
-spike's full-library 4.86 MiB figure in ADR-0001. The 8 MiB boundary (T1) is unchanged, and the
-remaining 6.85 MiB is the budget later slices must spend on MCP/TLS/pack; TLS purity is recorded
-separately once a provider is chosen (service spec §6.1, §6.3).
+**Scope caveat.** This is the assembled first-release artefact: store, bounded query/describe/
+trace/explain, pack loader, stdio and loopback HTTP. It still has no TLS, auth or `as_of`, so it is
+smaller than the spike's full-library 4.86 MiB figure in ADR-0001. The 8 MiB boundary (T1) is
+unchanged, and the remaining 5.42 MiB is the budget later slices must spend on TLS/pack growth.
+TLS purity is recorded in the table above: no provider is linked today.
 
 ## No C/C++ compiler is invoked
 
@@ -34,7 +36,8 @@ CXX=/bin/false CC=/bin/false CARGO_TARGET_DIR=/tmp/opencode/t36-purity-target \
   cargo build --release --bins --target x86_64-unknown-linux-musl --locked -v
 ```
 
-- exit 0; the same 1,204,920-byte `static-pie linked, stripped` artifact was produced.
+- exit 0; the same 2,704,280-byte `static-pie linked, stripped` artifact was produced at `da153aa`
+  (re-run for #63; the byte-identical size is the purity evidence).
 - 0 C/C++ object files under the target dir (`find … -name '*.o' | wc -l` = 0).
 - Every `Running …` line is `rustc` or a Rust `build_script_build`; no `cc`, `gcc`, `g++`,
   `clang`, `cmake`, `bindgen` or `pkg-config` invocation.

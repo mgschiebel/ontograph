@@ -45,4 +45,27 @@ fn purity_record_is_written_and_cites_adr_0001() {
         record.contains("8 MiB"),
         "the purity record must state the T1 ≤8 MiB boundary"
     );
+    assert!(
+        record.contains("TLS"),
+        "the purity record must carry the TLS provider tier (#63)"
+    );
+}
+
+#[test]
+fn release_image_is_scratch_with_only_the_binary() {
+    let containerfile = workspace_root().join("Containerfile");
+    let text = std::fs::read_to_string(&containerfile).expect("Containerfile at the repo root");
+
+    assert!(
+        text.lines().any(|line| line.trim() == "FROM scratch"),
+        "the release image must have no base image or userland"
+    );
+    assert!(
+        !text.lines().any(|line| line.trim_start().starts_with("RUN ")),
+        "the release image must not run a package manager or shell at build time"
+    );
+    assert!(
+        text.contains("COPY graph-rag /graph-rag"),
+        "the runtime rootfs is exactly the static-musl binary"
+    );
 }
