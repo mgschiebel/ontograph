@@ -145,9 +145,10 @@ graph-rag rollback <store-dir>
 - **`discover` is the source of truth** for what is served: only served tools appear, and
   `capabilities.transform` is false because it does not work. See
   [discover](../reference/discover.md).
-- **HTTP edge limits.** No `Origin` or `Content-Type` validation and no read timeout: a client that
-  connects and stalls occupies the listener, which handles one connection at a time. Keep it
-  loopback-only (enforced) and behind a local client.
+- **HTTP input limits.** `Content-Type` must be `application/json`; a present `Origin` must name
+  this loopback listener (absent is allowed for non-browser clients); headers over 16 KiB, bodies
+  over 1 MiB, or a read over 5 s are refused. The listener still handles **one connection at a
+  time**, so slow requests queue. Keep it loopback-only (enforced) and behind a local client.
 - **No harness handshake.** There is no `initialize`; an unknown method is `-32601`. The first call
   is `server/discover`. Some off-the-shelf harnesses send `initialize` first and will fail; that is
   untested against third-party harnesses.

@@ -1016,3 +1016,78 @@ fn ordinary_paging_across_separate_posts_returns_ok_and_every_row_once() {
         pages
     );
 }
+
+// ---------------------------------------------------------------------------
+// #89: the loopback listener validates browser-originated requests and bounds input.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_post_without_a_json_content_type_is_rejected() {
+    let server = spawn_http("media-type", account_quads());
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": REQUEST_ID,
+        "method": "server/discover",
+        "params": {}
+    })
+    .to_string();
+    let reply = exchange(
+        server.port,
+        "POST",
+        ENDPOINT,
+        Some(&body),
+        &[("Accept", "application/json")],
+    );
+    assert_eq!(
+        reply.status, 415,
+        "a non-JSON request must not be parsed as JSON-RPC"
+    );
+}
+
+#[test]
+fn a_foreign_browser_origin_is_forbidden() {
+    let server = spawn_http("foreign-origin", account_quads());
+    let reply = post_with(
+        server.port,
+        "server/discover",
+        &json!({}),
+        None,
+        &[("Origin", "http://evil.example")],
+    );
+    assert_eq!(
+        reply.status, 403,
+        "a web page must not be able to drive the local service"
+    );
+}
+
+#[test]
+fn the_loopback_origin_is_allowed() {
+    let server = spawn_http("loopback-origin", account_quads());
+    let origin = format!("http://127.0.0.1:{}", server.port);
+    let reply = post_with(
+        server.port,
+        "server/discover",
+        &json!({}),
+        None,
+        &[("Origin", &origin)],
+    );
+    assert_eq!(reply.status, 200, "the listener's own origin is allowed");
+    assert_eq!(reply.rpc()["result"]["supportedVersions"], json!([PROTOCOL_VERSION]));
+}
+
+#[test]
+fn an_oversized_header_block_is_rejected() {
+    let server = spawn_http("big-headers", account_quads());
+    let filler = "x".repeat(20 * 1024);
+    let reply = exchange(
+        server.port,
+        "POST",
+        ENDPOINT,
+        Some("{}"),
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Fill", &filler),
+        ],
+    );
+    assert_eq!(reply.status, 431, "a 16 KiB header cap is enforced");
+}

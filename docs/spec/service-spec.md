@@ -750,14 +750,16 @@ to #34 if named-graph identity needs it.
 
 ### 10.5 Trust boundary and remote
 
-v1 is **local-only**: stdio with no MCP auth and HTTP bound to loopback with no TLS, no auth, no
-`Origin`/`Content-Type` validation and no read timeout. The same-uid filesystem boundary from
-§10.2 is not process isolation. A non-loopback bind is refused today.
+v1 is **local-only**: stdio with no MCP auth and HTTP bound to loopback with no TLS and no auth.
+The listener validates `Content-Type: application/json`, rejects a present non-loopback `Origin`,
+caps headers at 16 KiB and bodies at 1 MiB, and reads time out after 5 s; it still serves one
+connection at a time. The same-uid filesystem boundary from §10.2 is not process isolation. A
+non-loopback bind is refused today.
 
 Remote is unclaimed. Before it can be claimed, TLS termination is chosen per profile — microVM
 in-guest; container in-process or behind a local proxy — and the provider tier is recorded in
-`docs/purity.md`; the HTTP listener gains `Origin`/`Content-Type` validation, a read timeout and
-bounded concurrency; and authentication moves off the current seam (#52). Until then, a local
+`docs/purity.md`; the HTTP listener gains bounded concurrency; and authentication moves off the
+current seam (#52). Until then, a local
 proxy in front of this release must not be documented as remote support.
 
 ### 10.6 Environmental assumptions

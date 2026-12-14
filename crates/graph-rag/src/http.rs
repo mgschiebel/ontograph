@@ -19,12 +19,17 @@ use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
+use std::time::Duration;
 
 const ENDPOINT: &str = "/mcp";
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
 const PROTOCOL_META: &str = "io.modelcontextprotocol/protocolVersion";
 /// MCP's "unsupported protocol version" JSON-RPC error code.
 const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32020;
+/// Bounds that keep one stalled or hostile client from consuming the listener (#89).
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_BODY_BYTES: usize = 1024 * 1024;
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Serve Streamable HTTP until the process is killed. Every accepted connection gets one
 /// request-read, one dispatch and one reply; the page store lives for the whole server so a
@@ -40,10 +45,17 @@ pub fn serve(
         ttl_seconds: STATE_HANDLE_TTL_SECONDS,
     }));
     let registry = tools::service_registry(store, config.mode, &pages, config.writes);
+    let port = address
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse::<u16>().ok())
+        .unwrap_or(0);
     for stream in listener.incoming() {
         let mut stream = stream?;
+        // A stalled client must not hold the listener forever (#89).
+        let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
         // A client that vanishes mid-request must not take the listener down.
-        let _ = handle_connection(store, config, &registry, &mut stream);
+        let _ = handle_connection(store, config, &registry, &mut stream, port);
     }
     Ok(())
 }
@@ -53,16 +65,19 @@ fn handle_connection(
     config: &DiscoverConfig,
     registry: &tools::ToolRegistry<'_>,
     stream: &mut TcpStream,
+    port: u16,
 ) -> std::io::Result<()> {
-    let Some(request) = read_request(stream)? else {
-        return Ok(());
+    let request = match read_request(stream) {
+        Ok(Some(request)) => request,
+        Ok(None) => return Ok(()),
+        Err((status, reason)) => return respond(stream, status, reason, &[]),
     };
     let mut parts = request.line.split_whitespace();
     let verb = parts.next().unwrap_or_default();
     let path = parts.next().unwrap_or_default();
 
     match (verb, path) {
-        ("POST", ENDPOINT) => answer_post(store, config, registry, stream, &request),
+        ("POST", ENDPOINT) => answer_post(store, config, registry, stream, &request, port),
         ("GET" | "DELETE", ENDPOINT) => respond(stream, 405, "Method Not Allowed", &[]),
         ("GET" | "DELETE", _) | ("POST", _) => respond(stream, 404, "Not Found", &[]),
         _ => respond(stream, 405, "Method Not Allowed", &[]),
@@ -75,7 +90,21 @@ fn answer_post(
     registry: &tools::ToolRegistry<'_>,
     stream: &mut TcpStream,
     request: &Request,
+    port: u16,
 ) -> std::io::Result<()> {
+    // A browser sends `Origin`; absent is a non-browser client and allowed. A present origin
+    // must be this loopback listener, so a web page cannot drive the local service (#89).
+    if let Some(origin) = request.header("origin")
+        && !allowed_origin(origin, port)
+    {
+        return respond(stream, 403, "Forbidden", &[]);
+    }
+    let json = request
+        .header("content-type")
+        .is_some_and(|value| value.to_ascii_lowercase().starts_with("application/json"));
+    if !json {
+        return respond(stream, 415, "Unsupported Media Type", &[]);
+    }
     let body: Value = match serde_json::from_slice(&request.body) {
         Ok(body) => body,
         Err(_) => {
@@ -146,23 +175,47 @@ impl Request {
     }
 }
 
+/// A present `Origin` must name this loopback listener and its port.
+fn allowed_origin(origin: &str, port: u16) -> bool {
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    let (host, candidate) = rest.split_once(':').unwrap_or((rest, "80"));
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]") && candidate == port.to_string()
+}
+
 /// Read one HTTP/1.1 request. `Ok(None)` means the peer closed without one (a probe).
-fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<Request>> {
+/// `Err((status, reason))` is a transport refusal the caller answers and closes.
+fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, (u16, &'static str)> {
     let mut raw = Vec::new();
     let mut chunk = [0u8; 8192];
     let head_end = loop {
         if let Some(position) = find(&raw, b"\r\n\r\n") {
             break position;
         }
+        if raw.len() > MAX_HEADER_BYTES {
+            return Err((431, "Request Header Fields Too Large"));
+        }
         match stream.read(&mut chunk) {
             Ok(0) => return Ok(None),
             Ok(read) => raw.extend_from_slice(&chunk[..read]),
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err((408, "Request Timeout"));
+            }
+            Err(_) => return Err((400, "Bad Request")),
         }
     };
 
     let head = String::from_utf8_lossy(&raw[..head_end]).to_string();
+    if head_end > MAX_HEADER_BYTES {
+        return Err((431, "Request Header Fields Too Large"));
+    }
     let mut lines = head.split("\r\n");
     let line = lines.next().unwrap_or_default().to_owned();
     let headers: Vec<(String, String)> = lines
@@ -177,13 +230,23 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<Request>> {
         .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
         .and_then(|(_, value)| value.parse::<usize>().ok())
         .unwrap_or(0);
+    if length > MAX_BODY_BYTES {
+        return Err((413, "Payload Too Large"));
+    }
     let mut body = raw[head_end + 4..].to_vec();
     while body.len() < length {
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(read) => body.extend_from_slice(&chunk[..read]),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err((408, "Request Timeout"));
+            }
+            Err(_) => return Err((400, "Bad Request")),
         }
     }
     body.truncate(length);

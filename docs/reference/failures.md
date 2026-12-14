@@ -67,5 +67,9 @@ stream on a single bad frame.
 | `-32603` | A tool argument is malformed, or the store fails while serving. |
 | `-32020` | HTTP only: the `MCP-Protocol-Version` header and the request's `params._meta` version are both present and disagree. Returned as HTTP 400. |
 
+The HTTP listener also refuses at the transport layer, without a JSON-RPC envelope: `403` for a
+present non-loopback `Origin`, `408` on a read timeout, `413` for a body over 1 MiB, `415` for a
+missing/non-JSON `Content-Type`, and `431` for headers over 16 KiB. Source: `src/http.rs`; #89.
+
 A refusal is **never** `-32603`; a fault is **never** a `refused` result. Source: `src/transport.rs`,
 `src/http.rs`; spec §3.4.
