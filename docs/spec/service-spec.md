@@ -351,6 +351,28 @@ pages; "as of an arbitrary old version" after restart needs an explicit history 
 (#27, #30). The adapter methods were private in #27; #30 adds `Store::commit_version`,
 `Store::commit_transform` and `Store::snapshot()` (#27, #30).
 
+**Named-graph identity (ticket #34).** An assertion is identified by its opaque
+`urn:assertion:<ULID>`, never by statement content or graph. Its graph is an immutable attribute,
+`dcterms:isPartOf <graph>`; asserting the same triple in another graph is a **new** assertion, and a
+retract/reinstate keeps the original identity. Moving a claim is retract in one graph plus assert in
+another, never an edit of the record. `urn:graph:default` is a graph name like any other; a graph is
+a scope, not a property of an actor or workspace. This keeps identity content-free and append-only;
+ADR-0003's "one named graph per assertion" remains the rejected fallback.
+
+**Durable whole-dataset `as_of` (ticket #34).** A commit version is a **dataset snapshot**: it pins
+every graph together, so an attach-set read at version N sees each attached graph at N. Validity
+time filters *within* that snapshot; it is not a second pin. The provenance graph is the durable
+history — no separate log table: every activity already records `prov:startedAtTime` and
+`urn:tg:headVersion`, and every assertion is an append-only record with its graph and
+generated/invalidated entries. The pack-load activity must record the version of its commit; today
+it records only the load time. To read version N, fold entries with `headVersion ≤ N`; a quad
+physically absent now is reconstructed from its assertion record. To read a validity time, resolve
+the greatest commit with `committed_at ≤ t`, then fold. A time before the first commit is
+`no_results`. History is retained indefinitely for v1: no pruning, no deletes, growth documented.
+`as_of` covers this store's transform history; an install replacement is a new store directory, not
+an older version. Cost: no storage beyond the provenance the service already keeps; replay is
+linear in the provenance entries, measured by #56, with checkpoints as the fallback if it is slow.
+
 The service-facing contract is:
 
 ```text
@@ -367,9 +389,10 @@ is a build improvement, not a decision (#30).
 
 ### 4.3 Data model
 
-- **Quads**, with named graphs (#20, #30).
-- **Provenance graph** `urn:graph:provenance` holds Transform activities; view data is the default
-  graph in #30, and named-graph views are not yet implemented (#30).
+- **Quads**, with named graphs (#20, #30). A named graph is the sharing scope; an assertion's graph
+  is immutable (`dcterms:isPartOf`, #34) and every read is scoped to explicit graphs.
+- **Provenance graph** `urn:graph:provenance` holds Transform activities and is the durable history
+  for `as_of` (#34); it is not an access-control boundary (§10.4).
 - **Service-minted terms**: approval, validity, extraction trust (#6); IRIs and shapes settled by
   #32 (§2.3, ADR-0005).
 - **Pack digest** recorded on every ingested graph (#28).
@@ -588,7 +611,7 @@ forces it; none blocks §§1–3.
 | 1 | **Assertion-identity encoding:** RDF 1.1 reification (stable, extra triples) vs RDF 1.2 triple terms (draft, compact, quad-API only) | #30 caveat; map fog; #7 vs #30 | Before implementing the Transform record or `trace`. Must support the trace query shape and, if SPARQL is exposed, not depend on the quoted-triple gap. |
 | 2 | **SPARQL quoted-triple gap:** constant triple term returns zero rows in SPARQL object position on this build; resolve it or make `trace` bypass SPARQL | #30 | If `query` exposes SPARQL over provenance, or `trace` is built on SPARQL. |
 | 3 | ~~**Service vocabulary IRIs/shapes**~~ **Decided (#32, ADR-0005):** `urn:tg:` unversioned; validity `urn:tg:validFrom`/`validTo` on the assertion statement; approval is its own `urn:tg:approves` assertion; extraction trust is a literal on the assertion, `"curated"`/`"machine-extracted"` | #6, #30 | Settled 2026-12-13 |
-| 4 | **Named-graph assertion identity and whole-dataset as-of** after restart: one graph term per assertion in the record; replay/history table vs in-process snapshot | #30 limits; #27 R6 limits | When the fixture uses named graphs, or `as_of` must survive a restart. |
+| 4 | ~~**Named-graph assertion identity and whole-dataset as-of**~~ **Decided (#34):** identity is the opaque assertion IRI with an immutable `dcterms:isPartOf` graph; a commit version is a dataset snapshot; the provenance graph is the durable history (fold by `headVersion`/time), with no separate log and indefinite retention. | #30 limits; #27 R6 limits | Settled 2026-12-14 |
 | 5 | ~~**Full SHACL / quarantine semantics**~~ **Decided (#33):** SHACL 1.1 Core via the `shacl`/rudof crate with a documented fallback subset; per-graph validation; `fail`/`warn`/`quarantine` as §4.4; installation policy bounded per transform. | #18, #30 | Settled 2026-12-14 |
 | 6 | ~~**Pack refusal semantics**~~ **Decided (#33):** a listed refusal is a loadable caveat reported by install and discover; an unused refusal, or one naming a pinned entry, refuses the install; duplicate entry IRIs and unknown media types fail closed. | #29 surprise; #6 | Settled 2026-12-14 |
 | 7 | **Pack loader productionisation:** streaming two-pass to recover RSS; reject duplicate entry IRIs; supported media types; behaviour on unknown media type | #29 limits/surprise | When guest memory binds, or before a multi-document third-party pack ships. |
@@ -604,7 +627,7 @@ forces it; none blocks §§1–3.
 | 17 | **Migration/upgrade prototype:** build-to-temp, validate, swap; previous snapshot for rollback; schema/store version bump procedure | #17 | At the first schema or store-version bump. |
 | 18 | **OAuth resource-server details:** token validation, DCR/CIMD where the IdP advertises it, static-bearer fallback, WIF and agentic-auth-proxy future-proofing | #17, #8 | At the first remote deployment with an IdP; WIF is future-proofing, not v1. |
 | 19 | **Remote Streamable HTTP validation:** #16 tested newline JSON-RPC over TLS, #15 tested stdio; MCP Streamable HTTP framing/sessions/streaming are untested | #15, #16, #17 | Before remote transport ships. |
-| 20 | **Store façade exposing R6:** adapter methods were private in #27; `as_of` plumbing through `Store`/query and a durable history table for arbitrary old versions | #27, #30 | Before `as_of` or pinned trace reads ship. |
+| 20 | ~~**Store façade exposing R6:**~~ **Decided (#34):** `as_of` plumbing uses the provenance fold (no history table); the store contract already exposes `commit_version` and `snapshot`. Implementation is #55/#56. | #27, #30 | Settled 2026-12-14 |
 | 21 | **Base-image-less operations:** in-guest init/supervision beyond serving, upgrades, rollback, telemetry, incident response, and reproducible kernel provenance (the spike used a prebuilt Kata `vmlinux`) | #16, #17 | Before a production microVM target. |
 | 22 | **Installation support and diagnostics:** telemetry, diagnostics and failure reports when the operator's data is invisible to the project | #17, map fog | At the first external install. |
 | 23 | **Build sequencing and repository layout:** once the spec exists, the order of store, pack loader, tools, auth, packaging, evaluation | #1, map fog | Immediately after this spec; it is build planning, not a product decision. |
