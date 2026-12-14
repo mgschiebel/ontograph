@@ -375,15 +375,65 @@ is a build improvement, not a decision (#30).
 - **Pack digest** recorded on every ingested graph (#28).
 - **Skolemised blank nodes**; permanent, string-compared IRIs (#20, #22).
 
-### 4.4 SHACL and ingestion
+### 4.4 SHACL, validation and ingestion
 
-SHACL is an **optional** deployment input; an installer with a plain graph must still run. With no
-shapes, the service runs **unvalidated and says so** in the install report and `server/discover`
-(#18). The violation policy is configurable: fail batch / quarantine / warn (#6, #18). #30 validated
-`fail` and `warn` with a one-`sh:minCount` stand-in, not a SHACL engine; quarantine and full SHACL are
-open (#30). Malformed RDF is always refused; undeclared predicates are accepted-and-flagged in
-lenient mode and refused in strict mode (#6). Unpinned remote fetch is refused unless explicitly
-enabled (#6).
+Ticket #33. SHACL is an **optional** deployment input; an installer with a plain graph must still
+run. With no shapes, the service runs **unvalidated and says so** in the install report and
+`server/discover`.
+
+**Engine and subset.** SHACL **1.1 Core**, via the maintained `shacl` crate from the rudof
+project (pure Rust, same `oxrdf` term model), is the chosen engine. Supported constraints:
+`sh:targetClass`, `sh:targetNode`, `sh:property`, `sh:path` (predicate paths),
+`sh:datatype`, `sh:class`, `sh:nodeKind`, `sh:minCount`, `sh:maxCount`, `sh:pattern`, `sh:in`,
+`sh:closed`, `sh:severity`. **SHACL-SPARQL constraints are deferred** (no code execution inside
+validation) and **SHACL 1.2 / SHACL-DS are deferred** (Working Drafts; 1.2 still validates one
+data graph against one shapes graph). If the crate breaches the poisoned-build or T1 purity gate,
+the fallback is the same documented subset implemented in service code — not a larger engine.
+
+**Dataset scope.** Validation is per graph: each data graph is validated against the pack's shapes
+graph, with targets resolved inside that data graph. There is no dataset merge and no non-standard
+SHACL-DS vocabulary; a rule that needs another graph is unsupported. An unsupported construct in
+a supplied shapes graph **refuses the install**, naming the shape and constraint; unsupported
+shapes never load as inert triples and never pass silently.
+
+**Validation states.** `validation` is one of three values, in the install report and
+`server/discover`:
+
+| Value | Meaning |
+|---|---|
+| `unvalidated` | No shapes were supplied. Never a pass. |
+| `validated` | Shapes were supplied and the batch produced zero violations under the supported subset. |
+| `violations` | Shapes were supplied, violations were found, and the selected policy committed them with records (`warn`/`quarantine`). |
+
+**Pass/fail criterion.** A batch validates iff every supported constraint produces zero violations.
+A batch with no shapes is `unvalidated`, not passing. Violations name the shape, path, focus node,
+value and constraint component.
+
+**Violation policy.** The installation selects `fail`, `warn` or `quarantine` at install time
+(`--policy`), persists it in the install sidecar, and reports it in `discover` as
+`policies.violation_policy`; the default is `fail`. A transform carries a requested `policy`
+bounded by the installation: a `fail` installation cannot be relaxed, `warn` permits `fail` or
+`warn`, and `quarantine` permits any. The **effective** policy is recorded on the transform
+activity; `discover` reports the installation policy, not the last request's.
+
+| Policy | Transform behaviour | Install behaviour |
+|---|---|---|
+| `fail` | Reject the whole transform; zero state, violation records included. | Refuse the install; the live store is untouched. |
+| `warn` | Commit the batch and record the violations in `urn:graph:provenance`; `validation: violations`. | Install and record violations; `validation: violations`. |
+| `quarantine` | Commit **zero quads to the target graphs**; write the rejected batch and its violations to `urn:graph:quarantine`, readable only by explicit graph scope and never by a default read. | Refuse the install and report the violations; no store is swapped. |
+
+Quarantine holds rejected data, so the retention and PII implications are documented; it is not a
+data-loss-free audit log by default. `urn:graph:quarantine` is a service graph name, not a minted
+semantic term (ADR-0005's three terms are unchanged).
+
+**Pack refusals.** A listed refusal is a **loadable caveat**: the refused `owl:imports` target is
+recorded, skipped, and the install succeeds; the report and `server/discover` list it. An
+**unused** refusal is a manifest inconsistency and refuses the install, as does a refusal that
+names an already-pinned entry. Duplicate entry IRIs and unknown media types fail closed. Nothing
+is fetched at load or query time.
+
+**Malformed input.** Malformed RDF is always refused; malformed shapes are refused at load.
+Undeclared predicates are accepted-and-flagged in lenient mode and refused in strict mode.
 
 ---
 
@@ -539,8 +589,8 @@ forces it; none blocks §§1–3.
 | 2 | **SPARQL quoted-triple gap:** constant triple term returns zero rows in SPARQL object position on this build; resolve it or make `trace` bypass SPARQL | #30 | If `query` exposes SPARQL over provenance, or `trace` is built on SPARQL. |
 | 3 | ~~**Service vocabulary IRIs/shapes**~~ **Decided (#32, ADR-0005):** `urn:tg:` unversioned; validity `urn:tg:validFrom`/`validTo` on the assertion statement; approval is its own `urn:tg:approves` assertion; extraction trust is a literal on the assertion, `"curated"`/`"machine-extracted"` | #6, #30 | Settled 2026-12-13 |
 | 4 | **Named-graph assertion identity and whole-dataset as-of** after restart: one graph term per assertion in the record; replay/history table vs in-process snapshot | #30 limits; #27 R6 limits | When the fixture uses named graphs, or `as_of` must survive a restart. |
-| 5 | **Full SHACL / quarantine semantics:** a real SHACL engine or a documented subset; what `quarantine` commits; policy selection per installation | #18, #30 | Before `validate`/`transform` ships to an installer with shapes. |
-| 6 | **Pack refusal semantics:** a listed refusal is "loadable with a caveat" vs "incomplete"; is an unused refusal entry an error? | #29 surprise; #6 | Before the pack loader is declared production-ready. |
+| 5 | ~~**Full SHACL / quarantine semantics**~~ **Decided (#33):** SHACL 1.1 Core via the `shacl`/rudof crate with a documented fallback subset; per-graph validation; `fail`/`warn`/`quarantine` as §4.4; installation policy bounded per transform. | #18, #30 | Settled 2026-12-14 |
+| 6 | ~~**Pack refusal semantics**~~ **Decided (#33):** a listed refusal is a loadable caveat reported by install and discover; an unused refusal, or one naming a pinned entry, refuses the install; duplicate entry IRIs and unknown media types fail closed. | #29 surprise; #6 | Settled 2026-12-14 |
 | 7 | **Pack loader productionisation:** streaming two-pass to recover RSS; reject duplicate entry IRIs; supported media types; behaviour on unknown media type | #29 limits/surprise | When guest memory binds, or before a multi-document third-party pack ships. |
 | 8 | **Fixture source format and projections:** the agent-native representation, which human projections (`.feature` or other industry formats) are generated, and the second skills schema | #19, #9, #14 | At fixture authoring, before the #9 gate. |
 | 9 | **English→plan resolution:** `ask` must turn a question into a typed traversal plan; #14 supplied the plan | #14, #9 | Before `ask` is scored; belongs to the #19 fixture/resolver. |
