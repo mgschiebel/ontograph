@@ -1,0 +1,43 @@
+# One coordinator per store; local-only trust boundary
+
+Ticket #78. This ADR records the hard-to-reverse operating choices. The full operating model is
+service spec §10; this page is the decision and its consequences.
+
+## Decisions
+
+1. **One coordinator owns a store.** `graph-rag <store-dir>` becomes a stdio shim that lazily
+   starts or joins a per-store coordinator. The coordinator is started race-free under
+   `flock(store-dir/coordinator.lock)`, re-probes under the lock, and binds+listens before
+   releasing it. The socket lives in a short, `0700` runtime directory keyed by the canonical
+   store path, not inside the store directory (the 107-byte `sun_path` limit fails closed for
+   many real paths).
+2. **The shim never silently recovers.** A protocol-version handshake runs on connect. Daemon
+   death or an idle exit is a real EOF: the shim exits non-zero with a diagnostic and does not
+   reconnect or replay an in-flight write. The daemon never inherits the starter's stdio.
+3. **Filesystem permissions are the access boundary, not harness isolation.** Store dir `0700`,
+   socket `0600`, same uid. Same-uid processes can connect, replace the socket, or kill the
+   daemon. The documentation must say that; `SO_PEERCRED` can only re-check the uid.
+4. **v1 is local-only.** stdio and loopback HTTP are the served transports. No non-loopback bind,
+   no TLS, no auth, no remote claim. When remote is decided: microVM profiles terminate TLS
+   in-guest; container profiles may terminate in-process or behind a local proxy; the provider
+   tier (`ring` last-tier or pure-Rust) must be recorded in `docs/purity.md` before remote ships.
+
+## Considered options
+
+- **One process per harness, no coordinator** — simplest, but a second harness on the same store
+  fails on the redb lock and there is no shared page/TTL state.
+- **Coordinator socket inside the store directory** — one object for permissions, but the path
+  length limit makes it fail closed on realistic directories.
+- **Reconnect/replay after daemon death** — hides an uncertain write boundary; rejected.
+- **Remote in v1** — would require TLS, auth, `Origin`/`Content-Type` validation, a read timeout
+  and real remote readiness; none exists today.
+
+## Consequences
+
+- Prototype evidence: race-free start 16/16, stale-socket replacement, 41-frame round-trip,
+  0.0005 s fast-client latency beside a 600 ms slow request, no orphan on stdin EOF.
+- The coordinator is the only writer; the shim is stateless. A store is single-owner by
+  construction.
+- Local-only is a claim about this release, not a permanent product limit.
+- Build tickets: coordinator + shim, attach configuration, provenance read scoping, collision
+  tests, remote readiness (TLS + HTTP hardening). See #78's closing comment.

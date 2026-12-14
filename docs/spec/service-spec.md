@@ -614,6 +614,99 @@ stated; otherwise the decision is left open.
 
 ---
 
+## 10. Operating environment
+
+Ticket #78, with ADR-0006. This section states the operating model for the first release; it does
+not claim controls the code does not enforce.
+
+### 10.1 Profiles
+
+| Profile | Artefact | Transport | Tenancy |
+|---|---|---|---|
+| Bare | static-musl binary | stdio or loopback HTTP | one tenant per installation |
+| OCI (default) | `FROM scratch` image of the same binary | stdio or loopback HTTP | one tenant per image/store |
+| microVM (target) | kernel + the same binary | in-guest loopback, TLS when remote lands | one tenant per VM |
+
+There is no multi-tenant hosting and no hosted SaaS. A store directory is the installation and
+the tenant boundary.
+
+### 10.2 Local coordination
+
+A store has one **owner**: a per-store coordinator. `graph-rag <store-dir>` is a stdio shim that
+lazily starts or joins it. Start is serialised by `flock(store-dir/coordinator.lock)` followed by a
+re-probe under the lock; the socket is bound and listening before the lock is released. The socket
+lives in a short, `0700` runtime directory keyed by the canonical store path; `sun_path` is 107
+bytes and a failed bind is a failure, never a silent fallback.
+
+A version handshake runs on every connect. Daemon death and idle exit are real EOFs: the shim
+exits non-zero with a diagnostic and never silently reconnects or replays an in-flight write. The
+daemon never inherits the starter's stdio. Access control is filesystem permissions — store `0700`,
+socket `0600`, same uid — which separates **users**, not **harnesses**; same-uid processes can
+connect, replace the socket or kill the daemon. The coordinator caps concurrent connections and
+requests and bounds slow-client impact; thread-per-connection alone is not store-concurrency
+safety.
+
+### 10.3 Graph scope and attach
+
+A **bounded graph** is the sharing unit. A **workspace** is a client-side attach set, never a
+service concept: it may create its own graph, or live inside a larger shared graph, many-to-many.
+Attach is read-only by default; writes target `urn:graph:default` unless the client names a graph.
+The service sees graph names, not workspaces. Lazy graph creation and the attach-config shape are
+implementation details of the attach ticket and remain open (blocked by #34's named-graph
+identity).
+
+Cross-graph relations are **explicit mapping claims**, not disagreements and not joins:
+`skos:exactMatch` and `owl:sameAs` are ordinary asserted quads, usable only when already installed
+in a pack snapshot (see `docs/reference/vocabulary.md`). The service never resolves them against
+the network, never auto-joins, and never ranks across an attach set. Without an explicit mapping,
+rows stay per-graph and each keeps its graph citation.
+
+At fact level, an identical quad is one row **within one graph** (RDF set semantics) with all its
+supporting citations; the same triple in a different graph is a different row. Contradictory
+current assertions are returned together, each cited; that visible disagreement is the v1 marker.
+`total_matches` counts returned rows. Dedupe never crosses a graph boundary. An explicit conflict
+marker is deferred to the SHACL/retraction work (#33/#46), not an envelope change now.
+
+### 10.4 Provenance scoping
+
+All activity metadata lives in `urn:graph:provenance`; assertion records carry
+`dcterms:isPartOf <data-graph>`, and reads scope by it when an attach set is in use. Storing
+provenance in one graph is not an access-control boundary: provenance for a graph is not hidden
+from a same-uid caller who knows the assertion IRI. Per-graph provenance storage remains available
+to #34 if named-graph identity needs it.
+
+### 10.5 Trust boundary and remote
+
+v1 is **local-only**: stdio with no MCP auth and HTTP bound to loopback with no TLS, no auth, no
+`Origin`/`Content-Type` validation and no read timeout. The same-uid filesystem boundary from
+§10.2 is not process isolation. A non-loopback bind is refused today.
+
+Remote is unclaimed. Before it can be claimed, TLS termination is chosen per profile — microVM
+in-guest; container in-process or behind a local proxy — and the provider tier is recorded in
+`docs/purity.md`; the HTTP listener gains `Origin`/`Content-Type` validation, a read timeout and
+bounded concurrency; and authentication moves off the current seam (#52). Until then, a local
+proxy in front of this release must not be documented as remote support.
+
+### 10.6 Environmental assumptions
+
+- **Clock.** The server's wall clock decides staleness and pagination-handle expiry. A client
+  `at` on a transform is asserted provenance; it does not decide lapsed/current.
+- **Filesystem.** redb commits with `Durability::Immediate`. The store directory and its
+  `.previous`/`.installing-*`/`.rollback-*` siblings must be on one filesystem; the install swap
+  is `rename`. Network filesystems are not a supported durability story. A store path that is a
+  mount point cannot be installed over (rename over a mount point is `EBUSY`).
+- **Signals and EOF.** There are no signal handlers. SIGINT/SIGTERM terminate; stdio EOF exits 0;
+  a coordinator's death fails the shim fast. There is no graceful drain guarantee.
+- **Diagnostics.** Protocol bytes go to stdout and nothing else; diagnostics go to stderr.
+- **Resources.** One server/coordinator per store; a second one fails on the redb lock. There is no
+  built-in log rotation or connection cap in v1; the coordinator cap is part of its build ticket.
+- **Harness conformance.** Newline-delimited JSON-RPC on stdio, one JSON object per line, no
+  `initialize` handshake; `server/discover` is the first call. `tools/call` carries the §3.3
+  envelope plus MCP's `content` and `structuredContent`. The HTTP transport is one self-contained
+  `POST /mcp` with no session.
+
+---
+
 ## Appendix — source map
 
 | Topic | Primary sources |
