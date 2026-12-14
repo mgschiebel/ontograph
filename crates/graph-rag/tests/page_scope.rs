@@ -960,7 +960,7 @@ fn citation(assertor: &str) -> Citation {
             from: None,
             to: None,
         },
-        pack_digest: format!("sha256:{}", "0".repeat(64)),
+        pack_digest: Some(format!("sha256:{}", "0".repeat(64))),
         extraction_trust: ExtractionTrust::Curated,
     }
 }

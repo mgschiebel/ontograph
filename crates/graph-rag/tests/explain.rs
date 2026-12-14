@@ -674,7 +674,7 @@ fn explaining_a_node_returns_its_prov_o_derivation_with_citations() {
             from: Some(VALID_FROM.to_owned()),
             to: None,
         },
-        pack_digest: format!("sha256:{digest}"),
+        pack_digest: Some(format!("sha256:{digest}")),
         extraction_trust: ExtractionTrust::Curated,
     };
     assert!(
@@ -720,7 +720,7 @@ fn explaining_an_assertion_returns_its_activity_and_validity_interval() {
             from: Some(VALID_FROM.to_owned()),
             to: Some(VALID_TO.to_owned()),
         },
-        pack_digest: format!("sha256:{digest}"),
+        pack_digest: Some(format!("sha256:{digest}")),
         extraction_trust: ExtractionTrust::MachineExtracted,
     };
     assert!(
@@ -771,7 +771,7 @@ fn explaining_a_path_returns_the_same_triples_with_per_triple_citations() {
         assert!(
             !citation.graph.is_empty()
                 && !citation.assertor.is_empty()
-                && !citation.pack_digest.is_empty(),
+                && citation.pack_digest.as_ref().is_some_and(|digest| !digest.is_empty()),
             "path triple {index} ({}) has an incomplete citation: {citation:?}",
             path[index]
         );
@@ -1031,13 +1031,13 @@ fn a_service_written_approval_is_explainable_and_cites_its_own_graph_binding() {
     );
     assert_eq!(
         approval_citation.pack_digest,
-        format!("sha256:{digest}"),
+        Some(format!("sha256:{digest}")),
         "the approval citation must come from the default graph's binding it actually lives in, \
          not borrow a digest it cannot justify: {envelope}"
     );
     assert_ne!(
         approval_citation.pack_digest,
-        format!("sha256:{APPROVED_DIGEST}"),
+        Some(format!("sha256:{APPROVED_DIGEST}")),
         "the approved assertion's named-graph digest cannot justify the approval: {envelope}"
     );
 
@@ -1053,7 +1053,7 @@ fn a_service_written_approval_is_explainable_and_cites_its_own_graph_binding() {
     );
     assert_eq!(
         approved_citation.pack_digest,
-        format!("sha256:{APPROVED_DIGEST}"),
+        Some(format!("sha256:{APPROVED_DIGEST}")),
         "the approved assertion is cited from its own graph binding: {envelope}"
     );
 }
@@ -1092,7 +1092,7 @@ fn no_uncited_summary_is_produced() {
             assert!(
                 !citation.graph.is_empty()
                     && !citation.assertor.is_empty()
-                    && !citation.pack_digest.is_empty(),
+                    && citation.pack_digest.as_ref().is_some_and(|digest| !digest.is_empty()),
                 "{label}: citation {index} is incomplete, so a fact is effectively uncited: \
                  {citation:?}"
             );

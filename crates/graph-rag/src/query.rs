@@ -1225,48 +1225,6 @@ fn citation_with_time(
     let graph = graph_text(&quad.graph_name);
     let graph_term = graph_as_term(&quad.graph_name);
 
-    let derived = provenance.iter().find(|candidate| {
-        candidate.subject == graph_subject(&quad.graph_name)
-            && candidate.predicate.as_str() == PROV_DERIVED_FROM
-    });
-    let Some(derived) = derived else {
-        return Err(QueryError::new(
-            QueryErrorKind::Uncited,
-            format!("no pack binding for graph <{graph}> in <{PROVENANCE_GRAPH}>"),
-            Some("load the graph through the pack loader before querying it".into()),
-        ));
-    };
-    let Term::NamedNode(pack) = &derived.object else {
-        return Err(QueryError::new(
-            QueryErrorKind::Uncited,
-            format!("pack binding for graph <{graph}> is not a pack IRI"),
-            None,
-        ));
-    };
-    let Some(hex) = pack.as_str().strip_prefix(PACK_IRI_PREFIX) else {
-        return Err(QueryError::new(
-            QueryErrorKind::Uncited,
-            format!("pack binding for graph <{graph}> does not name <{PACK_IRI_PREFIX}…>"),
-            None,
-        ));
-    };
-    let digest = provenance
-        .iter()
-        .find(|candidate| {
-            candidate.subject == oxrdf_named(pack) && candidate.predicate.as_str() == PROV_VALUE
-        })
-        .and_then(|candidate| match &candidate.object {
-            Term::Literal(literal) => Some(literal.value().to_owned()),
-            _ => None,
-        })
-        .ok_or_else(|| {
-            QueryError::new(
-                QueryErrorKind::Uncited,
-                format!("pack <{PACK_IRI_PREFIX}{hex}> has no prov:value digest"),
-                None,
-            )
-        })?;
-
     let subject_term = Term::from(quad.subject.clone());
     let predicate_term = Term::NamedNode(quad.predicate.clone());
     // Only assertions current at the read time may cite. Among those, the latest validity wins,
@@ -1338,24 +1296,38 @@ fn citation_with_time(
     }
 
     let Some((statement, _, assertor, validity)) = selected else {
-        // ADR-0004: a graph bound to a pack cites its binding at graph level. The pack entity
-        // is the only stable assertor a bulk import can defend; validity is open because a
-        // pack payload carries no business truth interval (the load activity records lifetime).
+        // ADR-0004: with no current per-quad assertion, a graph bound to a pack cites its
+        // binding at graph level. The pack entity is the only stable assertor a bulk import can
+        // defend; validity is open because a pack payload carries no business truth interval
+        // (the load activity records lifetime).
+        let Some((pack, digest)) = pack_binding(quad, provenance)? else {
+            return Err(QueryError::new(
+                QueryErrorKind::Uncited,
+                format!(
+                    "no pack binding for graph <{graph}> in <{PROVENANCE_GRAPH}> and no current \
+                     per-quad assertion"
+                ),
+                Some("load the graph through the pack loader before querying it".into()),
+            ));
+        };
         return Ok((
             Citation {
                 graph: graph.clone(),
-                assertor: pack.as_str().to_owned(),
+                assertor: pack,
                 validity: Validity {
                     from: None,
                     to: None,
                 },
-                pack_digest: digest,
+                pack_digest: Some(digest),
                 extraction_trust: literal_at(provenance, &graph, TG_EXTRACTION_TRUST)
                     .map_or(ExtractionTrust::Curated, |value| trust_from_literal(&value)),
             },
             None,
         ));
     };
+    // A current per-quad assertion wins; the graph binding, when present, still names the
+    // digest the row was loaded under. No binding means the row has no pack digest (None).
+    let digest = pack_binding(quad, provenance)?.map(|(_, digest)| digest);
     let asserted_at = assertion_started_at(provenance, statement);
     Ok((
         Citation {
@@ -1368,6 +1340,52 @@ fn citation_with_time(
         },
         asserted_at,
     ))
+}
+
+/// The pack binding attached to the quad's graph: `(pack IRI, digest)`, or `None` when the graph
+/// has no binding. A binding that is present but malformed is still the typed `Uncited` refusal
+/// (a corrupt store path).
+fn pack_binding(quad: &Quad, provenance: &[Quad]) -> Result<Option<(String, String)>, QueryError> {
+    let graph = graph_text(&quad.graph_name);
+    let derived = provenance.iter().find(|candidate| {
+        candidate.subject == graph_subject(&quad.graph_name)
+            && candidate.predicate.as_str() == PROV_DERIVED_FROM
+    });
+    let Some(derived) = derived else {
+        return Ok(None);
+    };
+    let Term::NamedNode(pack) = &derived.object else {
+        return Err(QueryError::new(
+            QueryErrorKind::Uncited,
+            format!("pack binding for graph <{graph}> is not a pack IRI"),
+            None,
+        ));
+    };
+    let Some(hex) = pack.as_str().strip_prefix(PACK_IRI_PREFIX) else {
+        return Err(QueryError::new(
+            QueryErrorKind::Uncited,
+            format!("pack binding for graph <{graph}> does not name <{PACK_IRI_PREFIX}…>"),
+            None,
+        ));
+    };
+    let missing = || {
+        QueryError::new(
+            QueryErrorKind::Uncited,
+            format!("pack <{PACK_IRI_PREFIX}{hex}> has no prov:value digest"),
+            None,
+        )
+    };
+    match provenance.iter().find(|candidate| {
+        candidate.subject == oxrdf_named(pack) && candidate.predicate.as_str() == PROV_VALUE
+    }) {
+        Some(candidate) => match &candidate.object {
+            Term::Literal(literal) => {
+                Ok(Some((pack.as_str().to_owned(), literal.value().to_owned())))
+            }
+            _ => Err(missing()),
+        },
+        None => Err(missing()),
+    }
 }
 
 fn trust_from_literal(value: &str) -> ExtractionTrust {

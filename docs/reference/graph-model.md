@@ -96,7 +96,9 @@ Every returned fact or path entry carries a citation:
 ```
 
 A current per-quad assertion is preferred; otherwise the citation comes from the graph's pack
-binding, where the assertor is the pack entity and validity is open (ADR-0004). A citation that
+binding, where the assertor is the pack entity and validity is open (ADR-0004). A graph with no
+binding but a current per-quad assertion cites that assertion with `packDigest: null`: there is no
+pack digest to claim. A citation that
 would cover statements with different extraction trusts is split per distinct trust; a curated
 citation never stands in for extracted data. Source: `GLOSSARY.md` *Assertor*, *Pack citation*;
 ADR-0004; ADR-0005 decision 5; spec §3.3.

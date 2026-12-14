@@ -91,7 +91,7 @@ fn every_fact_carries_extraction_trust() {
                 from: Some("2026-01-01T00:00:00Z".into()),
                 to: None,
             },
-            pack_digest: "sha256:00".into(),
+            pack_digest: Some("sha256:00".into()),
             extraction_trust: ExtractionTrust::Curated,
         }],
         path: vec![],

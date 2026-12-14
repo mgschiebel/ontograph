@@ -140,7 +140,7 @@ fn pack_citation(graph: &str, digest: &str) -> Citation {
             from: None,
             to: None,
         },
-        pack_digest: format!("sha256:{digest}"),
+        pack_digest: Some(format!("sha256:{digest}")),
         extraction_trust: ExtractionTrust::Curated,
     }
 }

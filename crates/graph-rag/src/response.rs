@@ -46,8 +46,10 @@ pub struct Citation {
     pub graph: String,
     pub assertor: String,
     pub validity: Validity,
-    #[serde(rename = "packDigest")]
-    pub pack_digest: String,
+    /// The digest bound to the row's graph; `None` when a current per-quad assertion cites a
+    /// graph that has no pack binding (ADR-0004's assertion-first order).
+    #[serde(rename = "packDigest", default)]
+    pub pack_digest: Option<String>,
     #[serde(rename = "extractionTrust", default)]
     pub extraction_trust: ExtractionTrust,
 }

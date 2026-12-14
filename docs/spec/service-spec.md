@@ -227,6 +227,7 @@ Every tool result carries the following (#8, #15):
 status: ok | no_results | no_path | refused | error
 facts/rows: [...]
 citations: [{ graph, assertor, validity:{from,to}, packDigest, extractionTrust }]
+  # packDigest is the bound digest, or null when only a per-quad assertion can cite the row
 path/explanation: [...]
 ontology_terms: [...]
 completeness: { returned, offset, total_matches, remaining, complete,

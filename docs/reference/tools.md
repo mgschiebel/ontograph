@@ -118,6 +118,8 @@ completeness.note
 - `facts` are one per row, each with its own `extractionTrust` (`curated` or
   `machine-extracted`).
 - `citations` carry graph, assertor, validity `{from,to}`, `packDigest` and `extractionTrust`.
+  `packDigest` is the graph's bound digest, or `null` when a current per-quad assertion cites a
+  graph that has no pack binding (ADR-0004).
   The citation array is not always parallel to `facts`: `describe` emits one fact per instance
   while citations split per distinct trust, and the whole citation array is kept when paged.
 - `path` is `trace`'/`explain`'s ordered path; `ontology_terms` names the declared terms a

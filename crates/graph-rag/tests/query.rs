@@ -391,7 +391,7 @@ fn expected_citation(digest: &str) -> Citation {
             from: Some(VALID_FROM.to_owned()),
             to: None,
         },
-        pack_digest: format!("sha256:{digest}"),
+        pack_digest: Some(format!("sha256:{digest}")),
         extraction_trust: ExtractionTrust::Curated,
     }
 }
@@ -899,8 +899,10 @@ fn rows_carry_the_citation_read_from_the_store() {
 }
 
 #[test]
-fn a_row_whose_graph_has_no_pack_binding_is_refused_not_invented() {
-    // Data and its assertion node, but no `urn:graph:provenance` binding for the graph.
+fn a_row_with_a_current_assertion_is_cited_without_a_pack_binding() {
+    // Data and its current assertion node, but no `urn:graph:provenance` pack binding for the
+    // graph. ADR-0004 resolves the assertion first, so the row is cited; with no binding there
+    // is no pack digest to name, and the citation says so with null.
     let store = memory();
     let quad = Quad::new(
         NamedNode::new(iri("story-1")).unwrap(),
@@ -919,12 +921,51 @@ fn a_row_whose_graph_has_no_pack_binding_is_refused_not_invented() {
     commit(&store, &quads, "query-unbound");
 
     let query = format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Story }}");
+    let result = execute(&store, &plan(&query), &config(PolicyMode::Lenient))
+        .expect("a current per-quad assertion is citable without a pack binding");
+    assert_eq!(result.rows.len(), 1, "the asserted row is returned");
+    assert_eq!(
+        result.rows[0].citation,
+        Citation {
+            graph: DEFAULT_GRAPH.to_owned(),
+            assertor: ASSERTOR.to_owned(),
+            validity: Validity {
+                from: Some(VALID_FROM.to_owned()),
+                to: None,
+            },
+            pack_digest: None,
+            extraction_trust: ExtractionTrust::Curated,
+        },
+        "the row cites its own assertion, with no digest it cannot justify"
+    );
+}
+
+#[test]
+fn a_row_with_neither_an_assertion_nor_a_binding_is_uncited_and_named() {
+    // The genuinely unciteable case: data committed directly, no assertion node, no binding.
+    let store = memory();
+    commit(
+        &store,
+        &[Quad::new(
+            NamedNode::new(iri("story-1")).unwrap(),
+            NamedNode::new(RDF_TYPE).unwrap(),
+            NamedNode::new(iri("Story")).unwrap(),
+            GraphName::DefaultGraph,
+        )],
+        "query-uncited",
+    );
+
+    let query = format!("{PREFIXES}SELECT ?s WHERE {{ ?s a fx:Story }}");
     let error = execute(&store, &plan(&query), &config(PolicyMode::Lenient))
-        .expect_err("a graph with no pack binding must be refused, not given an invented digest");
+        .expect_err("data with neither assertion nor binding must be refused");
     assert_eq!(error.kind(), QueryErrorKind::Uncited);
     assert!(
         error.to_string().contains(DEFAULT_GRAPH),
         "the refusal must name the graph that has no binding: {error}"
+    );
+    assert!(
+        error.to_string().contains("no current per-quad assertion"),
+        "the refusal must say both sources were absent: {error}"
     );
 }
 
@@ -959,7 +1000,7 @@ fn a_row_whose_quad_has_no_assertion_node_cites_its_graph_binding() {
                 from: None,
                 to: None,
             },
-            pack_digest: format!("sha256:{digest}"),
+            pack_digest: Some(format!("sha256:{digest}")),
             extraction_trust: ExtractionTrust::Curated,
         },
         "the row cites its graph binding: graph, pack entity, open validity, bound digest"
@@ -1032,7 +1073,7 @@ fn a_row_cites_the_current_assertion_not_the_lexicographically_first() {
     );
     assert_eq!(
         citation.pack_digest,
-        format!("sha256:{}", "0".repeat(64)),
+        Some(format!("sha256:{}", "0".repeat(64))),
         "the graph's #66 digest is still read from the store"
     );
 }

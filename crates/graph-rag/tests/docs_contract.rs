@@ -261,7 +261,7 @@ fn paged_response() -> ToolResponse {
                 from: Some("2026-01-01T00:00:00Z".to_owned()),
                 to: None,
             },
-            pack_digest: "sha256:00".to_owned(),
+            pack_digest: Some("sha256:00".to_owned()),
             extraction_trust: ExtractionTrust::MachineExtracted,
         }],
         path: vec!["urn:example:edge".to_owned()],

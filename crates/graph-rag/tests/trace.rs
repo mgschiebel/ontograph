@@ -396,7 +396,7 @@ fn pack_citation(digest: &str) -> Citation {
             from: None,
             to: None,
         },
-        pack_digest: format!("sha256:{digest}"),
+        pack_digest: Some(format!("sha256:{digest}")),
         extraction_trust: ExtractionTrust::Curated,
     }
 }
@@ -645,7 +645,7 @@ fn every_path_triple_carries_its_own_citation() {
             assert!(
                 !citation.graph.is_empty()
                     && !citation.assertor.is_empty()
-                    && !citation.pack_digest.is_empty(),
+                    && citation.pack_digest.as_ref().is_some_and(|digest| !digest.is_empty()),
                 "path triple {index} ({triple}) has an incomplete citation: {citation:?}"
             );
         }

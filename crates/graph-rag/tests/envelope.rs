@@ -74,7 +74,7 @@ fn rich_response() -> ToolResponse {
                 from: Some("2026-01-01T00:00:00Z".into()),
                 to: None,
             },
-            pack_digest: PACK_DIGEST.into(),
+            pack_digest: Some(PACK_DIGEST.into()),
             extraction_trust: ExtractionTrust::Curated,
         }],
         path: vec![
@@ -238,7 +238,7 @@ fn citations_carry_graph_assertor_validity_and_pack_digest() {
             from: Some("2026-01-01T00:00:00Z".into()),
             to: None,
         },
-        pack_digest: PACK_DIGEST.into(),
+        pack_digest: Some(PACK_DIGEST.into()),
         extraction_trust: ExtractionTrust::Curated,
     };
 
