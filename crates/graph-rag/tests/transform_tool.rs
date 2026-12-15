@@ -34,7 +34,7 @@
 //! therefore uses a test-local placeholder predicate and only asserts separation, never the
 //! service vocabulary.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, };
 use graph_rag::model::{GraphName, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
 use graph_rag::store::{Commit, MemoryStore, Snapshot, Store, StoreError, TransformRequest};
@@ -80,6 +80,7 @@ fn discover_config(digest: &str, writes: WritePolicy, mode: PolicyMode) -> Disco
         writes,
         mode,
         refusals: Vec::new(),
+        validation: Validation::Unvalidated,
     }
 }
 

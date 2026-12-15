@@ -33,6 +33,10 @@ pub struct PackRecord {
     pub entries: Vec<String>,
     #[serde(default)]
     pub refusals: Vec<Refusal>,
+    /// #44: the validation result of the batch this install loaded. Old sidecars lack it and
+    /// mean `unvalidated`.
+    #[serde(default)]
+    pub validation: Validation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,12 +117,19 @@ pub fn install(
     {
         if existing.digest == record.digest {
             // Idempotent: the loader still verifies every pin, then sees the same binding and
-            // commits nothing.
+            // commits nothing. It still validates, so a sidecar from before #44 learns the state.
             let store = RedbStore::open(store_dir)?;
             let loaded = load_pack(pack_dir, &store)?;
+            let mut existing = existing;
+            existing.validation = loaded.validation;
+            fs::write(
+                store_dir.join(RECORD_FILE),
+                serde_json::to_vec_pretty(&existing)?,
+            )?;
             let mut report = install_report(&store, &config)?;
             report.refusals = existing.refusals;
             report.manifest = Some(loaded.manifest);
+            report.validation = loaded.validation;
             return Ok(report);
         }
         if existing.entries == record.entries {
@@ -199,12 +210,15 @@ fn stage_and_swap(
         let mut report = install_report(&store, config)?;
         report.refusals = record.refusals.clone();
         report.manifest = Some(loaded.manifest);
+        report.validation = loaded.validation;
         report
     };
 
+    let mut record = record.clone();
+    record.validation = report.validation;
     fs::write(
         staging.join(RECORD_FILE),
-        serde_json::to_vec_pretty(record)?,
+        serde_json::to_vec_pretty(&record)?,
     )?;
 
     let previous = sibling(store_dir, ".previous")?;
@@ -233,6 +247,7 @@ fn config_for(record: &PackRecord) -> DiscoverConfig {
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Strict,
         refusals: record.refusals.clone(),
+        validation: record.validation,
     }
 }
 
@@ -278,6 +293,7 @@ fn read_manifest(dir: &Path) -> Result<(PackRecord, String), Box<dyn std::error:
             digest: format!("sha256:{manifest_digest}"),
             entries,
             refusals,
+            validation: Validation::default(),
         },
         manifest_digest,
     ))

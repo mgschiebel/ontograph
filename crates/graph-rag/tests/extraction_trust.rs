@@ -34,7 +34,7 @@
 //! The pack test therefore scans the provenance graph for a curated trust literal instead of
 //! pinning its subject; the transform tests do pin the per-assertion subject.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, };
 use graph_rag::model::{GraphName, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
 use graph_rag::store::{MemoryStore, Store};
@@ -82,6 +82,7 @@ fn discover_config(digest: &str, writes: WritePolicy) -> DiscoverConfig {
         writes,
         mode: PolicyMode::Strict,
         refusals: Vec::new(),
+        validation: Validation::Unvalidated,
     }
 }
 

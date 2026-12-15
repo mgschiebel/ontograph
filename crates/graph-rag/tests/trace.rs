@@ -55,7 +55,7 @@
 //! A stale edge closes the statement's validity (`urn:tg:validTo`); a retracted edge adds
 //! a later `prov:invalidated` entry and never deletes the data.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, };
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
 use graph_rag::page::{PageConfig, PageStore};
@@ -277,6 +277,7 @@ fn trace(store: &MemoryStore, digest: &str, arguments: Value) -> Value {
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Lenient,
             refusals: Vec::new(),
+            validation: Validation::Unvalidated,
     };
     let frame = json!({
         "jsonrpc": "2.0",

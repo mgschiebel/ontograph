@@ -40,7 +40,7 @@
 //! deep view while the manifest stays a couple of KiB with no per-term ontology in it.
 
 use graph_rag::describe::describe;
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, discover};
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, discover, Validation, };
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::{LoadedPack, load_pack};
 use graph_rag::policy::{PolicyHook, PolicyOutcome};
@@ -562,6 +562,7 @@ fn discover_manifest_stays_compact_after_a_pack_load() {
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Strict,
             refusals: Vec::new(),
+            validation: Validation::Unvalidated,
     };
 
     let manifest = discover(&store, &config).expect("discover reads the loaded pack");

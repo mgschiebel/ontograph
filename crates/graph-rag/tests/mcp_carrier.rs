@@ -21,7 +21,7 @@
 //! The text wording is deliberately not pinned: the test only requires that the text parses to
 //! the same JSON object as `structuredContent`.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, };
 use graph_rag::pack::load_pack;
 use graph_rag::store::{Commit, MemoryStore, Snapshot, Store, StoreError, TransformRequest};
 use graph_rag::transport;
@@ -55,6 +55,7 @@ fn discover_config(digest: &str) -> DiscoverConfig {
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Strict,
         refusals: Vec::new(),
+        validation: Validation::Unvalidated,
     }
 }
 

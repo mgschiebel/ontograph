@@ -15,28 +15,37 @@ state or a violation policy the service does not have. Sources: `docs/spec/servi
 | **Undeclared terms in lenient mode** | The query answers and lists the undeclared term in `ontology_terms`; it is a disclosure, not a refusal. | `query.rs`, `tools.rs` |
 | **Undeclared terms in a transform** | `DeclaredTerms` checks added quads. Strict + policy `fail` rejects the whole transform with zero state; `warn` commits and records a violation; lenient commits and records a violation. | `policy.rs`; spec §4.1 |
 | **Malformed RDF is refused** | Pack payloads are parsed as Turtle after every size/digest is verified. A parse error is a `Verify` refusal naming the file and entry IRI; nothing is committed. | `pack.rs`; spec §4.4 |
-| **Malformed shapes are refused as malformed Turtle** | A shapes payload is just a Turtle entry. Invalid Turtle in it is refused at load. A syntactically valid SHACL document is **not** checked for SHACL well-formedness or conformance, because no SHACL engine is linked. | `pack.rs`; #44 |
+| **Shapes are checked before the commit** | Entries with manifest `role: shapes` form the shapes graph. Valid Turtle using an unsupported SHACL construct (SHACL-SPARQL, `sh:or`, non-predicate paths, annotations outside the subset) is a `Shapes` refusal naming the shape and construct; invalid Turtle is a `Verify` refusal. Nothing is committed. | `validation.rs`, `pack.rs`; spec §4.4; #44 |
+| **The batch is validated under the subset** | The supported constraints are `sh:targetClass`, `sh:targetNode`, `sh:property`, `sh:path` (predicate paths), `sh:datatype`, `sh:class`, `sh:nodeKind`, `sh:minCount`, `sh:maxCount`, `sh:pattern`, `sh:in`, `sh:closed`, `sh:ignoredProperties`, `sh:severity`. A violation is an install refusal under the `fail` policy and names the shape, path, focus node, value and component. | `validation.rs`, `pack.rs`; #44 |
+| **Validation state is disclosed, not assumed** | No `role: shapes` entry means `validation: "unvalidated"`; shapes with zero violations means `"validated"`. The state is written to `pack.json` and reported by the install report and `server/discover`. A bare `sh:NodeShape` triple is not a result. | `discover.rs`, `install.rs`, `pack.rs`; spec §4.4; #44 |
 | **Non-Turtle media is refused** | `mediaType` must be `text/turtle`; anything else is `UnsupportedMediaType` and the bytes are never parsed. | `pack.rs` |
 | **Pack integrity is verified before parse** | Path safety, size and SHA-256 for every entry, imports mapped only to entries or refusals, cycle detection, one commit, post-store check. | `pack.rs`; spec §2.2 |
-| **A shape triple does not make an install validated** | `Validation::Unvalidated` is emitted by discover and the install report whether or not the pack contains `sh:NodeShape`; the validated state is unreachable until a validation pass exists. | `discover.rs`, `install.rs`; spec §4.4; #44 |
 | **Uncited data is refused, not invented** | A query or describe fact that cannot resolve a citation (no pack binding and no current per-quad assertion) is `Refused`, never an `ok` with a fabricated graph or digest. | `query.rs`, `describe.rs`; ADR-0004 |
 
-The install report and `server/discover` both report `validation: "unvalidated"` for a pack with
-shapes and for a pack without them. This is intentional disclosure, not a defect in the report.
+The install report and `server/discover` report the same state. With no shapes entry, the state
+is `validation: "unvalidated"` even when the graph is non-empty; with shapes, a zero-violation
+batch is `"validated"`. A violating batch is refused under the install-time `fail` policy, so no
+store is swapped in.
+
+Validation is one pass over the batch at install time and covers the single default data graph.
+Transform writes are not revalidated yet; that is #54's policy slice. Graph boundaries arrive with
+attach sets (#86).
 
 ## Not built
 
 | Not built | What that means | Ticket |
 |---|---|---|
-| **Full SHACL** | No SHACL parser or validation engine is present. `sh:NodeShape`, `sh:minCount` and the rest load as ordinary triples. The `validate` tool named in the spec's eight-tool list is **not served**. | #44 |
+| **SHACL beyond the subset** | SHACL-SPARQL, SHACL 1.2, non-predicate paths (inverse, sequence, alternative, zero-or-more) and constraints outside §4.4's list are refused at load, not ignored. The `validate` tool named in the spec's eight-tool list is **not served**: validation runs at install. | #44 |
+| **Transform revalidation** | A Transform batch is not yet validated against the pack's shapes; the install-time `validated` state can outlive a write. | #54 |
+| **Per-graph validation** | The service has one data graph today; per-graph boundaries and scoping arrive with attach sets. | #86 |
 | **Quarantine** | There is no quarantine state and no policy that writes one. `transform` accepts only `"fail"` and `"warn"`; any other policy value, including `"quarantine"`, is refused as unsupported. | #44/#54 |
 | **Violation policy beyond fail/warn** | `fail` rejects the whole transform; `warn` commits and records a violation. There is no soft-fail, per-statement quarantine, approval gate or automatic remediation. | #54 |
 | **A validation pass for the ADR-0005 criterion** | The Transform writes one `urn:tg:validFrom`, at most one `urn:tg:validTo` and one `urn:tg:extractionTrust` per assertion, and does not check that `validTo >= validFrom`, that an approval object resolves, or that a client-supplied assertion follows the rule. The criterion is a future validation hook (#54 policy, #44 shapes), not an enforced gate today. | #44/#54 |
 | **Pack-build tooling** | There is no `pack build`, manifest generator or licence checker. Digests and sizes are computed by hand or by your own script; the loader only type-checks the licence field and flags unknown ids as accepted-unverified (#83). | — |
 
-None of the missing items may be documented as available. An installer that needs conformance
-checking today needs a separate tool; the service will load the shapes and still disclose
-`unvalidated`.
+None of the missing items may be documented as available. An installer that needs a constraint
+outside the subset, or a per-batch policy, needs a separate tool; the service refuses shapes it
+cannot check rather than loading them inert.
 
 ## What an author should do instead
 

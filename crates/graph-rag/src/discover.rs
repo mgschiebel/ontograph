@@ -25,12 +25,16 @@ const DISCOVER_TTL_MS: u64 = 60_000;
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 
 /// Whether the graph has actually been checked against SHACL shapes (service spec §4.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Validation {
     /// Nothing has validated the graph, so it must be disclosed as unchecked.
+    #[default]
     Unvalidated,
-    /// A validation pass produced a result for this graph. Not reachable yet: #44 owns the SHACL
-    /// engine, and a shape triple alone is not a validation result.
+    /// A validation pass produced a result for this graph: shapes were supplied and the batch
+    /// produced zero violations (#44). Presence of a shape triple alone is not a result.
     Validated,
 }
 
@@ -145,6 +149,7 @@ pub struct DiscoverConfig {
     pub writes: WritePolicy,
     pub mode: PolicyMode,
     pub refusals: Vec<Refusal>,
+    pub validation: Validation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,7 +235,7 @@ pub fn discover(store: &dyn Store, config: &DiscoverConfig) -> Result<DiscoverRe
                 trace: true,
                 transform: writes_enabled,
             },
-            validation: Validation::Unvalidated,
+            validation: config.validation,
             refusals: config.refusals.clone(),
         },
     })

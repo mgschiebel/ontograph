@@ -46,7 +46,7 @@
 //! here still run under `PolicyMode::Lenient` with `warn`, as #53's placeholder approval did, so
 //! the shape is tested over the same seam as the rest of this file.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, };
 use graph_rag::model::{GraphName, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
 use graph_rag::store::{MemoryStore, Store};
@@ -99,6 +99,7 @@ fn discover_config(digest: &str, writes: WritePolicy, mode: PolicyMode) -> Disco
         writes,
         mode,
         refusals: Vec::new(),
+        validation: Validation::Unvalidated,
     }
 }
 

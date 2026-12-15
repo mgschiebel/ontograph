@@ -3,7 +3,7 @@
 //! operator passes `--http <address>`. `install` builds a fresh store and swaps it into place;
 //! `rollback` restores the snapshot kept beside it.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, Validation, WritePolicy};
 use graph_rag::store::{RedbStore, Store};
 use graph_rag::{http, install, pack, transport};
 use std::net::SocketAddr;
@@ -102,6 +102,9 @@ fn config_for(
 ) -> Result<DiscoverConfig, Box<dyn std::error::Error>> {
     let binding = pack::stored_pack_digest(store)?.map(|hex| format!("sha256:{hex}"));
     let record = install::stored_record(path);
+    let record_validation = record
+        .as_ref()
+        .map_or(Validation::Unvalidated, |record| record.validation);
     let refusals = record.as_ref().map(|record| record.refusals.clone()).unwrap_or_default();
     let pack = match (binding, record) {
         (Some(binding), Some(record)) if record.digest != binding => PackIdentity {
@@ -129,5 +132,6 @@ fn config_for(
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Strict,
         refusals,
+        validation: record_validation,
     })
 }

@@ -54,7 +54,7 @@ Each entry is one pinned payload.
 | `origin` | optional | Curation record: where the bytes came from and when, as a free string. Type-checked, and reported verified. |
 | `license` | optional | `{id, url?}`. `id` must be a string and `url` an absolute IRI; either malformed is a `Manifest` refusal. An id outside the known-open set (CC0, CC-BY…, Apache-2.0, MIT) loads, and the report names it as accepted-unverified. |
 | `publisherVersion` | optional | Publisher version string. Type-checked; not compared with `packVersion` or used by the loader. |
-| `role` | optional | `ontology`, `facts`, `shapes` or `schema`. Any other string loads, and the report names it as accepted-unverified. |
+| `role` | optional | `ontology`, `facts`, `shapes` or `schema`. `shapes` is semantic: the loader validates every other entry against it before the single commit (#44). Any other string loads and is reported accepted-unverified. |
 
 The loader requires the first five and type-checks the last four. A missing metadata field is
 accepted and reported under `manifest.accepted_unverified` with `field is absent`; so is an
@@ -156,5 +156,6 @@ A complete, checked example with exact digests and expected output is
   per-claim actor or interval requires a Transform-written assertion.
 - A pack cannot be edited in place. A correction is a new digest; replacing a pack for the same
   entry IRIs is refused by install until migration, and `rollback` restores the previous snapshot.
-- The loader does not validate SHACL semantics. A shapes payload is parsed as Turtle and loaded;
-  it is not run, and the install remains `unvalidated` (#44).
+- The loader validates SHACL only for entries marked `role: shapes`, and only the subset in
+  [validation.md](validation.md). Unsupported constructs refuse the install; nothing is validated
+  for a pack with no shapes entry.

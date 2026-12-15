@@ -118,6 +118,7 @@ dependencies = [
  "oxigraph",
  "oxrdf",
  "oxttl",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

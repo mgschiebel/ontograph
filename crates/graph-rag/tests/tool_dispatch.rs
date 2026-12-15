@@ -22,7 +22,7 @@
 //! carries the §3.3 envelope alongside MCP's `content`/`structuredContent` carrier, pinned by
 //! `tests/mcp_carrier.rs` (#84); the helper's other shapes are historical tolerance.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, };
 use graph_rag::pack::load_pack;
 use graph_rag::store::{MemoryStore, Store};
 use graph_rag::transport;
@@ -56,6 +56,7 @@ fn discover_config(digest: &str) -> DiscoverConfig {
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Strict,
         refusals: Vec::new(),
+        validation: Validation::Unvalidated,
     }
 }
 

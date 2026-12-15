@@ -450,6 +450,7 @@ fn non_turtle_entries_are_refused_as_unsupported_media_type() {
             path,
             media_type,
             content,
+            role: "ontology",
         };
         let pack = build_pack(&[entry], &[]);
 
@@ -836,6 +837,105 @@ fn duplicate_entry_iris_fail_closed() {
         error.to_string().contains("duplicate entry IRI"),
         "the duplicate is named: {error}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// #44: shapes entries validate the pack before the single commit
+// ---------------------------------------------------------------------------
+
+const SHAPES: &str = "https://pack.example/shapes.ttl";
+
+const SHAPES_TTL: &str = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix fx: <https://pack.example/ns#> .
+fx:ThingShape a sh:NodeShape ;
+    sh:targetClass fx:Thing ;
+    sh:property [ sh:path fx:label ; sh:minCount 1 ] .
+"#;
+
+#[test]
+fn a_conforming_pack_with_shapes_is_validated() {
+    let pack = build_pack(
+        &[
+            Entry::turtle(DEPENDENCY, "b.ttl", B_TTL),
+            Entry::shapes(SHAPES, "shapes.ttl", SHAPES_TTL),
+        ],
+        &[],
+    );
+    let loaded = load_ok(pack.dir(), &memory());
+    assert_eq!(
+        loaded.validation,
+        graph_rag::discover::Validation::Validated,
+        "shapes were supplied and the batch produced zero violations"
+    );
+}
+
+#[test]
+fn a_pack_without_shapes_is_unvalidated_not_validated() {
+    let pack = build_pack(&[Entry::turtle(ONTOLOGY, "a.ttl", A_TTL)], &[]);
+    let loaded = load_ok(pack.dir(), &memory());
+    assert_eq!(
+        loaded.validation,
+        graph_rag::discover::Validation::Unvalidated
+    );
+}
+
+#[test]
+fn a_violating_batch_is_refused_before_anything_is_committed() {
+    let pack = build_pack(
+        &[
+            Entry::turtle(ONTOLOGY, "a.ttl", A_TTL),
+            Entry::shapes(SHAPES, "shapes.ttl", SHAPES_TTL),
+        ],
+        &[],
+    );
+    let store = memory();
+    let error = load_err(pack.dir(), &store);
+    assert_eq!(error.kind(), PackErrorKind::Violations);
+    let message = error.to_string();
+    assert!(
+        message.contains("validation violation") && message.contains("shacl#minCount"),
+        "the refusal names the component: {message}"
+    );
+    assert_nothing_committed(&store);
+}
+
+#[test]
+fn an_unsupported_shape_construct_is_refused_before_anything_is_committed() {
+    let unsupported = SHAPES_TTL.replace("sh:minCount 1", "sh:or ( [ sh:class fx:Thing ] )");
+    let pack = build_pack(
+        &[
+            Entry::turtle(DEPENDENCY, "b.ttl", B_TTL),
+            Entry::shapes(SHAPES, "shapes.ttl", &unsupported),
+        ],
+        &[],
+    );
+    let store = memory();
+    let error = load_err(pack.dir(), &store);
+    assert_eq!(error.kind(), PackErrorKind::Shapes);
+    assert!(
+        error.to_string().contains("unsupported constraint"),
+        "{error}"
+    );
+    assert_nothing_committed(&store);
+}
+
+#[test]
+fn malformed_shapes_turtle_is_refused_as_a_verify_error() {
+    let pack = build_pack(
+        &[
+            Entry::turtle(DEPENDENCY, "b.ttl", B_TTL),
+            Entry::shapes(SHAPES, "shapes.ttl", "this is not turtle"),
+        ],
+        &[],
+    );
+    let store = memory();
+    let error = load_err(pack.dir(), &store);
+    assert_eq!(error.kind(), PackErrorKind::Verify);
+    assert!(
+        error.to_string().contains("shapes.ttl"),
+        "the refusal names the payload: {error}"
+    );
+    assert_nothing_committed(&store);
 }
 
 // ---------------------------------------------------------------------------

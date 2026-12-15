@@ -352,6 +352,37 @@ fn second_pack(base: &Path) -> (PathBuf, String) {
     (dir, sha256_hex(&bytes))
 }
 
+/// A copy of the fixture with one `role: shapes` entry appended (#44).
+fn pack_with_shapes(base: &Path, shapes: &str) -> PathBuf {
+    let dir = base.join("pack-shapes");
+    copy_tree(&fixture_pack(), &dir);
+    fs::write(dir.join("payloads/shapes.ttl"), shapes).expect("shapes payload");
+    let manifest_path = dir.join("manifest.json");
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(&manifest_path).expect("fixture manifest"))
+            .expect("manifest JSON");
+    manifest["entries"]
+        .as_array_mut()
+        .expect("manifest entries")
+        .push(json!({
+            "iri": "https://graph-rag.example/t37/pack/shapes.ttl",
+            "path": "payloads/shapes.ttl",
+            "sha256": sha256_hex(shapes.as_bytes()),
+            "size": shapes.len(),
+            "origin": "test fixture authored for graph-rag #44 (2026-12-15)",
+            "license": {"id": "CC0-1.0", "url": "https://creativecommons.org/publicdomain/zero/1.0/"},
+            "publisherVersion": "1",
+            "mediaType": "text/turtle",
+            "role": "shapes"
+        }));
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).expect("manifest bytes"),
+    )
+    .expect("write manifest");
+    dir
+}
+
 /// A copy of the fixture whose manifest says version 9: same entry IRIs, new digest.
 fn same_pack_new_digest(base: &Path) -> (PathBuf, String) {
     let dir = base.join("pack-repacked");
@@ -494,6 +525,67 @@ fn install_report_keeps_an_unknown_licence_id_as_a_caveat() {
                     .is_some_and(|reason| reason.contains("proprietary-local"))),
         "the unknown licence id is a caveat naming the id: {unverified:?}"
     );
+}
+
+#[test]
+fn a_shapes_install_reports_and_discovers_validated() {
+    let temp = TempDir::new("validated");
+    let store = temp.path().join("store");
+    let pack = pack_with_shapes(
+        temp.path(),
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix fx: <https://graph-rag.example/t37/pack#> .
+        fx:StoryShape a sh:NodeShape ;
+            sh:targetClass fx:Story ;
+            sh:property [ sh:path fx:satisfies ; sh:minCount 1 ] .
+        "#,
+    );
+
+    let output = install(&store, &pack);
+    assert_success(&output, "graph-rag install with shapes");
+    let report = install_report(&output);
+    assert_eq!(
+        section(&report, "validation"),
+        "validated",
+        "shapes were supplied and the fixture satisfies them: {report}"
+    );
+
+    let mut client = spawn_server(&store);
+    let manifest = discover_manifest(&mut client);
+    assert_eq!(
+        manifest["validation"], "validated",
+        "discover must carry the install-time validation result: {manifest}"
+    );
+}
+
+#[test]
+fn a_violating_install_is_refused_and_leaves_no_store() {
+    let temp = TempDir::new("violations");
+    let store = temp.path().join("store");
+    let pack = pack_with_shapes(
+        temp.path(),
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix fx: <https://graph-rag.example/t37/pack#> .
+        fx:StoryShape a sh:NodeShape ;
+            sh:targetClass fx:Story ;
+            sh:property [ sh:path fx:verifies ; sh:minCount 1 ] .
+        "#,
+    );
+
+    let output = install(&store, &pack);
+    assert!(
+        !output.status.success(),
+        "a failing batch must not install: {}",
+        stdout_text(&output)
+    );
+    assert!(
+        stderr_text(&output).contains("validation violation"),
+        "the refusal names the violations: {}",
+        stderr_text(&output)
+    );
+    assert!(!store.exists(), "a refused install swaps nothing into place");
 }
 
 // ---------------------------------------------------------------------------

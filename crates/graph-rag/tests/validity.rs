@@ -29,7 +29,7 @@
 //! own snapshot; `as_of` (#55) is not built, so "historically readable" here means the snapshot
 //! still holds the data, the reification and the interval.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy};
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, };
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
 use graph_rag::response::Citation;
@@ -104,6 +104,7 @@ fn config(digest: &str) -> DiscoverConfig {
         writes: WritePolicy::Enabled,
         mode: PolicyMode::Lenient,
         refusals: Vec::new(),
+        validation: Validation::Unvalidated,
     }
 }
 

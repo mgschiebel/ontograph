@@ -13,6 +13,7 @@
 //! Reloading a pack whose digest already binds the default graph is a no-op; a different
 //! digest for that graph is refused before anything is committed.
 
+use crate::discover::Validation;
 use crate::model::{GraphName, Literal, NamedNode, Quad, Term};
 use crate::query::now_rfc3339;
 use crate::store::{Commit, Store, StoreError, TransformRequest};
@@ -60,6 +61,10 @@ pub enum PackErrorKind {
     RemoteReference,
     /// The import graph is cyclic and cannot be topologically ordered.
     ImportCycle,
+    /// A shapes payload is malformed or uses an unsupported SHACL construct.
+    Shapes,
+    /// The batch violates the pack's shapes under the fail policy.
+    Violations,
     /// The store refused the single commit.
     Store,
 }
@@ -112,6 +117,9 @@ pub struct LoadedPack {
     pub graphs: Vec<IngestedGraph>,
     /// The manifest metadata the loader could check (#83).
     pub manifest: ManifestMetadata,
+    /// The #44 validation result: `unvalidated` with no shapes, `validated` when they pass.
+    /// shortcut: the state is install-time; transform batches are not revalidated until #54.
+    pub validation: Validation,
 }
 
 /// Which manifest metadata the loader checked, split so a report can tell a verified
@@ -288,6 +296,56 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
         parsed.push(quads);
     }
 
+    // #44: shapes ride in entries whose manifest role is `shapes`. Validate the rest of the
+    // batch before anything is committed; unsupported shapes and violations under the fail
+    // policy are refusals, so no store ever sees a shape triple it did not check.
+    let shapes: Vec<Quad> = verified
+        .iter()
+        .zip(&parsed)
+        .filter(|(payload, _)| payload.entry.role.as_deref() == Some("shapes"))
+        .flat_map(|(_, quads)| quads.iter().cloned())
+        .collect();
+    let data: Vec<Quad> = verified
+        .iter()
+        .zip(&parsed)
+        .filter(|(payload, _)| payload.entry.role.as_deref() != Some("shapes"))
+        .flat_map(|(_, quads)| quads.iter().cloned())
+        .collect();
+    let validation = match crate::validation::validate(&shapes, &data) {
+        Ok(crate::validation::Report::Unvalidated) => Validation::Unvalidated,
+        Ok(crate::validation::Report::Validated) => Validation::Validated,
+        Ok(crate::validation::Report::Violations(violations)) => {
+            let named: Vec<String> = violations
+                .iter()
+                .take(3)
+                .map(|violation| {
+                    format!(
+                        "shape <{}>, path <{}>, focus <{}>, value <{}>, component <{}>",
+                        violation.shape,
+                        violation.path.as_deref().unwrap_or(""),
+                        violation.focus,
+                        violation.value.as_deref().unwrap_or(""),
+                        violation.component
+                    )
+                })
+                .collect();
+            return Err(PackError::new(
+                PackErrorKind::Violations,
+                format!(
+                    "refused pack: {} validation violation(s) under the fail policy; {}",
+                    violations.len(),
+                    named.join("; ")
+                ),
+            ));
+        }
+        Err(error) => {
+            return Err(PackError::new(
+                PackErrorKind::Shapes,
+                format!("refused shapes: {error}"),
+            ));
+        }
+    };
+
     // Resolve every import to a manifest entry or a recorded refusal; refuse the rest by IRI.
     let mut edges: Vec<Vec<usize>> = vec![Vec::new(); verified.len()];
     let mut mapped: Vec<(usize, usize)> = Vec::new();
@@ -351,6 +409,7 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
             },
             graphs: ingested_graphs(&order, &verified, &pack_digest),
             manifest: manifest.metadata,
+            validation,
         });
     }
 
@@ -410,6 +469,7 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
         commit,
         graphs,
         manifest: manifest.metadata,
+        validation,
     })
 }
 

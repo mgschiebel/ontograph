@@ -52,7 +52,7 @@ Report fields:
 | `counts.properties` | Distinct predicates. |
 | `counts.nodes` | Distinct subjects and objects. |
 | `counts.edges` | Stored quads, including provenance and pack-binding quads. |
-| `validation` | `unvalidated` or `validated`. Always `unvalidated` today: no SHACL pass exists, and a shape triple is not a validation result. |
+| `validation` | `unvalidated` or `validated`. `validated` means the pack carried `role: shapes` entries and the batch produced zero violations under the supported SHACL subset; `unvalidated` means no shapes were checked. A shape triple alone is not a result. |
 | `refusals` | The pack's declared `{iri, reason}` import exclusions, echoed. These are expected skips, not install errors. |
 | `manifest.verified` | Metadata fields every entry supplied and the loader could check: `origin`, `license`, `publisherVersion`, `role`. |
 | `manifest.accepted_unverified` | Metadata accepted without verification, `[{entry, field, reason}]`: an absent field, an unknown licence id, or an undocumented role. Not an install failure. |
@@ -65,8 +65,9 @@ disagreement publishes the reserved values `id: "mismatch"`, `version: "mismatch
 sentinels, not pack names — do not display them as a pack identity. Source:
 [discover](../reference/discover.md#pack-identity).
 
-**"Unvalidated" is not "invalid".** It means no shapes were checked. Shape documents load as
-ordinary Turtle and are not enforced ([validation](../guides/validation.md)).
+**"Unvalidated" is not "invalid".** It means no shapes were supplied or checked. Shapes ride in
+entries with manifest `role: shapes` and are enforced at install under the supported SHACL subset;
+a violating batch is refused. See [validation](../guides/validation.md).
 
 **Reinstalling the same pack is safe.** A store whose sidecar digest equals the pack's manifest
 digest re-runs the loader against the live store; every pin is verified again and nothing is

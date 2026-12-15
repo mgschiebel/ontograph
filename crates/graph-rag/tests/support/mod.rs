@@ -18,6 +18,8 @@ pub struct Entry<'a> {
     pub path: &'a str,
     pub media_type: &'a str,
     pub content: &'a str,
+    /// The manifest role: `shapes` entries validate, everything else is data (#44).
+    pub role: &'a str,
 }
 
 impl<'a> Entry<'a> {
@@ -28,6 +30,15 @@ impl<'a> Entry<'a> {
             path,
             media_type: "text/turtle",
             content,
+            role: "ontology",
+        }
+    }
+
+    /// A `text/turtle` shapes entry: `load_pack` validates the other entries against it (#44).
+    pub fn shapes(iri: &'a str, path: &'a str, content: &'a str) -> Self {
+        Self {
+            role: "shapes",
+            ..Self::turtle(iri, path, content)
         }
     }
 }
@@ -91,13 +102,14 @@ pub fn build_pack(entries: &[Entry<'_>], refusals: &[(&str, &str)]) -> TempPack 
                 "{{\"iri\":\"{}\",\"path\":\"{}\",\"sha256\":\"{}\",",
                 "\"size\":{},\"origin\":\"test fixture (#41)\",",
                 "\"license\":{{\"id\":\"CC0-1.0\"}},",
-                "\"publisherVersion\":\"1\",\"mediaType\":\"{}\",\"role\":\"ontology\"}}"
+                "\"publisherVersion\":\"1\",\"mediaType\":\"{}\",\"role\":\"{}\"}}"
             ),
             entry.iri,
             entry.path,
             sha256_hex(bytes),
             bytes.len(),
             entry.media_type,
+            entry.role,
         ));
     }
     let manifest_refusals = refusals

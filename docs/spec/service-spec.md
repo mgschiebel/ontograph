@@ -416,6 +416,9 @@ project (pure Rust, same `oxrdf` term model), is the chosen engine. Supported co
 validation) and **SHACL 1.2 / SHACL-DS are deferred** (Working Drafts; 1.2 still validates one
 data graph against one shapes graph). If the crate breaches the poisoned-build or T1 purity gate,
 the fallback is the same documented subset implemented in service code — not a larger engine.
+The implemented subset uses Rust `regex` for `sh:pattern` (no backreferences or XSD character
+classes) and predicate paths only; v1 validates the single default data graph, and graph boundaries
+arrive with attach sets (#86).
 
 **Dataset scope.** Validation is per graph: each data graph is validated against the pack's shapes
 graph, with targets resolved inside that data graph. There is no dataset merge and no non-standard

@@ -425,6 +425,7 @@ mod tests {
             writes: WritePolicy::Disabled,
             mode: PolicyMode::Strict,
                     refusals: Vec::new(),
+                    validation: Validation::Unvalidated,
         };
         let wire = discover_value(&discover::discover(&store, &config).unwrap());
 

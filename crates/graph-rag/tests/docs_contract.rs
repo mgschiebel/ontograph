@@ -8,7 +8,7 @@
 //! Every failure names the page, the section marker and the observed code value, so a drifted
 //! page or a drifted service says which one moved.
 
-use graph_rag::discover::{DiscoverConfig, MANIFEST_KEY, PackIdentity, PolicyMode, WritePolicy};
+use graph_rag::discover::{DiscoverConfig, MANIFEST_KEY, PackIdentity, PolicyMode, WritePolicy, Validation, };
 use graph_rag::model::{GraphName, NamedNode, Quad, Term};
 use graph_rag::policy::DeclaredTerms;
 use graph_rag::response::{
@@ -84,6 +84,7 @@ fn sample_config(writes: WritePolicy) -> DiscoverConfig {
         writes,
         mode: PolicyMode::Lenient,
         refusals: Vec::new(),
+        validation: Validation::Unvalidated,
     }
 }
 
