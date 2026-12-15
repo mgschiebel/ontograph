@@ -10,7 +10,7 @@
 //! and citation. The query subset has no `GRAPH` block, so all data graphs are in one union view;
 //! the rows' citations are what preserve the boundary.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, };
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
 use graph_rag::store::{MemoryStore, Store};
 use graph_rag::transport;
 use serde_json::{Value, json};
@@ -40,6 +40,7 @@ fn config() -> DiscoverConfig {
         mode: PolicyMode::Lenient,
         refusals: Vec::new(),
         validation: Validation::Unvalidated,
+        violation_policy: ViolationPolicy::Fail,
     }
 }
 

@@ -52,7 +52,7 @@ urn:tg:Violation
 | `urn:tg:clientId` | record | Client-supplied idempotency key on the Transform activity. |
 | `urn:tg:baseVersion` | record | Commit version the Transform was based on, on the activity. |
 | `urn:tg:headVersion` | record | Commit version the Transform produced, on the activity. |
-| `urn:tg:policy` | record | Transform validation policy, `"fail"` or `"warn"`. |
+| `urn:tg:policy` | record | Effective transform violation policy, `"fail"`, `"warn"` or `"quarantine"`, after the installation floor is applied. |
 | `urn:tg:assertCount` | record | Number of asserted quads in the Transform. |
 | `urn:tg:retractCount` | record | Number of retracted assertions in the Transform. |
 | `urn:tg:violation` | record | Link from the activity to a recorded policy violation. |

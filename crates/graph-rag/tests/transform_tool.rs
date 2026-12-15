@@ -34,8 +34,10 @@
 //! therefore uses a test-local placeholder predicate and only asserts separation, never the
 //! service vocabulary.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, };
-use graph_rag::model::{GraphName, NamedNode, Quad, Term};
+use graph_rag::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
+use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
 use graph_rag::store::{Commit, MemoryStore, Snapshot, Store, StoreError, TransformRequest};
 use graph_rag::transport;
@@ -81,6 +83,7 @@ fn discover_config(digest: &str, writes: WritePolicy, mode: PolicyMode) -> Disco
         mode,
         refusals: Vec::new(),
         validation: Validation::Unvalidated,
+        violation_policy: ViolationPolicy::Fail,
     }
 }
 
@@ -363,12 +366,7 @@ fn a_literal_valued_assertion_commits_atomically_and_keeps_its_datatype() {
             transform_arguments(
                 "t71-literal",
                 head,
-                json!([literal_assertion(
-                    subject,
-                    &satisfies,
-                    value,
-                    XSD_INTEGER
-                )]),
+                json!([literal_assertion(subject, &satisfies, value, XSD_INTEGER)]),
             ),
         ),
         tools_call(2, "query", json!({"sparql": sparql})),
@@ -766,10 +764,9 @@ fn ac6_approval_is_not_a_transform_field_and_is_asserted_separately() {
 }
 
 // ---------------------------------------------------------------------------
-// Review finding 1: the `policy` argument is free-form, so every value other than a strict
-// `"fail"` falls into the hook's `Warn` branch. `quarantine` is policy fog (spec §4.1, §8 item 5),
-// and a misspelling must not silently become `warn`. A value the service does not implement is
-// refused with zero state; the settled `warn` still commits and records its violation (§4.4, #30).
+// Review finding 1: the `policy` argument is free-form; a value the service does not implement
+// must be refused with zero state, never coerced to `warn`. `quarantine` is implemented as of
+// #54 and is exercised below; `warn` still commits and records its violation (§4.4, #30).
 //
 // The violating transform is deliberate: it is the case where coercion to `warn` would commit, so
 // a clean transform would not pin the `else` branch at all.
@@ -803,13 +800,13 @@ fn an_unsupported_policy_value_is_refused_with_zero_state() {
     let frames = [tools_call(
         1,
         "transform",
-        policy_arguments("t53-policy-quarantine", head, "quarantine"),
+        policy_arguments("t53-policy-unknown", head, "ignore"),
     )];
     let replies = serve_frames(&store, &config, &frames);
 
     assert_refused(
         &replies[0],
-        "policy: \"quarantine\" is not implemented and must not be coerced to warn",
+        "policy: \"ignore\" is not implemented and must not be coerced to warn",
     );
     assert_eq!(
         state(&store),
@@ -846,7 +843,7 @@ fn a_misspelled_policy_value_is_refused_with_zero_state() {
 #[test]
 fn warn_policy_commits_a_violating_transform_and_records_the_violation() {
     let (store, digest) = loaded_store();
-    let config = discover_config(&digest, WritePolicy::Enabled, PolicyMode::Strict);
+    let config = config_with_policy(&digest, ViolationPolicy::Warn);
     let head = store.commit_version().expect("head version");
     let before = state(&store);
 
@@ -984,5 +981,279 @@ fn a_store_fault_during_validation_never_commits_unvalidated() {
         store.commits.load(Ordering::SeqCst),
         0,
         "an unreadable validation input never reaches commit_transform: no head bump, no effects"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// #54: fail | warn | quarantine over SHACL violations, bounded by the installation policy.
+// ---------------------------------------------------------------------------
+
+const SHAPES_GRAPH: &str = "urn:graph:shapes";
+const QUARANTINE_GRAPH: &str = "urn:graph:quarantine";
+const SH: &str = "http://www.w3.org/ns/shacl#";
+const BATCH_SUBJECT: &str = "https://graph-rag.example/t37/pack#requirement-1";
+const BATCH_PREDICATE: &str = "https://graph-rag.example/t37/pack#satisfies";
+const BATCH_OBJECT: &str = "https://graph-rag.example/t37/pack#story-1";
+
+/// fx:StoryShape requires fx:verifies; the fixture's story-1 does not have it, so the current
+/// data violates the shape before any transform.
+fn add_story_shape(store: &MemoryStore) {
+    let graph = GraphName::NamedNode(NamedNode::new(SHAPES_GRAPH).expect("graph IRI"));
+    let sh = |name: &str| NamedNode::new(format!("{SH}{name}")).expect("SHACL IRI");
+    let shape = NamedNode::new(format!("{FX}StoryShape")).expect("shape IRI");
+    let property = oxrdf::BlankNode::default();
+    let quads = [
+        Quad::new(
+            shape.clone(),
+            sh("targetClass"),
+            Term::NamedNode(NamedNode::new(STORY).expect("class IRI")),
+            graph.clone(),
+        ),
+        Quad::new(
+            shape,
+            sh("property"),
+            Term::BlankNode(property.clone()),
+            graph.clone(),
+        ),
+        Quad::new(
+            NamedOrBlankNode::BlankNode(property.clone()),
+            sh("path"),
+            Term::NamedNode(NamedNode::new(format!("{FX}verifies")).expect("path IRI")),
+            graph.clone(),
+        ),
+        Quad::new(
+            NamedOrBlankNode::BlankNode(property),
+            sh("minCount"),
+            Term::Literal(Literal::new_typed_literal(
+                "1",
+                NamedNode::new("http://www.w3.org/2001/XMLSchema#integer").expect("integer"),
+            )),
+            graph,
+        ),
+    ];
+    let head = store.commit_version().expect("head");
+    store
+        .commit_transform(&TransformRequest {
+            add: &quads,
+            retract: &[],
+            expected_head: Some(head),
+            transform_id: "test-shapes",
+        })
+        .expect("shapes commit");
+}
+
+fn config_with_policy(digest: &str, policy: ViolationPolicy) -> DiscoverConfig {
+    DiscoverConfig {
+        violation_policy: policy,
+        ..discover_config(digest, WritePolicy::Enabled, PolicyMode::Strict)
+    }
+}
+
+fn declared_batch(client_id: &str, head: u64, policy: &str) -> Value {
+    let mut arguments = transform_arguments(
+        client_id,
+        head,
+        json!([assertion(BATCH_SUBJECT, BATCH_PREDICATE, BATCH_OBJECT)]),
+    );
+    arguments["policy"] = json!(policy);
+    arguments
+}
+
+fn has_data_quad(quads: &[Quad]) -> bool {
+    quads.iter().any(|quad| {
+        quad.graph_name == GraphName::DefaultGraph
+            && subject_iri(quad) == Some(BATCH_SUBJECT)
+            && quad.predicate.as_str() == BATCH_PREDICATE
+    })
+}
+
+fn has_quarantine_quad(quads: &[Quad]) -> bool {
+    quads.iter().any(|quad| {
+        quad.graph_name
+            == GraphName::NamedNode(NamedNode::new(QUARANTINE_GRAPH).expect("quarantine IRI"))
+            && subject_iri(quad) == Some(BATCH_SUBJECT)
+            && quad.predicate.as_str() == BATCH_PREDICATE
+    })
+}
+
+fn has_violation_record(quads: &[Quad]) -> bool {
+    quads.iter().any(|quad| {
+        quad.graph_name == prov_graph()
+            && quad.predicate.as_str() == TG_VIOLATION
+            && matches!(quad.object, Term::BlankNode(_))
+    })
+}
+
+fn recorded_policy(quads: &[Quad], activity: &str) -> Option<String> {
+    quads.iter().find_map(|quad| {
+        (subject_iri(quad) == Some(activity) && quad.predicate.as_str() == "urn:tg:policy")
+            .then(|| match &quad.object {
+                Term::Literal(literal) => Some(literal.value().to_owned()),
+                _ => None,
+            })
+            .flatten()
+    })
+}
+
+#[test]
+fn fail_policy_rejects_shape_violations_with_zero_state() {
+    let (store, digest) = loaded_store();
+    add_story_shape(&store);
+    let config = config_with_policy(&digest, ViolationPolicy::Fail);
+    let baseline = state(&store);
+    let head = store.commit_version().expect("head");
+
+    let replies = serve_frames(
+        &store,
+        &config,
+        &[tools_call(
+            1,
+            "transform",
+            declared_batch("t54-fail", head, "fail"),
+        )],
+    );
+    assert_refused(&replies[0], "a shape violation under fail");
+    assert_eq!(state(&store), baseline, "fail commits nothing");
+}
+
+#[test]
+fn warn_policy_commits_shape_violations_and_records_them() {
+    let (store, digest) = loaded_store();
+    add_story_shape(&store);
+    let config = config_with_policy(&digest, ViolationPolicy::Warn);
+    let head = store.commit_version().expect("head");
+
+    let replies = serve_frames(
+        &store,
+        &config,
+        &[tools_call(
+            1,
+            "transform",
+            declared_batch("t54-warn", head, "warn"),
+        )],
+    );
+    assert_eq!(tool_envelope(&replies[0])["status"], "ok");
+    let quads = store.snapshot().expect("snapshot").quads().expect("quads");
+    assert!(has_data_quad(&quads), "warn commits the batch");
+    assert!(
+        has_violation_record(&quads),
+        "warn records the violation in provenance"
+    );
+}
+
+#[test]
+fn quarantine_policy_keeps_the_batch_out_of_target_graphs() {
+    let (store, digest) = loaded_store();
+    add_story_shape(&store);
+    let config = config_with_policy(&digest, ViolationPolicy::Quarantine);
+    let head = store.commit_version().expect("head");
+    let before = state(&store);
+
+    let replies = serve_frames(
+        &store,
+        &config,
+        &[
+            tools_call(
+                1,
+                "transform",
+                declared_batch("t54-quarantine", head, "quarantine"),
+            ),
+            tools_call(
+                2,
+                "query",
+                json!({"sparql": format!(
+                    "SELECT ?o WHERE {{ <{BATCH_SUBJECT}> <{BATCH_PREDICATE}> ?o }}"
+                )}),
+            ),
+        ],
+    );
+    assert_eq!(tool_envelope(&replies[0])["status"], "ok");
+    let query = tool_envelope(&replies[1]);
+    assert_eq!(
+        query["status"], "no_results",
+        "quarantine is never part of a default read: {query}"
+    );
+    let quads = store.snapshot().expect("snapshot").quads().expect("quads");
+    assert!(
+        !has_data_quad(&quads),
+        "quarantine commits zero target-graph quads"
+    );
+    assert!(
+        has_quarantine_quad(&quads),
+        "the rejected batch is kept in urn:graph:quarantine"
+    );
+    assert!(
+        has_violation_record(&quads),
+        "quarantine records its violations"
+    );
+    let activity = activity_subjects(&quads)
+        .into_iter()
+        .find(|activity| recorded_policy(&quads, activity).as_deref() == Some("quarantine"))
+        .expect("the quarantine activity records the effective policy");
+    assert_eq!(
+        recorded_policy(&quads, &activity).as_deref(),
+        Some("quarantine")
+    );
+    assert_ne!(
+        state(&store).head,
+        before.head,
+        "the quarantine write is a committed version"
+    );
+}
+
+#[test]
+fn the_installation_policy_is_the_floor_not_the_ceiling() {
+    let (store, digest) = loaded_store();
+    add_story_shape(&store);
+    let config = config_with_policy(&digest, ViolationPolicy::Fail);
+    let baseline = state(&store);
+    let head = store.commit_version().expect("head");
+
+    let replies = serve_frames(
+        &store,
+        &config,
+        &[tools_call(
+            1,
+            "transform",
+            declared_batch("t54-floor", head, "warn"),
+        )],
+    );
+    assert_refused(
+        &replies[0],
+        "a fail installation cannot be relaxed by a warn request",
+    );
+    assert_eq!(state(&store), baseline, "the floor rejects with zero state");
+}
+
+#[test]
+fn discover_reports_the_installation_violation_policy() {
+    let (store, digest) = loaded_store();
+    let config = config_with_policy(&digest, ViolationPolicy::Quarantine);
+    let result = graph_rag::discover::discover(&store, &config).expect("discover reads the store");
+    assert_eq!(
+        result.manifest.policies.violation_policy,
+        ViolationPolicy::Quarantine
+    );
+}
+
+#[test]
+fn the_shapes_graph_is_not_a_default_read() {
+    let (store, digest) = loaded_store();
+    add_story_shape(&store);
+    let config = discover_config(&digest, WritePolicy::Disabled, PolicyMode::Lenient);
+    let replies = serve_frames(
+        &store,
+        &config,
+        &[tools_call(
+            1,
+            "query",
+            json!({"sparql": "SELECT ?shape ?class WHERE { ?shape <http://www.w3.org/ns/shacl#targetClass> ?class }"}),
+        )],
+    );
+    let result = tool_envelope(&replies[0]);
+    assert_eq!(
+        result["facts"].as_array().map(Vec::len),
+        Some(0),
+        "urn:graph:shapes is service structure, not data: {result}"
     );
 }

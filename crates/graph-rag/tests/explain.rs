@@ -41,7 +41,7 @@
 //! `prov:startedAtTime`; the statement's `urn:tg:validFrom`/`validTo` is the truth interval
 //! (ADR-0005).
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, };
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
 use graph_rag::response::{Citation, ExtractionTrust, Validity};
@@ -361,6 +361,7 @@ fn explain(store: &MemoryStore, digest: &str, arguments: Value) -> Value {
         mode: PolicyMode::Lenient,
             refusals: Vec::new(),
             validation: Validation::Unvalidated,
+            violation_policy: ViolationPolicy::Fail,
     };
     let frame = json!({
         "jsonrpc": "2.0",
@@ -432,6 +433,7 @@ fn writer_config(digest: &str) -> DiscoverConfig {
         mode: PolicyMode::Lenient,
         refusals: Vec::new(),
         validation: Validation::Unvalidated,
+        violation_policy: ViolationPolicy::Fail,
     }
 }
 

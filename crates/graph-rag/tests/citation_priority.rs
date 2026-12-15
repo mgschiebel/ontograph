@@ -9,7 +9,7 @@
 //! binding. Data is written through the served `transform` tool so it carries real assertion
 //! provenance, not a raw commit.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, };
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
 use graph_rag::model::{GraphName, NamedNode, Quad, Term};
 use graph_rag::store::{MemoryStore, Store, TransformRequest};
 use graph_rag::transport;
@@ -38,6 +38,7 @@ fn config() -> DiscoverConfig {
         mode: PolicyMode::Lenient,
         refusals: Vec::new(),
         validation: Validation::Unvalidated,
+        violation_policy: ViolationPolicy::Fail,
     }
 }
 

@@ -421,8 +421,10 @@ character classes) and predicate paths only; v1 validates the single default dat
 boundaries arrive with attach sets (#86).
 
 **Dataset scope.** Validation is per graph: each data graph is validated against the pack's shapes
-graph, with targets resolved inside that data graph. There is no dataset merge and no non-standard
-SHACL-DS vocabulary; a rule that needs another graph is unsupported. An unsupported construct in
+graph, with targets resolved inside that data graph. Shapes entries (`role: shapes`) are committed
+to `urn:graph:shapes`, a service graph that default reads never expose. There is no dataset merge
+and no non-standard SHACL-DS vocabulary; a rule that needs another graph is unsupported. An
+unsupported construct in
 a supplied shapes graph **refuses the install**, naming the shape and constraint; unsupported
 shapes never load as inert triples and never pass silently.
 
@@ -454,7 +456,8 @@ activity; `discover` reports the installation policy, not the last request's.
 
 Quarantine holds rejected data, so the retention and PII implications are documented; it is not a
 data-loss-free audit log by default. `urn:graph:quarantine` is a service graph name, not a minted
-semantic term (ADR-0005's three terms are unchanged).
+semantic term (ADR-0005's three terms are unchanged). No default read exposes it; the bounded
+query subset has no `GRAPH` clause, so an explicit read path is not available in v1 (#86).
 
 **Pack refusals.** A listed refusal is a **loadable caveat**: the refused `owl:imports` target is
 recorded, skipped, and the install succeeds; the report and `server/discover` list it. An

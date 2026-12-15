@@ -9,8 +9,8 @@
 
 use crate::model::{GraphName, NamedNode, Quad, Term};
 use crate::query::{
-    AssertionStatus, QueryError, QueryErrorKind, citation_for, managed_quads, now_rfc3339,
-    store_error,
+    AssertionStatus, QueryError, QueryErrorKind, citation_for, is_service_graph,
+    managed_quads, now_rfc3339, store_error,
 };
 use crate::response::{Citation, Completeness, ExtractionTrust, Fact, Status, ToolResponse};
 use crate::store::Store;
@@ -69,7 +69,7 @@ pub fn describe(store: &dyn Store, term: &str) -> Result<ToolResponse, QueryErro
     // Provenance is service structure, not the data a class or predicate describes.
     let data: Vec<Quad> = all
         .into_iter()
-        .filter(|quad| quad.graph_name != provenance_graph)
+        .filter(|quad| !is_service_graph(quad))
         .filter(|quad| !managed.contains(quad) || current.contains(quad))
         .collect();
     let term_node = Term::NamedNode(name.clone());

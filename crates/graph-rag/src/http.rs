@@ -44,7 +44,7 @@ pub fn serve(
         page_bytes: PAGE_CAP_BYTES,
         ttl_seconds: STATE_HANDLE_TTL_SECONDS,
     }));
-    let registry = tools::service_registry(store, config.mode, &pages, config.writes);
+    let registry = tools::service_registry(store, config.mode, &pages, config.writes, config.violation_policy);
     let port = address
         .rsplit_once(':')
         .and_then(|(_, port)| port.parse::<u16>().ok())

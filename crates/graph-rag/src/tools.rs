@@ -3,11 +3,11 @@
 //! a transport can answer `tools/call` without knowing about any of those modules (ticket #70).
 
 use crate::describe;
-use crate::discover::{PolicyMode, WritePolicy};
+use crate::discover::{PolicyMode, ViolationPolicy, WritePolicy};
 use crate::explain;
 use crate::model::{GraphName, Literal, NamedNode, Quad, Term};
 use crate::page::{PageError, PageStore};
-use crate::policy::DeclaredTerms;
+use crate::policy::PolicyChecks;
 use crate::query::{self, QueryConfig, QueryError, QueryErrorKind, QueryResult};
 use crate::response::{Completeness, ExtractionTrust, Fact, Status, ToolResponse};
 use crate::store::{Store, StoreError};
@@ -68,13 +68,19 @@ pub fn service_registry<'a>(
     mode: PolicyMode,
     pages: &'a Mutex<PageStore>,
     writes: WritePolicy,
+    violation_policy: ViolationPolicy,
 ) -> ToolRegistry<'a> {
     let mut registry = ToolRegistry::new();
     registry.register(QueryTool { store, mode, pages });
     registry.register(DescribeTool { store });
     registry.register(TraceTool { store, pages });
     registry.register(ExplainTool { store, pages });
-    registry.register(TransformTool { store, mode, writes });
+    registry.register(TransformTool {
+        store,
+        mode,
+        writes,
+        violation_policy,
+    });
     registry
 }
 
@@ -122,7 +128,8 @@ impl ToolHandler for QueryTool<'_> {
             Ok(query) => query,
             Err(error) => return query_failure(error),
         };
-        let result = match query::execute_dyn(self.store, &query, &QueryConfig { mode: self.mode }) {
+        let result = match query::execute_dyn(self.store, &query, &QueryConfig { mode: self.mode })
+        {
             Ok(result) => result,
             Err(error) => return query_failure(error),
         };
@@ -278,6 +285,7 @@ struct TransformTool<'a> {
     store: &'a (dyn Store + Send + Sync),
     mode: PolicyMode,
     writes: WritePolicy,
+    violation_policy: ViolationPolicy,
 }
 
 #[derive(serde::Deserialize)]
@@ -331,21 +339,40 @@ impl ToolHandler for TransformTool<'_> {
 
     fn handle(&self, request: &ToolRequest) -> Result<ToolResponse, ToolError> {
         if self.writes == WritePolicy::Disabled {
-            return Ok(refusal(Some("writes are disabled for this deployment"), Vec::new()));
+            return Ok(refusal(
+                Some("writes are disabled for this deployment"),
+                Vec::new(),
+            ));
         }
         let raw: serde_json::Value = serde_json::from_str(&request.input)
             .map_err(|error| ToolError(format!("transform arguments: {error}")))?;
         // Approval is a separate dated assertion (§3.5), never a transform field.
         if raw.get("approval").is_some() {
-            return Ok(refusal(Some(                     "approval is not a transform field; assert approval as its own dated assertion"                         ,                 ), Vec::new()));
+            return Ok(refusal(
+                Some(
+                    "approval is not a transform field; assert approval as its own dated assertion",
+                ),
+                Vec::new(),
+            ));
         }
         let arguments: TransformArguments = serde_json::from_value(raw)
             .map_err(|error| ToolError(format!("transform arguments: {error}")))?;
-        // `policy` is free-form JSON; only the settled values may reach the hook. Anything else
-        // (`quarantine` is §8 fog, a typo is not `warn`) is an agent-correctable refusal.
-        if !matches!(arguments.policy.as_str(), "fail" | "warn") {
-            return Ok(refusal(Some(&format!(                     "unsupported policy {:?}: use \"fail\" or \"warn\"",                     arguments.policy                 )), Vec::new()));
-        }
+        // `policy` is free-form JSON; only the settled values may reach the hook. The
+        // installation floor bounds the request, and the effective policy is what is recorded.
+        let requested = match arguments.policy.as_str() {
+            "fail" => ViolationPolicy::Fail,
+            "warn" => ViolationPolicy::Warn,
+            "quarantine" => ViolationPolicy::Quarantine,
+            other => {
+                return Ok(refusal(
+                    Some(&format!(
+                        "unsupported policy {other:?}: use \"fail\", \"warn\" or \"quarantine\""
+                    )),
+                    Vec::new(),
+                ));
+            }
+        };
+        let effective = requested.bounded_by(self.violation_policy);
         let trust = match arguments.trust.as_deref() {
             None => ExtractionTrust::Curated,
             Some("curated") => ExtractionTrust::Curated,
@@ -376,7 +403,7 @@ impl ToolHandler for TransformTool<'_> {
             actor: &arguments.actor,
             client_id: &arguments.client_id,
             expected_head: arguments.expected_head,
-            policy: &arguments.policy,
+            policy: effective.as_str(),
             at: &arguments.at,
             valid_from: &arguments.valid_from,
             valid_to: arguments.valid_to.as_deref(),
@@ -384,16 +411,25 @@ impl ToolHandler for TransformTool<'_> {
             retract: &retract,
             reinstate: &reinstate,
         };
-        let hook = DeclaredTerms::new(self.store, self.mode, &arguments.policy);
+        let hook = PolicyChecks::new(self.store, self.mode, self.violation_policy, requested);
         match transform::commit_with_trust(self.store, &hook, &transform, trust) {
             Ok(_) => Ok(write_response()),
-            Err(TransformError::Rejected(violations)) => Ok(refusal(Some(&format!("transform rejected by policy: {violations:?}")), Vec::new())),
-            Err(TransformError::Store(StoreError::DuplicateTransform(id))) => {
-                Ok(refusal(Some(&format!("duplicate transform id <{id}>: replay rejected without effects")), Vec::new()))
-            }
-            Err(TransformError::Store(StoreError::Stale { expected, actual })) => {
-                Ok(refusal(Some(&format!("stale expected_head: expected {expected}, actual {actual}; rebase and retry")), Vec::new()))
-            }
+            Err(TransformError::Rejected(violations)) => Ok(refusal(
+                Some(&format!("transform rejected by policy: {violations:?}")),
+                Vec::new(),
+            )),
+            Err(TransformError::Store(StoreError::DuplicateTransform(id))) => Ok(refusal(
+                Some(&format!(
+                    "duplicate transform id <{id}>: replay rejected without effects"
+                )),
+                Vec::new(),
+            )),
+            Err(TransformError::Store(StoreError::Stale { expected, actual })) => Ok(refusal(
+                Some(&format!(
+                    "stale expected_head: expected {expected}, actual {actual}; rebase and retry"
+                )),
+                Vec::new(),
+            )),
             Err(TransformError::Store(error)) => Err(tool_error(error)),
         }
     }
@@ -486,11 +522,10 @@ fn assertion_quad(assertion: &AssertionArguments) -> Result<Quad, ToolError> {
             language,
         } => Term::Literal(match (datatype, language) {
             (Some(datatype), _) => Literal::new_typed_literal(literal, validate_iri(datatype)?),
-            (None, Some(language)) => {
-                Literal::new_language_tagged_literal(literal, language).map_err(|error| {
+            (None, Some(language)) => Literal::new_language_tagged_literal(literal, language)
+                .map_err(|error| {
                     ToolError(format!("invalid literal language {language:?}: {error}"))
-                })?
-            }
+                })?,
             (None, None) => Literal::new_simple_literal(literal),
         }),
     };
@@ -530,34 +565,33 @@ fn write_response() -> ToolResponse {
 
 /// One fact per row, carrying that row's cited trust; the counts come from the rows themselves.
 fn query_response(result: QueryResult) -> ToolResponse {
-    let facts: Vec<Fact> = result
-        .rows
-        .iter()
-        .map(|row| {
-            let mut text = row
-                .bindings
-                .iter()
-                .map(|(name, term)| format!("?{name} = {}", describe::term_text(term)))
-                .collect::<Vec<_>>()
-                .join(" ; ");
-            if row.stale {
-                text.push_str(" [stale: validity closed]");
-            }
-            Fact {
-                // ADR-0005 item 5: any machine-extracted support makes the row so.
-                extraction_trust: if row
-                    .citations
+    let facts: Vec<Fact> =
+        result
+            .rows
+            .iter()
+            .map(|row| {
+                let mut text = row
+                    .bindings
                     .iter()
-                    .any(|citation| citation.extraction_trust == ExtractionTrust::MachineExtracted)
-                {
-                    ExtractionTrust::MachineExtracted
-                } else {
-                    ExtractionTrust::Curated
-                },
-                text,
-            }
-        })
-        .collect();
+                    .map(|(name, term)| format!("?{name} = {}", describe::term_text(term)))
+                    .collect::<Vec<_>>()
+                    .join(" ; ");
+                if row.stale {
+                    text.push_str(" [stale: validity closed]");
+                }
+                Fact {
+                    // ADR-0005 item 5: any machine-extracted support makes the row so.
+                    extraction_trust: if row.citations.iter().any(|citation| {
+                        citation.extraction_trust == ExtractionTrust::MachineExtracted
+                    }) {
+                        ExtractionTrust::MachineExtracted
+                    } else {
+                        ExtractionTrust::Curated
+                    },
+                    text,
+                }
+            })
+            .collect();
     let citations = result
         .rows
         .iter()

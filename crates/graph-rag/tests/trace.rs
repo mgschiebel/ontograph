@@ -55,7 +55,7 @@
 //! A stale edge closes the statement's validity (`urn:tg:validTo`); a retracted edge adds
 //! a later `prov:invalidated` entry and never deletes the data.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, };
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
 use graph_rag::page::{PageConfig, PageStore};
@@ -278,6 +278,7 @@ fn trace(store: &MemoryStore, digest: &str, arguments: Value) -> Value {
         mode: PolicyMode::Lenient,
             refusals: Vec::new(),
             validation: Validation::Unvalidated,
+            violation_policy: ViolationPolicy::Fail,
     };
     let frame = json!({
         "jsonrpc": "2.0",
@@ -429,7 +430,7 @@ fn fresh_pages() -> Mutex<PageStore> {
 /// refusal must be a result (with a hint), never a protocol fault (§3.4, #70).
 fn dispatch_trace(store: &MemoryStore, pages: &Mutex<PageStore>, arguments: Value) -> Value {
     let store: &(dyn Store + Send + Sync) = store;
-    let registry = service_registry(store, PolicyMode::Lenient, pages, WritePolicy::Disabled);
+    let registry = service_registry(store, PolicyMode::Lenient, pages, WritePolicy::Disabled, ViolationPolicy::Fail);
     let request = ToolRequest {
         tool: "trace".to_owned(),
         input: arguments.to_string(),

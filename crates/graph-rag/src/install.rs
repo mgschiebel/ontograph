@@ -8,9 +8,9 @@
 
 use crate::discover::{
     self, DiscoverConfig, ManifestCapabilities, ManifestPolicies, PackCounts, PackIdentity,
-    PolicyMode, Validation, WritePolicy,
+    PolicyMode, Validation, ViolationPolicy, WritePolicy,
 };
-use crate::pack::{ManifestMetadata, load_pack};
+use crate::pack::{ManifestMetadata, load_pack_with_policy};
 use crate::store::{RedbStore, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,6 +37,9 @@ pub struct PackRecord {
     /// mean `unvalidated`.
     #[serde(default)]
     pub validation: Validation,
+    /// #54: the installation's violation policy. Old sidecars mean `fail`.
+    #[serde(default)]
+    pub violation_policy: ViolationPolicy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +106,7 @@ pub fn stored_record(store_dir: &Path) -> Option<PackRecord> {
 }
 
 /// Install `pack_dir` into `store_dir` from a fresh staging store, keeping the previous snapshot.
+/// The default violation policy is `fail`.
 ///
 /// # Errors
 /// Any pack verification refusal, store failure, or a different digest for the same graph.
@@ -110,7 +114,21 @@ pub fn install(
     store_dir: &Path,
     pack_dir: &Path,
 ) -> Result<InstallReport, Box<dyn std::error::Error>> {
-    let (record, manifest_digest) = read_manifest(pack_dir)?;
+    install_with_policy(store_dir, pack_dir, ViolationPolicy::Fail)
+}
+
+/// Install with an explicit violation policy (#54): `fail` and `quarantine` refuse a violating
+/// pack without swapping a store; `warn` installs it and records the violations.
+///
+/// # Errors
+/// Any pack verification refusal, store failure, or a different digest for the same graph.
+pub fn install_with_policy(
+    store_dir: &Path,
+    pack_dir: &Path,
+    policy: ViolationPolicy,
+) -> Result<InstallReport, Box<dyn std::error::Error>> {
+    let (mut record, manifest_digest) = read_manifest(pack_dir)?;
+    record.violation_policy = policy;
     let config = config_for(&record);
 
     if store_dir.exists()
@@ -120,9 +138,10 @@ pub fn install(
             // Idempotent: the loader still verifies every pin, then sees the same binding and
             // commits nothing. It still validates, so a sidecar from before #44 learns the state.
             let store = RedbStore::open(store_dir)?;
-            let loaded = load_pack(pack_dir, &store)?;
+            let loaded = load_pack_with_policy(pack_dir, &store, record.violation_policy)?;
             let mut existing = existing;
             existing.validation = loaded.validation;
+            existing.violation_policy = record.violation_policy;
             fs::write(
                 store_dir.join(RECORD_FILE),
                 serde_json::to_vec_pretty(&existing)?,
@@ -200,7 +219,7 @@ fn stage_and_swap(
         let store = RedbStore::open(staging)?;
         // The #41 loader verifies every payload pin, resolves imports/refusals and writes the
         // #66 binding in the same commit as the data.
-        let loaded = load_pack(pack_dir, &store)?;
+        let loaded = load_pack_with_policy(pack_dir, &store, record.violation_policy)?;
         if loaded.pack_digest != manifest_digest {
             return Err(format!(
                 "pack digest mismatch: manifest bytes hash to {manifest_digest}, loader loaded {}",
@@ -249,6 +268,7 @@ fn config_for(record: &PackRecord) -> DiscoverConfig {
         mode: PolicyMode::Strict,
         refusals: record.refusals.clone(),
         validation: record.validation,
+        violation_policy: record.violation_policy,
     }
 }
 
@@ -295,6 +315,7 @@ fn read_manifest(dir: &Path) -> Result<(PackRecord, String), Box<dyn std::error:
             entries,
             refusals,
             validation: Validation::default(),
+            violation_policy: ViolationPolicy::Fail,
         },
         manifest_digest,
     ))

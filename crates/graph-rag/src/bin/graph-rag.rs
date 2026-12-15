@@ -3,7 +3,9 @@
 //! operator passes `--http <address>`. `install` builds a fresh store and swaps it into place;
 //! `rollback` restores the snapshot kept beside it.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, Validation, WritePolicy};
+use graph_rag::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
 use graph_rag::store::{RedbStore, Store};
 use graph_rag::{http, install, pack, transport};
 use std::net::SocketAddr;
@@ -11,7 +13,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: graph-rag <store-dir> [--http 127.0.0.1:<port>]\n       \
-                     graph-rag install <store-dir> <pack-dir>\n       \
+                     graph-rag install <store-dir> <pack-dir> [--policy fail|warn|quarantine]\n       \
                      graph-rag rollback <store-dir>";
 
 fn main() -> ExitCode {
@@ -22,15 +24,45 @@ fn main() -> ExitCode {
     };
     match first.to_str() {
         Some("install") => {
-            let (Some(store), Some(pack), None) = (args.next(), args.next(), args.next()) else {
+            let (Some(store), Some(pack)) = (args.next(), args.next()) else {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);
             };
+            let mut policy = ViolationPolicy::Fail;
+            match args.next() {
+                None => {}
+                Some(flag) if flag == "--policy" => {
+                    let Some(value) = args.next().and_then(|value| value.to_str().map(str::to_owned))
+                    else {
+                        eprintln!("{USAGE}");
+                        return ExitCode::from(2);
+                    };
+                    policy = match value.as_str() {
+                        "fail" => ViolationPolicy::Fail,
+                        "warn" => ViolationPolicy::Warn,
+                        "quarantine" => ViolationPolicy::Quarantine,
+                        _ => {
+                            eprintln!("unknown policy {value:?}: use fail, warn or quarantine");
+                            return ExitCode::from(2);
+                        }
+                    };
+                }
+                Some(_) => {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                }
+            }
+            if args.next().is_some() {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
             finish(
-                install::install(Path::new(&store), Path::new(&pack)).and_then(|report| {
-                    println!("{}", serde_json::to_string(&install::report_json(&report))?);
-                    Ok(())
-                }),
+                install::install_with_policy(Path::new(&store), Path::new(&pack), policy).and_then(
+                    |report| {
+                        println!("{}", serde_json::to_string(&install::report_json(&report))?);
+                        Ok(())
+                    },
+                ),
             )
         }
         Some("rollback") => {
@@ -106,6 +138,10 @@ fn config_for(
         (Some(binding), Some(record)) if record.digest == *binding => record.validation,
         _ => Validation::Unvalidated,
     };
+    let violation_policy = match (&binding, &record) {
+        (Some(binding), Some(record)) if record.digest == *binding => record.violation_policy,
+        _ => ViolationPolicy::Fail,
+    };
     let refusals = record.as_ref().map(|record| record.refusals.clone()).unwrap_or_default();
     let pack = match (binding, record) {
         (Some(binding), Some(record)) if record.digest != binding => PackIdentity {
@@ -134,5 +170,6 @@ fn config_for(
         mode: PolicyMode::Strict,
         refusals,
         validation: record_validation,
+        violation_policy,
     })
 }

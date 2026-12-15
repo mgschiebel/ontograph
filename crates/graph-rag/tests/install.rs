@@ -938,3 +938,79 @@ fn validation_is_not_read_from_a_sidecar_that_does_not_match_the_binding() {
         "a sidecar with no binding behind it cannot claim validation: {manifest}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// #54: per-install violation policy, reported in discover.
+// ---------------------------------------------------------------------------
+
+fn install_with_policy(store: &Path, pack: &Path, policy: &str) -> Output {
+    run(vec![
+        "install".into(),
+        store.as_os_str().to_owned(),
+        pack.as_os_str().to_owned(),
+        "--policy".into(),
+        policy.into(),
+    ])
+}
+
+fn violating_shapes() -> &'static str {
+    r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix fx: <https://graph-rag.example/t37/pack#> .
+        fx:StoryShape a sh:NodeShape ;
+            sh:targetClass fx:Story ;
+            sh:property [ sh:path fx:verifies ; sh:minCount 1 ] .
+        "#
+}
+
+#[test]
+fn a_warn_install_commits_and_reports_violations() {
+    let temp = TempDir::new("policy-warn");
+    let store = temp.path().join("store");
+    let pack = pack_with_shapes(temp.path(), violating_shapes());
+
+    let output = install_with_policy(&store, &pack, "warn");
+    assert_success(&output, "graph-rag install --policy warn");
+    let report = install_report(&output);
+    assert_eq!(section(&report, "validation"), "violations");
+
+    let mut client = spawn_server(&store);
+    let manifest = discover_manifest(&mut client);
+    assert_eq!(manifest["validation"], "violations");
+    assert_eq!(manifest["policies"]["violation_policy"], "warn");
+}
+
+#[test]
+fn a_quarantine_install_refuses_and_swaps_nothing() {
+    let temp = TempDir::new("policy-quarantine");
+    let store = temp.path().join("store");
+    let pack = pack_with_shapes(temp.path(), violating_shapes());
+
+    let output = install_with_policy(&store, &pack, "quarantine");
+    assert!(
+        !output.status.success(),
+        "quarantine refuses the install: {}",
+        stdout_text(&output)
+    );
+    assert!(
+        stderr_text(&output).contains("validation violation"),
+        "the refusal names the violations: {}",
+        stderr_text(&output)
+    );
+    assert!(
+        !store.exists(),
+        "a refused install swaps nothing into place"
+    );
+}
+
+#[test]
+fn discover_reports_the_default_violation_policy() {
+    let temp = TempDir::new("policy-default");
+    let store = temp.path().join("store");
+    let output = install(&store, &fixture_pack());
+    assert_success(&output, "graph-rag install");
+
+    let mut client = spawn_server(&store);
+    let manifest = discover_manifest(&mut client);
+    assert_eq!(manifest["policies"]["violation_policy"], "fail");
+}

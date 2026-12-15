@@ -88,6 +88,45 @@ pub enum WritePolicy {
     Enabled,
 }
 
+/// The installation's violation policy (#33/#54): where a failing batch may go.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ViolationPolicy {
+    /// Refuse the batch; zero state.
+    #[default]
+    Fail,
+    /// Commit the batch and record its violations.
+    Warn,
+    /// Keep the batch out of target graphs; write it and its violations to quarantine.
+    Quarantine,
+}
+
+impl ViolationPolicy {
+    /// The stricter of the installation floor and a transform's request.
+    pub fn bounded_by(self, installation: Self) -> Self {
+        self.min(installation)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fail => "fail",
+            Self::Warn => "warn",
+            Self::Quarantine => "quarantine",
+        }
+    }
+}
+
 /// Capabilities advertised directly on the discover result (service spec §3.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiscoverCapabilities {
@@ -120,6 +159,7 @@ pub struct ManifestPolicies {
     pub mode: PolicyMode,
     pub writes: WritePolicy,
     pub undeclared_terms: UndeclaredTerms,
+    pub violation_policy: ViolationPolicy,
 }
 
 /// `_meta[graph-rag/manifest]`: pack identity, counts, tools, limits and policies (#8, #15).
@@ -151,6 +191,7 @@ pub struct DiscoverConfig {
     pub mode: PolicyMode,
     pub refusals: Vec<Refusal>,
     pub validation: Validation,
+    pub violation_policy: ViolationPolicy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,6 +271,7 @@ pub fn discover(store: &dyn Store, config: &DiscoverConfig) -> Result<DiscoverRe
                     PolicyMode::Strict => UndeclaredTerms::Refused,
                     PolicyMode::Lenient => UndeclaredTerms::Flagged,
                 },
+                violation_policy: config.violation_policy,
             },
             capabilities: ManifestCapabilities {
                 as_of: false,
@@ -246,7 +288,12 @@ fn counts_from(quads: &[Quad]) -> PackCounts {
     let mut classes = HashSet::new();
     let mut properties = HashSet::new();
     let mut nodes: HashSet<Term> = HashSet::new();
+    let mut edges = 0;
     for quad in quads {
+        if is_service_graph(&quad.graph_name) {
+            continue;
+        }
+        edges += 1;
         properties.insert(quad.predicate.clone());
         nodes.insert(quad.subject.clone().into());
         nodes.insert(quad.object.clone());
@@ -258,6 +305,17 @@ fn counts_from(quads: &[Quad]) -> PackCounts {
         classes: classes.len() as u64,
         properties: properties.len() as u64,
         nodes: nodes.len() as u64,
-        edges: quads.len() as u64,
+        edges,
     }
+}
+
+fn is_service_graph(graph: &crate::model::GraphName) -> bool {
+    matches!(
+        graph,
+        crate::model::GraphName::NamedNode(node)
+            if matches!(
+                node.as_str(),
+                "urn:graph:shapes" | "urn:graph:quarantine"
+            )
+    )
 }

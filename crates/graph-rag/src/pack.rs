@@ -13,7 +13,7 @@
 //! Reloading a pack whose digest already binds the default graph is a no-op; a different
 //! digest for that graph is refused before anything is committed.
 
-use crate::discover::Validation;
+use crate::discover::{Validation, ViolationPolicy};
 use crate::model::{GraphName, Literal, NamedNode, Quad, Term};
 use crate::query::now_rfc3339;
 use crate::store::{Commit, Store, StoreError, TransformRequest};
@@ -31,6 +31,9 @@ const TURTLE: &str = "text/turtle";
 // #66: the per-graph pack digest is RDF metadata in the provenance graph.
 const PROVENANCE_GRAPH: &str = "urn:graph:provenance";
 const DEFAULT_GRAPH: &str = "urn:graph:default";
+/// #44/#54: the pack's shapes graph. Entries with manifest `role: shapes` commit here, and the
+/// install/transform validators read only this graph; service reads never expose it.
+pub const SHAPES_GRAPH: &str = "urn:graph:shapes";
 const PROV_DERIVED_FROM: &str = "http://www.w3.org/ns/prov#wasDerivedFrom";
 const PROV_VALUE: &str = "http://www.w3.org/ns/prov#value";
 const PACK_IRI_PREFIX: &str = "urn:graph:pack:";
@@ -166,6 +169,17 @@ struct Verified {
 
 /// Load one pack directory into `store`, committing at most once.
 pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackError> {
+    load_pack_with_policy(dir, store, ViolationPolicy::Fail)
+}
+
+/// Load one pack under an explicit violation policy (#54): `fail` refuses violating packs,
+/// `warn` commits them with violation records, and `quarantine` refuses the install (the rejected
+/// batch is not swapped into a live store).
+pub fn load_pack_with_policy<S: Store>(
+    dir: &Path,
+    store: &S,
+    policy: ViolationPolicy,
+) -> Result<LoadedPack, PackError> {
     let manifest_bytes = fs::read(dir.join("manifest.json")).map_err(|error| {
         PackError::new(
             PackErrorKind::Manifest,
@@ -310,11 +324,12 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
         .iter()
         .flat_map(|quads| quads.iter().cloned())
         .collect();
+    let mut violations = Vec::new();
     let validation = match crate::validation::validate(&shapes, &data) {
         Ok(crate::validation::Report::Unvalidated) => Validation::Unvalidated,
         Ok(crate::validation::Report::Validated) => Validation::Validated,
-        Ok(crate::validation::Report::Violations(violations)) => {
-            let named: Vec<String> = violations
+        Ok(crate::validation::Report::Violations(found)) => {
+            let named: Vec<String> = found
                 .iter()
                 .map(|violation| {
                     format!(
@@ -327,14 +342,34 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
                     )
                 })
                 .collect();
-            return Err(PackError::new(
-                PackErrorKind::Violations,
-                format!(
-                    "refused pack: {} validation violation(s) under the fail policy; {}",
-                    violations.len(),
-                    named.join("; ")
-                ),
-            ));
+            if policy == ViolationPolicy::Warn {
+                // #54: commit the batch and record each violation on the pack activity.
+                violations = found
+                    .iter()
+                    .map(|violation| crate::policy::Violation {
+                        shape: violation.shape.clone(),
+                        detail: format!(
+                            "path <{}>, focus <{}>, value <{}>, component <{}>: {}",
+                            violation.path.as_deref().unwrap_or(""),
+                            violation.focus,
+                            violation.value.as_deref().unwrap_or(""),
+                            violation.component,
+                            violation.message
+                        ),
+                    })
+                    .collect();
+                Validation::Violations
+            } else {
+                return Err(PackError::new(
+                    PackErrorKind::Violations,
+                    format!(
+                        "refused pack under the {} policy: {} validation violation(s); {}",
+                        policy.as_str(),
+                        found.len(),
+                        named.join("; ")
+                    ),
+                ));
+            }
         }
         Err(error) => {
             return Err(PackError::new(
@@ -414,9 +449,16 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
     // One commit, in dependency order, with the #66 digest binding in the same transform.
     let mut quads = Vec::new();
     for from in &order {
-        quads.extend_from_slice(&parsed[*from]);
+        let graph = entry_graph(&verified[*from].entry);
+        quads.extend(parsed[*from].iter().cloned().map(|mut quad| {
+            quad.graph_name = graph.clone();
+            quad
+        }));
     }
     quads.extend(binding_quads(&pack_digest));
+    if !violations.is_empty() {
+        quads.extend(pack_violation_quads(&pack_digest, &violations));
+    }
     let expected_head = store.commit_version()?;
     let commit = store.commit_transform(&TransformRequest {
         add: &quads,
@@ -437,7 +479,7 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
                 .map_err(|error| PackError::new(PackErrorKind::Manifest, error.to_string()))?,
             NamedNode::new(verified[*to].entry.iri.clone())
                 .map_err(|error| PackError::new(PackErrorKind::Manifest, error.to_string()))?,
-            GraphName::DefaultGraph,
+            entry_graph(&verified[*from].entry),
         );
         if !snapshot.contains(&import_quad)? {
             return Err(PackError::new(
@@ -448,8 +490,8 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
                 ),
             ));
         }
-        if let Some(first) = parsed[*to].first()
-            && !snapshot.contains(first)?
+        if let Some(first) = parsed[*to].first().cloned()
+            && !snapshot.contains(&first_with_graph(first, &verified[*to].entry))?
         {
             return Err(PackError::new(
                 PackErrorKind::Verify,
@@ -542,9 +584,55 @@ fn binding_quads(digest: &str) -> [Quad; 7] {
     ]
 }
 
-/// The digest already bound to the default graph in `urn:graph:provenance`, if any. The #66
-/// binding is the digest authority (#76), so the server reads its pack digest here rather than
-/// trusting the install sidecar.
+/// Where an entry's quads live: shapes entries form the shapes graph, everything else is data.
+fn entry_graph(entry: &Entry) -> GraphName {
+    if entry.role.as_deref() == Some("shapes") {
+        GraphName::NamedNode(named(SHAPES_GRAPH))
+    } else {
+        GraphName::DefaultGraph
+    }
+}
+
+fn first_with_graph(mut quad: Quad, entry: &Entry) -> Quad {
+    quad.graph_name = entry_graph(entry);
+    quad
+}
+
+/// #54: warn-policy violation records on the pack activity, in `urn:graph:provenance`.
+fn pack_violation_quads(digest: &str, violations: &[crate::policy::Violation]) -> Vec<Quad> {
+    let activity = named(&format!("{ACTIVITY_IRI_PREFIX}{digest}"));
+    let provenance = GraphName::NamedNode(named(PROVENANCE_GRAPH));
+    let mut quads = Vec::new();
+    for violation in violations {
+        let record = oxrdf::BlankNode::default();
+        let subject = oxrdf::NamedOrBlankNode::BlankNode(record.clone());
+        quads.push(Quad::new(
+            activity.clone(),
+            named("urn:tg:violation"),
+            Term::BlankNode(record),
+            provenance.clone(),
+        ));
+        quads.push(Quad::new(
+            subject.clone(),
+            named(RDF_TYPE),
+            Term::NamedNode(named("urn:tg:Violation")),
+            provenance.clone(),
+        ));
+        quads.push(Quad::new(
+            subject.clone(),
+            named("urn:tg:shape"),
+            Term::Literal(Literal::new_simple_literal(&violation.shape)),
+            provenance.clone(),
+        ));
+        quads.push(Quad::new(
+            subject,
+            named("urn:tg:detail"),
+            Term::Literal(Literal::new_simple_literal(&violation.detail)),
+            provenance.clone(),
+        ));
+    }
+    quads
+}
 pub fn stored_pack_digest<S: Store>(store: &S) -> Result<Option<String>, PackError> {
     let subject = oxrdf::NamedOrBlankNode::NamedNode(named(DEFAULT_GRAPH));
     let provenance = GraphName::NamedNode(named(PROVENANCE_GRAPH));

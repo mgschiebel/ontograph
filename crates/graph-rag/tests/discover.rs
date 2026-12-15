@@ -13,7 +13,7 @@
 use graph_rag::discover::{
     CacheScope, DiscoverConfig, DiscoverManifest, MANIFEST_KEY, ManifestCapabilities, PackCounts,
     PackIdentity, PolicyMode, ResultType, SUPPORTED_VERSIONS, UndeclaredTerms, WritePolicy,
-    discover, Validation, };
+    discover, Validation, ViolationPolicy, };
 use graph_rag::model::{GraphName, NamedNode, Quad};
 use graph_rag::response::PAGE_CAP_BYTES;
 use graph_rag::store::{MemoryStore, Store, TransformRequest};
@@ -42,6 +42,7 @@ fn sample_config() -> DiscoverConfig {
         mode: PolicyMode::Strict,
         refusals: Vec::new(),
         validation: Validation::Unvalidated,
+        violation_policy: ViolationPolicy::Fail,
     }
 }
 

@@ -37,7 +37,7 @@
 //! `structuredContent`, pinned by `tests/mcp_carrier.rs` (#84); the helper below still accepts the
 //! same three historical shapes as `tests/tool_refusals.rs`, for tolerance rather than uncertainty.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, };
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
 use graph_rag::store::{MemoryStore, Store, TransformRequest};
@@ -267,6 +267,7 @@ fn discover_config(digest: &str) -> DiscoverConfig {
         mode: PolicyMode::Strict,
         refusals: Vec::new(),
         validation: Validation::Unvalidated,
+        violation_policy: ViolationPolicy::Fail,
     }
 }
 

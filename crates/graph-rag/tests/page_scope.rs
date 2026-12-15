@@ -31,7 +31,7 @@
 //! `explain`'s path form runs through `ExplainTool`, which shares the server's `PageStore`; the
 //! tool pages the path rather than sending it whole (#75).
 
-use graph_rag::discover::{PolicyMode, WritePolicy};
+use graph_rag::discover::{PolicyMode, WritePolicy, ViolationPolicy, };
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
 use graph_rag::page::{PageConfig, PageStore};
@@ -344,7 +344,7 @@ fn try_dispatch(
     arguments: Value,
 ) -> Result<ToolResponse, String> {
     let store: &(dyn Store + Send + Sync) = store;
-    let registry = service_registry(store, PolicyMode::Lenient, pages, WritePolicy::Disabled);
+    let registry = service_registry(store, PolicyMode::Lenient, pages, WritePolicy::Disabled, ViolationPolicy::Fail);
     let request = ToolRequest {
         tool: tool.to_owned(),
         input: arguments.to_string(),

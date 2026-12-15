@@ -17,7 +17,7 @@
 //! as `tests/tool_dispatch.rs` exercises it. The tool argument shape is the one #51 pins:
 //! `query` takes `{"sparql": "..."}`.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, };
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
 use graph_rag::model::{GraphName, NamedNode, Quad};
 use graph_rag::pack::load_pack;
 use graph_rag::store::{Commit, MemoryStore, Snapshot, Store, StoreError, TransformRequest};
@@ -53,6 +53,7 @@ fn discover_config(digest: &str, mode: PolicyMode) -> DiscoverConfig {
         mode,
         refusals: Vec::new(),
         validation: Validation::Unvalidated,
+        violation_policy: ViolationPolicy::Fail,
     }
 }
 

@@ -48,6 +48,7 @@ const TG_SHAPE: &str = "urn:tg:shape";
 const TG_DETAIL: &str = "urn:tg:detail";
 
 const PROV_GRAPH: &str = "urn:graph:provenance";
+const QUARANTINE_GRAPH: &str = "urn:graph:quarantine";
 const DEFAULT_GRAPH: &str = "urn:graph:default";
 
 /// One transform: the new assertions, the assertions to retract, and those to reinstate.
@@ -124,6 +125,9 @@ pub fn commit_with_trust<S: Store + ?Sized>(
         }
         PolicyOutcome::Allow => Vec::new(),
         PolicyOutcome::Warn(violations) => violations,
+        PolicyOutcome::Quarantine(violations) => {
+            return quarantine(store, transform, violations);
+        }
     };
 
     // Resolve `None` to the current head so the produced version is known when the activity is
@@ -188,6 +192,46 @@ pub fn commit_with_trust<S: Store + ?Sized>(
         version: written.version,
         activity,
         assertions,
+    })
+}
+
+/// #54 quarantine: keep the batch out of target graphs, write it to `urn:graph:quarantine`
+/// with the violations on the transform activity in provenance.
+fn quarantine<S: Store + ?Sized>(
+    store: &S,
+    transform: &Transform<'_>,
+    violations: Vec<Violation>,
+) -> Result<Committed, TransformError> {
+    let head = store.commit_version().map_err(TransformError::Store)?;
+    let base = transform.expected_head.unwrap_or(head);
+    let version = base.saturating_add(1);
+    let activity = format!("urn:activity:{}", mint_ulid());
+
+    let quarantine = GraphName::NamedNode(nn(QUARANTINE_GRAPH));
+    let mut add: Vec<Quad> = transform
+        .assert
+        .iter()
+        .cloned()
+        .map(|mut quad| {
+            quad.graph_name = quarantine.clone();
+            quad
+        })
+        .collect();
+    push_activity(&mut add, &activity, transform, base, version, &violations);
+
+    let request = TransformRequest {
+        add: &add,
+        retract: &[],
+        expected_head: Some(base),
+        transform_id: transform.client_id,
+    };
+    let written = store
+        .commit_transform(&request)
+        .map_err(TransformError::Store)?;
+    Ok(Committed {
+        version: written.version,
+        activity,
+        assertions: Vec::new(),
     })
 }
 

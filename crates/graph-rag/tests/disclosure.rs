@@ -50,8 +50,7 @@
 
 use graph_rag::discover::{
     discover, DiscoverConfig, ManifestCapabilities, ManifestPolicies, PackIdentity, PolicyMode,
-    UndeclaredTerms, Validation, WritePolicy,
-};
+    UndeclaredTerms, Validation, WritePolicy, ViolationPolicy, };
 use graph_rag::install::install_report;
 use graph_rag::model::{GraphName, NamedNode, Quad};
 use graph_rag::pack::load_pack;
@@ -83,6 +82,7 @@ fn config(mode: PolicyMode) -> DiscoverConfig {
         mode,
         refusals: Vec::new(),
         validation: Validation::Unvalidated,
+        violation_policy: ViolationPolicy::Fail,
     }
 }
 
@@ -277,6 +277,7 @@ fn install_report_reports_write_mode_and_capabilities_honestly() {
             mode: PolicyMode::Strict,
             writes: WritePolicy::Disabled,
             undeclared_terms: UndeclaredTerms::Refused,
+            violation_policy: ViolationPolicy::Fail,
         },
         "the install report carries the deployment's policy, including write mode"
     );

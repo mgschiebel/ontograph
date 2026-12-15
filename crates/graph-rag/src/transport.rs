@@ -194,7 +194,7 @@ pub fn serve(
         page_bytes: PAGE_CAP_BYTES,
         ttl_seconds: STATE_HANDLE_TTL_SECONDS,
     }));
-    let registry = tools::service_registry(store, config.mode, &pages, config.writes);
+    let registry = tools::service_registry(store, config.mode, &pages, config.writes, config.violation_policy);
     let mut line = String::new();
     loop {
         line.clear();
@@ -349,6 +349,7 @@ fn manifest_value(manifest: &DiscoverManifest) -> Value {
             "mode": policy_mode(manifest.policies.mode),
             "writes": write_policy(manifest.policies.writes),
             "undeclared_terms": undeclared_terms(manifest.policies.undeclared_terms),
+            "violation_policy": manifest.policies.violation_policy.as_str(),
         },
         "capabilities": {
             "as_of": manifest.capabilities.as_of,
@@ -410,7 +411,7 @@ fn undeclared_terms(terms: UndeclaredTerms) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discover::{PackIdentity, PolicyMode, WritePolicy};
+    use crate::discover::{PackIdentity, PolicyMode, ViolationPolicy, WritePolicy};
     use crate::store::MemoryStore;
     use std::path::Path;
 
@@ -427,6 +428,7 @@ mod tests {
             mode: PolicyMode::Strict,
                     refusals: Vec::new(),
                     validation: Validation::Unvalidated,
+                    violation_policy: ViolationPolicy::Fail,
         };
         let wire = discover_value(&discover::discover(&store, &config).unwrap());
 

@@ -15,7 +15,7 @@ sharing between store directories.
 ```text
 store/                 the directory you pass to every command
   store.redb           the graph and provenance (redb)
-  pack.json            install sidecar: pack id, version, digest, entries, refusals
+  pack.json            install sidecar: pack id, version, digest, entries, refusals, validation, policy
 store.previous         previous snapshot, kept by the last replacement install
 store.installing-<pid> staging directory, only while an install is running
 store.rollback-<pid>   discarded directory, only while a rollback is running
@@ -33,8 +33,14 @@ graph-rag: store backend error: Database already open. Cannot acquire lock.
 ## Install and verify
 
 ```sh
-graph-rag install <store-dir> <pack-dir>
+graph-rag install <store-dir> <pack-dir> [--policy fail|warn|quarantine]
 ```
+
+The optional `--policy` selects the installation's violation policy (default `fail`):
+`fail` refuses a violating batch, `warn` installs it and records the violations, and
+`quarantine` refuses the install (the rejected batch is not swapped into a live store). The
+policy is persisted in `pack.json` and reported by `server/discover` as
+`policies.violation_policy`.
 
 The install runs the loader against a **fresh** staging store: verify every payload pin, map
 imports to entries or refusals, parse, then one commit. Only a successful load is swapped into
@@ -51,8 +57,8 @@ Report fields:
 | `counts.classes` | Distinct `rdf:type` objects in the store. |
 | `counts.properties` | Distinct predicates. |
 | `counts.nodes` | Distinct subjects and objects. |
-| `counts.edges` | Stored quads, including provenance and pack-binding quads. |
-| `validation` | `unvalidated` or `validated`. `validated` means the pack carried `role: shapes` entries and the batch produced zero violations under the supported SHACL subset; `unvalidated` means no shapes were checked. A shape triple alone is not a result. |
+| `counts.edges` | Stored data quads, including provenance and pack-binding quads; the shapes and quarantine service graphs are not counted. |
+| `validation` | `unvalidated`, `validated` or `violations`. `validated` means shapes were checked and the batch had zero violations; `violations` means it was checked and a `warn` install committed it with violation records. `unvalidated` means no shapes were checked. A shape triple alone is not a result. |
 | `refusals` | The pack's declared `{iri, reason}` import exclusions, echoed. These are expected skips, not install errors. |
 | `manifest.verified` | Metadata fields every entry supplied and the loader could check: `origin`, `license`, `publisherVersion`, `role`. |
 | `manifest.accepted_unverified` | Metadata accepted without verification, `[{entry, field, reason}]`: an absent field, an unknown licence id, or an undocumented role. Not an install failure. |
@@ -66,8 +72,15 @@ sentinels, not pack names — do not display them as a pack identity. Source:
 [discover](../reference/discover.md#pack-identity).
 
 **"Unvalidated" is not "invalid".** It means no shapes were supplied or checked. Shapes ride in
-entries with manifest `role: shapes` and are enforced at install under the supported SHACL subset;
-a violating batch is refused. See [validation](../guides/validation.md).
+entries with manifest `role: shapes` and are enforced at install and on every transform under the
+supported SHACL subset; see [validation](../guides/validation.md). A `warn` install of a violating
+batch reports `validation: violations` and records the violations on the pack activity.
+
+**Quarantine keeps rejected data, not a clean audit log.** A transform under `quarantine` writes
+zero quads to target graphs and keeps the batch plus its violations in `urn:graph:quarantine`.
+Default reads never see that graph, and the bounded query subset has no `GRAPH` clause, so today
+there is no query path to read it back. Retention and PII handling are the operator's
+responsibility.
 
 **Reinstalling the same pack is safe.** A store whose sidecar digest equals the pack's manifest
 digest re-runs the loader against the live store; every pin is verified again and nothing is

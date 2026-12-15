@@ -44,7 +44,7 @@ the exact wording and punctuation are not pinned by the contract. Read the serve
 | `trace`/`explain` given no direction or both | pass exactly one of `from`/`to` (or `iri`/`from`) |
 | `transform` while writes are disabled | `writes are disabled for this deployment` |
 | `transform` carrying an `approval` field | `approval is not a transform field; assert approval as its own dated assertion` |
-| Unsupported transform policy | `unsupported policy "...": use "fail" or "warn"` |
+| Unsupported transform policy | `unsupported policy "...": use "fail", "warn" or "quarantine"` |
 | Unsupported extraction trust | `unsupported extraction trust "...": use "curated" or "machine-extracted"` |
 | Transform rejected by policy | the recorded violations, zero state committed |
 | Duplicate transform id | `duplicate transform id <id>: replay rejected without effects` |

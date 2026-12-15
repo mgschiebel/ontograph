@@ -74,7 +74,7 @@
 //! }
 //! ```
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, };
+use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
 use graph_rag::oauth::{
     AuthConfig, AuthError, ResourceServer, StaticBearer, TokenClaims, TokenVerifier,
 };
@@ -329,6 +329,7 @@ fn local_stdio_requires_no_mcp_auth() {
         mode: PolicyMode::Strict,
             refusals: Vec::new(),
             validation: Validation::Unvalidated,
+            violation_policy: ViolationPolicy::Fail,
     };
     let request = json!({
         "jsonrpc": "2.0",

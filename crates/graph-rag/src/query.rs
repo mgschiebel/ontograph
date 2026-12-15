@@ -51,6 +51,9 @@ const PROV_STARTED: &str = "http://www.w3.org/ns/prov#startedAtTime";
 const PROVENANCE_GRAPH: &str = "urn:graph:provenance";
 const DEFAULT_GRAPH: &str = "urn:graph:default";
 const PACK_IRI_PREFIX: &str = "urn:graph:pack:";
+/// #44/#54: service graphs are bookkeeping, never data a default read sees.
+const SHAPES_GRAPH: &str = "urn:graph:shapes";
+const QUARANTINE_GRAPH: &str = "urn:graph:quarantine";
 
 // #32 owns the validity vocabulary; the `urn:tg:` spike terms are the interim stand-ins.
 const TG_VALID_FROM: &str = "urn:tg:validFrom";
@@ -562,7 +565,7 @@ pub(crate) fn execute_dyn(
 
     let data: Vec<Quad> = all
         .into_iter()
-        .filter(|quad| quad.graph_name != provenance_graph)
+        .filter(|quad| !is_service_graph(quad))
         .filter(|quad| !managed.contains(quad) || current.contains(quad))
         .collect();
 
@@ -661,7 +664,7 @@ pub(crate) fn declarations(quads: &[Quad]) -> Declarations {
     let mut classes = HashSet::new();
     let mut properties = HashSet::new();
     for quad in quads {
-        if quad.graph_name == graph_name(PROVENANCE_GRAPH) || quad.predicate.as_str() != RDF_TYPE {
+        if is_service_graph(quad) || quad.predicate.as_str() != RDF_TYPE {
             continue;
         }
         let Term::NamedNode(kind) = &quad.object else {
@@ -1581,6 +1584,17 @@ fn node_from_term(term: &Term) -> Option<oxrdf::NamedOrBlankNode> {
 
 fn graph_name(iri: &str) -> GraphName {
     GraphName::NamedNode(named(iri))
+}
+
+pub(crate) fn is_service_graph(quad: &Quad) -> bool {
+    matches!(
+        &quad.graph_name,
+        GraphName::NamedNode(graph)
+            if matches!(
+                graph.as_str(),
+                PROVENANCE_GRAPH | SHAPES_GRAPH | QUARANTINE_GRAPH
+            )
+    )
 }
 
 fn named(iri: &str) -> NamedNode {

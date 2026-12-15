@@ -13,7 +13,7 @@ use crate::describe::term_text;
 use crate::model::{GraphName, NamedNode, Quad, Term};
 use crate::query::{
     AssertionStatus, Declarations, QueryError, QueryErrorKind, citation_for, declarations,
-    managed_quads, now_rfc3339, store_error,
+    is_service_graph, managed_quads, now_rfc3339, store_error,
 };
 use crate::response::{Citation, Completeness, Status, ToolResponse};
 use crate::store::Store;
@@ -112,7 +112,7 @@ pub fn trace(
     let declared = declarations(&all);
     let data: Vec<Quad> = all
         .into_iter()
-        .filter(|quad| quad.graph_name != provenance_graph)
+        .filter(|quad| !is_service_graph(quad))
         .filter(|quad| !managed.contains(quad) || asserted.contains(quad))
         .collect();
 
