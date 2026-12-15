@@ -310,19 +310,20 @@ pub fn load_pack_with_policy<S: Store>(
         parsed.push(quads);
     }
 
-    // #44: shapes ride in entries whose manifest role is `shapes`. Validate the exact batch that
-    // is about to be committed, shapes quads included, before anything is committed; unsupported
-    // shapes and violations under the fail policy are refusals, so no store ever sees a batch it
-    // did not check.
+    // #44: shapes ride in entries whose manifest role is `shapes`. They commit to
+    // `urn:graph:shapes`, which is configuration, not data: validate the data entries against
+    // the shapes graph before anything is committed.
     let shapes: Vec<Quad> = verified
         .iter()
         .zip(&parsed)
         .filter(|(payload, _)| payload.entry.role.as_deref() == Some("shapes"))
         .flat_map(|(_, quads)| quads.iter().cloned())
         .collect();
-    let data: Vec<Quad> = parsed
+    let data: Vec<Quad> = verified
         .iter()
-        .flat_map(|quads| quads.iter().cloned())
+        .zip(&parsed)
+        .filter(|(payload, _)| payload.entry.role.as_deref() != Some("shapes"))
+        .flat_map(|(_, quads)| quads.iter().cloned())
         .collect();
     let mut violations = Vec::new();
     let validation = match crate::validation::validate(&shapes, &data) {

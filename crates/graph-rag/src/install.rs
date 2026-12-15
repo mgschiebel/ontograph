@@ -135,13 +135,21 @@ pub fn install_with_policy(
         && let Some(existing) = stored_record(store_dir)
     {
         if existing.digest == record.digest {
+            if existing.violation_policy != record.violation_policy {
+                return Err(format!(
+                    "refused policy change from {} to {} on an existing install: a policy change \
+                     needs a fresh install, not an idempotent reinstall",
+                    existing.violation_policy.as_str(),
+                    record.violation_policy.as_str()
+                )
+                .into());
+            }
             // Idempotent: the loader still verifies every pin, then sees the same binding and
             // commits nothing. It still validates, so a sidecar from before #44 learns the state.
             let store = RedbStore::open(store_dir)?;
             let loaded = load_pack_with_policy(pack_dir, &store, record.violation_policy)?;
             let mut existing = existing;
             existing.validation = loaded.validation;
-            existing.violation_policy = record.violation_policy;
             fs::write(
                 store_dir.join(RECORD_FILE),
                 serde_json::to_vec_pretty(&existing)?,

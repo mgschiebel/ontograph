@@ -2,7 +2,7 @@
 //! transform commits. The effective violation policy decides whether the batch is rejected
 //! (`fail`), committed with records (`warn`) or diverted to `urn:graph:quarantine`.
 
-use crate::discover::{PolicyMode, ViolationPolicy};
+use crate::discover::{PolicyMode, Validation, ViolationPolicy};
 use crate::model::{GraphName, Quad, Term};
 use crate::pack::SHAPES_GRAPH;
 use crate::query::{self, now_rfc3339};
@@ -48,6 +48,7 @@ pub struct PolicyChecks<'a> {
     mode: PolicyMode,
     installation: ViolationPolicy,
     requested: ViolationPolicy,
+    validation: Validation,
 }
 
 impl<'a> PolicyChecks<'a> {
@@ -56,12 +57,14 @@ impl<'a> PolicyChecks<'a> {
         mode: PolicyMode,
         installation: ViolationPolicy,
         requested: ViolationPolicy,
+        validation: Validation,
     ) -> Self {
         Self {
             store,
             mode,
             installation,
             requested,
+            validation,
         }
     }
 }
@@ -83,6 +86,13 @@ impl PolicyHook for PolicyChecks<'_> {
             .filter(|quad| is_graph(quad, SHAPES_GRAPH))
             .cloned()
             .collect();
+        if shapes.is_empty() && self.validation != Validation::Unvalidated {
+            // The installation says shapes were checked; an empty shapes graph means the
+            // configuration is gone. Never fall through to an unchecked commit.
+            return PolicyOutcome::Fault(
+                "the installation reports shapes but urn:graph:shapes is empty".to_owned(),
+            );
+        }
         let mut shape_failure = false;
         if !shapes.is_empty() {
             let mut data = match current_data(self.store, &quads) {

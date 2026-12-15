@@ -40,7 +40,9 @@ The optional `--policy` selects the installation's violation policy (default `fa
 `fail` refuses a violating batch, `warn` installs it and records the violations, and
 `quarantine` refuses the install (the rejected batch is not swapped into a live store). The
 policy is persisted in `pack.json` and reported by `server/discover` as
-`policies.violation_policy`.
+`policies.violation_policy`. A policy change needs a fresh install: an idempotent reinstall with a
+different `--policy` is refused, so a `fail` floor is never imposed silently on data a `warn`
+install already accepted.
 
 The install runs the loader against a **fresh** staging store: verify every payload pin, map
 imports to entries or refusals, parse, then one commit. Only a successful load is swapped into
@@ -78,7 +80,9 @@ batch reports `validation: violations` and records the violations on the pack ac
 
 **Quarantine keeps rejected data, not a clean audit log.** A transform under `quarantine` writes
 zero quads to target graphs and keeps the batch plus its violations in `urn:graph:quarantine`.
-Default reads never see that graph, and the bounded query subset has no `GRAPH` clause, so today
+A quarantine transform cannot carry `retract` or `reinstate`: a change it did not apply would
+otherwise be recorded as if it had, so such a request is refused with zero state. Default reads
+never see the quarantine graph, and the bounded query subset has no `GRAPH` clause, so today
 there is no query path to read it back. Retention and PII handling are the operator's
 responsibility.
 

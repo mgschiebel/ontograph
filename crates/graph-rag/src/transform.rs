@@ -126,6 +126,14 @@ pub fn commit_with_trust<S: Store + ?Sized>(
         PolicyOutcome::Allow => Vec::new(),
         PolicyOutcome::Warn(violations) => violations,
         PolicyOutcome::Quarantine(violations) => {
+            if !transform.retract.is_empty() || !transform.reinstate.is_empty() {
+                return Err(TransformError::Rejected(vec![Violation {
+                    shape: "quarantine-retraction".into(),
+                    detail: "a retraction or reinstatement cannot be quarantined: the batch \
+                             would claim a change it did not apply; request fail or warn"
+                        .into(),
+                }]));
+            }
             return quarantine(store, transform, violations);
         }
     };

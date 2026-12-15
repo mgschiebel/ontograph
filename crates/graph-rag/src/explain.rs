@@ -71,12 +71,10 @@ pub fn explain(
 /// Whether any data graph mentions `iri` as a subject or object.
 fn has_entity(store: &dyn Store, iri: &str) -> Result<bool, QueryError> {
     let node = Term::NamedNode(named(iri));
-    let provenance =
-        GraphName::NamedNode(NamedNode::new(PROVENANCE_GRAPH).expect("static IRI is absolute"));
     let snapshot = store.snapshot().map_err(store_error)?;
     let quads = snapshot.quads().map_err(store_error)?;
     Ok(quads.iter().any(|quad| {
-        quad.graph_name != provenance
+        !crate::query::is_service_graph(quad)
             && (Term::from(quad.subject.clone()) == node || quad.object == node)
     }))
 }

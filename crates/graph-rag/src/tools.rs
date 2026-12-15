@@ -3,7 +3,7 @@
 //! a transport can answer `tools/call` without knowing about any of those modules (ticket #70).
 
 use crate::describe;
-use crate::discover::{PolicyMode, ViolationPolicy, WritePolicy};
+use crate::discover::{PolicyMode, Validation, ViolationPolicy, WritePolicy};
 use crate::explain;
 use crate::model::{GraphName, Literal, NamedNode, Quad, Term};
 use crate::page::{PageError, PageStore};
@@ -69,6 +69,7 @@ pub fn service_registry<'a>(
     pages: &'a Mutex<PageStore>,
     writes: WritePolicy,
     violation_policy: ViolationPolicy,
+    validation: Validation,
 ) -> ToolRegistry<'a> {
     let mut registry = ToolRegistry::new();
     registry.register(QueryTool { store, mode, pages });
@@ -80,6 +81,7 @@ pub fn service_registry<'a>(
         mode,
         writes,
         violation_policy,
+        validation,
     });
     registry
 }
@@ -286,6 +288,7 @@ struct TransformTool<'a> {
     mode: PolicyMode,
     writes: WritePolicy,
     violation_policy: ViolationPolicy,
+    validation: Validation,
 }
 
 #[derive(serde::Deserialize)]
@@ -392,6 +395,23 @@ impl ToolHandler for TransformTool<'_> {
             .iter()
             .map(assertion_quad)
             .collect::<Result<_, _>>()?;
+        for graph in arguments
+            .assert
+            .iter()
+            .filter_map(|assertion| assertion.graph.as_deref())
+        {
+            if matches!(
+                graph,
+                "urn:graph:shapes" | "urn:graph:quarantine" | "urn:graph:provenance"
+            ) {
+                return Ok(refusal(
+                    Some(&format!(
+                        "graph <{graph}> is service structure and cannot be a transform target"
+                    )),
+                    Vec::new(),
+                ));
+            }
+        }
         validate_iri(&arguments.actor)?;
         for iri in arguments.retract.iter().chain(arguments.reinstate.iter()) {
             validate_iri(iri)?;
@@ -411,7 +431,13 @@ impl ToolHandler for TransformTool<'_> {
             retract: &retract,
             reinstate: &reinstate,
         };
-        let hook = PolicyChecks::new(self.store, self.mode, self.violation_policy, requested);
+        let hook = PolicyChecks::new(
+            self.store,
+            self.mode,
+            self.violation_policy,
+            requested,
+            self.validation,
+        );
         match transform::commit_with_trust(self.store, &hook, &transform, trust) {
             Ok(_) => Ok(write_response()),
             Err(TransformError::Rejected(violations)) => Ok(refusal(

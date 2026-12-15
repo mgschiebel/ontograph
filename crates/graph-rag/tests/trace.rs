@@ -430,7 +430,7 @@ fn fresh_pages() -> Mutex<PageStore> {
 /// refusal must be a result (with a hint), never a protocol fault (§3.4, #70).
 fn dispatch_trace(store: &MemoryStore, pages: &Mutex<PageStore>, arguments: Value) -> Value {
     let store: &(dyn Store + Send + Sync) = store;
-    let registry = service_registry(store, PolicyMode::Lenient, pages, WritePolicy::Disabled, ViolationPolicy::Fail);
+    let registry = service_registry(store, PolicyMode::Lenient, pages, WritePolicy::Disabled, ViolationPolicy::Fail, Validation::Unvalidated);
     let request = ToolRequest {
         tool: "trace".to_owned(),
         input: arguments.to_string(),

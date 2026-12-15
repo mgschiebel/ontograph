@@ -1257,3 +1257,135 @@ fn the_shapes_graph_is_not_a_default_read() {
         "urn:graph:shapes is service structure, not data: {result}"
     );
 }
+
+#[test]
+fn a_quarantine_transform_cannot_claim_a_retraction_it_did_not_apply() {
+    let (store, digest) = loaded_store();
+    add_story_shape(&store);
+    let config = config_with_policy(&digest, ViolationPolicy::Quarantine);
+    let baseline = state(&store);
+    let head = store.commit_version().expect("head");
+    let mut arguments = declared_batch("t54-quarantine-retract", head, "quarantine");
+    arguments["retract"] = json!(["urn:assertion:00000000000000000000000000"]);
+
+    let replies = serve_frames(&store, &config, &[tools_call(1, "transform", arguments)]);
+    assert_refused(
+        &replies[0],
+        "quarantine cannot hold a retraction: the change would not be applied",
+    );
+    assert_eq!(state(&store), baseline, "the refusal leaves zero state");
+}
+
+#[test]
+fn a_transform_cannot_target_a_service_graph() {
+    let (store, digest) = loaded_store();
+    let config = discover_config(&digest, WritePolicy::Enabled, PolicyMode::Strict);
+    let baseline = state(&store);
+    let head = store.commit_version().expect("head");
+    let mut arguments = transform_arguments(
+        "t54-service-graph",
+        head,
+        json!([assertion(BATCH_SUBJECT, BATCH_PREDICATE, BATCH_OBJECT)]),
+    );
+    arguments["assert"][0]["graph"] = json!("urn:graph:shapes");
+
+    let replies = serve_frames(&store, &config, &[tools_call(1, "transform", arguments)]);
+    assert_refused(&replies[0], "service graphs are not transform targets");
+    assert_eq!(state(&store), baseline, "the refusal leaves zero state");
+}
+
+#[test]
+fn a_missing_shapes_graph_fails_closed_when_the_install_reports_shapes() {
+    let (store, digest) = loaded_store();
+    let config = DiscoverConfig {
+        validation: Validation::Validated,
+        ..discover_config(&digest, WritePolicy::Enabled, PolicyMode::Strict)
+    };
+    let head = store.commit_version().expect("head");
+
+    let replies = serve_frames(
+        &store,
+        &config,
+        &[tools_call(
+            1,
+            "transform",
+            declared_batch("t54-missing-shapes", head, "warn"),
+        )],
+    );
+    assert!(
+        replies[0].get("error").is_some(),
+        "a reported-validated install with no shapes graph is a fault, not a silent commit: {}",
+        replies[0]
+    );
+}
+
+#[test]
+fn a_warn_installation_still_rejects_when_the_request_is_fail() {
+    let (store, digest) = loaded_store();
+    add_story_shape(&store);
+    let config = config_with_policy(&digest, ViolationPolicy::Warn);
+    let baseline = state(&store);
+    let head = store.commit_version().expect("head");
+
+    let replies = serve_frames(
+        &store,
+        &config,
+        &[tools_call(
+            1,
+            "transform",
+            declared_batch("t54-warn-fail", head, "fail"),
+        )],
+    );
+    assert_refused(
+        &replies[0],
+        "a fail request rejects even under a warn install",
+    );
+    assert_eq!(state(&store), baseline);
+}
+
+#[test]
+fn a_quarantine_installation_permits_a_warn_request() {
+    let (store, digest) = loaded_store();
+    add_story_shape(&store);
+    let config = config_with_policy(&digest, ViolationPolicy::Quarantine);
+    let head = store.commit_version().expect("head");
+
+    let replies = serve_frames(
+        &store,
+        &config,
+        &[tools_call(
+            1,
+            "transform",
+            declared_batch("t54-quarantine-warn", head, "warn"),
+        )],
+    );
+    assert_eq!(tool_envelope(&replies[0])["status"], "ok");
+    let quads = store.snapshot().expect("snapshot").quads().expect("quads");
+    assert!(
+        has_data_quad(&quads),
+        "a warn request commits to the target graph"
+    );
+    assert!(!has_quarantine_quad(&quads), "nothing is quarantined");
+}
+
+#[test]
+fn discover_keeps_the_installation_policy_after_a_transform_request() {
+    let (store, digest) = loaded_store();
+    let config = config_with_policy(&digest, ViolationPolicy::Warn);
+    let head = store.commit_version().expect("head");
+
+    let replies = serve_frames(
+        &store,
+        &config,
+        &[
+            tools_call(1, "transform", declared_batch("t54-discover", head, "fail")),
+            request(2, "server/discover", json!({})),
+        ],
+    );
+    assert_eq!(tool_envelope(&replies[0])["status"], "ok");
+    let discovered = &replies[1]["result"]["_meta"]["graph-rag/manifest"];
+    assert_eq!(
+        discovered["policies"]["violation_policy"], "warn",
+        "discover reports the installation policy, not the last request: {discovered}"
+    );
+}

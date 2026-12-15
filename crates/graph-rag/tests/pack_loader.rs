@@ -14,8 +14,8 @@
 
 mod support;
 
-use graph_rag::model::{Literal, NamedNode, Quad, Term};
-use graph_rag::pack::{LoadedPack, PackError, PackErrorKind, load_pack};
+use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
+use graph_rag::pack::{LoadedPack, PackError, PackErrorKind, load_pack, load_pack_with_policy};
 use graph_rag::store::{MemoryStore, RedbStore, Store};
 use serde_json::json;
 use std::fs;
@@ -1041,9 +1041,10 @@ fn malformed_manifest_metadata_is_refused_with_nothing_committed() {
 }
 
 #[test]
-fn a_fact_hidden_in_a_shapes_payload_is_still_validated() {
-    // The committed batch is exactly what is validated: a fact in the shapes payload cannot
-    // escape validation by riding along with the shapes graph.
+fn a_fact_in_a_shapes_payload_is_configuration_not_data() {
+    // The shapes graph is not a data graph: a fact riding with the shapes does not become a
+    // validated (or queryable) data fact. It stays in urn:graph:shapes, which no default read
+    // exposes.
     let shapes =
         format!("{SHAPES_TTL}\n@prefix fx: <https://pack.example/ns#> .\nfx:gamma a fx:Thing .\n");
     let pack = build_pack(
@@ -1054,13 +1055,28 @@ fn a_fact_hidden_in_a_shapes_payload_is_still_validated() {
         &[],
     );
     let store = memory();
-    let error = load_err(pack.dir(), &store);
-    assert_eq!(error.kind(), PackErrorKind::Violations);
-    assert!(
-        error.to_string().contains("gamma"),
-        "the violation names the hidden fact: {error}"
+    let loaded = load_ok(pack.dir(), &store);
+    assert_eq!(
+        loaded.validation,
+        graph_rag::discover::Validation::Validated,
+        "the data entries validate; the shapes payload is configuration"
     );
-    assert_nothing_committed(&store);
+    let shapes_graph = GraphName::NamedNode(NamedNode::new("urn:graph:shapes").unwrap());
+    let gamma = NamedNode::new("https://pack.example/ns#gamma").unwrap();
+    let quads = quads(&store);
+    assert!(
+        quads
+            .iter()
+            .any(|quad| quad.graph_name == shapes_graph && quad.subject == gamma.clone().into()),
+        "the shapes payload is committed to urn:graph:shapes"
+    );
+    assert!(
+        !quads
+            .iter()
+            .any(|quad| quad.graph_name == GraphName::DefaultGraph
+                && quad.subject == gamma.clone().into()),
+        "no shape-payload fact leaks into the data graph"
+    );
 }
 
 #[test]
@@ -1130,4 +1146,37 @@ fx:d a fx:Thing .
         "a violation past the first three is named: {message}"
     );
     assert_nothing_committed(&store);
+}
+
+#[test]
+fn a_warn_load_records_each_violation_on_the_pack_activity() {
+    let pack = build_pack(
+        &[
+            Entry::turtle(ONTOLOGY, "a.ttl", A_TTL),
+            Entry::shapes(SHAPES, "shapes.ttl", SHAPES_TTL),
+        ],
+        &[],
+    );
+    let store = memory();
+    let loaded = load_pack_with_policy(
+        pack.dir(),
+        &store,
+        graph_rag::discover::ViolationPolicy::Warn,
+    )
+    .expect("a warn load commits the violating pack");
+    assert_eq!(
+        loaded.validation,
+        graph_rag::discover::Validation::Violations
+    );
+    let activity = format!("urn:activity:pack:{}", loaded.pack_digest);
+    let provenance = GraphName::NamedNode(NamedNode::new("urn:graph:provenance").unwrap());
+    let quads = quads(&store);
+    assert!(
+        quads.iter().any(|quad| {
+            quad.graph_name == provenance
+                && quad.predicate.as_str() == "urn:tg:violation"
+                && quad.subject == NamedNode::new(&activity).unwrap().into()
+        }),
+        "the violation is attached to the pack activity"
+    );
 }

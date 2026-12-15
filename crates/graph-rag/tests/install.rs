@@ -1014,3 +1014,27 @@ fn discover_reports_the_default_violation_policy() {
     let manifest = discover_manifest(&mut client);
     assert_eq!(manifest["policies"]["violation_policy"], "fail");
 }
+
+#[test]
+fn an_idempotent_reinstall_cannot_change_the_policy() {
+    let temp = TempDir::new("policy-change");
+    let store = temp.path().join("store");
+    let pack = pack_with_shapes(temp.path(), violating_shapes());
+    let first = install_with_policy(&store, &pack, "warn");
+    assert_success(&first, "graph-rag install --policy warn");
+
+    let second = install_with_policy(&store, &pack, "fail");
+    assert!(
+        !second.status.success(),
+        "a stricter policy change on an existing install is refused"
+    );
+    assert!(
+        stderr_text(&second).contains("policy change"),
+        "the refusal names the policy change: {}",
+        stderr_text(&second)
+    );
+
+    let mut client = spawn_server(&store);
+    let manifest = discover_manifest(&mut client);
+    assert_eq!(manifest["policies"]["violation_policy"], "warn");
+}

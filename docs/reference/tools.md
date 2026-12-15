@@ -74,7 +74,7 @@ Opt-in write. Disabled by default; when disabled the call returns a `refused` re
 | `actor` | string (IRI) | The assertor; required. |
 | `client_id` | string | Client-supplied idempotency key. |
 | `expected_head` | integer, optional | CAS base; omitted means the current head. |
-| `policy` | string | `"fail"` rejects the whole transform; `"warn"` commits and records the violation; `"quarantine"` commits the batch to `urn:graph:quarantine` and no target graph. The installation floor bounds the request; the effective policy is recorded. |
+| `policy` | string | `"fail"` rejects the whole transform; `"warn"` commits and records the violation; `"quarantine"` commits the batch to `urn:graph:quarantine` and no target graph, and refuses a request carrying `retract`/`reinstate`. The installation floor bounds the request; the effective policy is recorded. |
 | `at` | string (`xsd:dateTime`) | Activity `prov:startedAtTime`. |
 | `valid_from` | string (`xsd:dateTime`) | Truth interval start. |
 | `valid_to` | string (`xsd:dateTime`), optional | Truth interval end; absent means open-ended. |

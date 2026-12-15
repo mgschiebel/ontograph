@@ -194,7 +194,7 @@ pub fn serve(
         page_bytes: PAGE_CAP_BYTES,
         ttl_seconds: STATE_HANDLE_TTL_SECONDS,
     }));
-    let registry = tools::service_registry(store, config.mode, &pages, config.writes, config.violation_policy);
+    let registry = tools::service_registry(store, config.mode, &pages, config.writes, config.violation_policy, config.validation);
     let mut line = String::new();
     loop {
         line.clear();
