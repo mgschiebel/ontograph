@@ -36,7 +36,7 @@
 //! code, a report/JSON field, or a `tools/call` answer.
 
 use graph_rag::transport::StdioClient;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::fs;
@@ -59,10 +59,8 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(name: &str) -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "graph-rag-t64-{name}-{}-{n}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("graph-rag-t64-{name}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("temp dir");
         Self(dir)
@@ -188,7 +186,11 @@ fn install_report(output: &Output) -> Value {
 fn section<'a>(report: &'a Value, key: &str) -> &'a Value {
     report
         .get(key)
-        .or_else(|| report.get("manifest").and_then(|manifest| manifest.get(key)))
+        .or_else(|| {
+            report
+                .get("manifest")
+                .and_then(|manifest| manifest.get(key))
+        })
         .unwrap_or_else(|| panic!("install report has no `{key}`: {report}"))
 }
 
@@ -246,7 +248,11 @@ fn query(client: &mut StdioClient, sparql: &str) -> Value {
             json!({"name": "query", "arguments": {"sparql": sparql}}),
         )
         .unwrap_or_else(|error| panic!("tools/call query: {error}"));
-    tool_envelope(&reply.result.unwrap_or_else(|| panic!("query returned no result")))
+    tool_envelope(
+        &reply
+            .result
+            .unwrap_or_else(|| panic!("query returned no result")),
+    )
 }
 
 /// The §3.3 envelope, whether the server returns it directly, as `structuredContent`, or as the
@@ -285,8 +291,7 @@ fn fact_texts(envelope: &Value) -> String {
 }
 
 /// `fx:story-1`'s one outgoing `fx:satisfies` edge; each pack words the object differently.
-const SATISFIES_QUERY: &str =
-    "PREFIX fx: <https://graph-rag.example/t37/pack#>\nSELECT ?o WHERE { fx:story-1 fx:satisfies ?o }";
+const SATISFIES_QUERY: &str = "PREFIX fx: <https://graph-rag.example/t37/pack#>\nSELECT ?o WHERE { fx:story-1 fx:satisfies ?o }";
 
 fn assert_answers_with(client: &mut StdioClient, digest: &str, object_local: &str) {
     let envelope = query(client, SATISFIES_QUERY);
@@ -435,7 +440,9 @@ fn install_loads_the_fixture_pack_and_prints_a_machine_readable_report() {
         "the report names the pack id: {pack}"
     );
     assert!(
-        pack["version"].as_str().is_some_and(|version| !version.is_empty()),
+        pack["version"]
+            .as_str()
+            .is_some_and(|version| !version.is_empty()),
         "the report names the pack version: {pack}"
     );
     assert_eq!(
@@ -507,7 +514,11 @@ fn install_report_keeps_an_unknown_licence_id_as_a_caveat() {
         serde_json::from_slice(&fs::read(&manifest_path).expect("fixture manifest"))
             .expect("manifest JSON");
     manifest["entries"][0]["license"]["id"] = json!("proprietary-local");
-    fs::write(&manifest_path, serde_json::to_vec(&manifest).expect("bytes")).expect("rewrite");
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec(&manifest).expect("bytes"),
+    )
+    .expect("rewrite");
 
     let output = install(&store, &pack);
     assert_success(&output, "graph-rag install with an unknown licence id");
@@ -516,13 +527,13 @@ fn install_report_keeps_an_unknown_licence_id_as_a_caveat() {
         .as_array()
         .unwrap_or_else(|| panic!("accepted_unverified is a list: {report}"));
     assert!(
-        unverified
-            .iter()
-            .any(|item| item["field"] == "license"
-                && item["entry"].as_str().is_some_and(|iri| iri.contains("ontology.ttl"))
-                && item["reason"]
-                    .as_str()
-                    .is_some_and(|reason| reason.contains("proprietary-local"))),
+        unverified.iter().any(|item| item["field"] == "license"
+            && item["entry"]
+                .as_str()
+                .is_some_and(|iri| iri.contains("ontology.ttl"))
+            && item["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("proprietary-local"))),
         "the unknown licence id is a caveat naming the id: {unverified:?}"
     );
 }
@@ -585,7 +596,10 @@ fn a_violating_install_is_refused_and_leaves_no_store() {
         "the refusal names the violations: {}",
         stderr_text(&output)
     );
-    assert!(!store.exists(), "a refused install swaps nothing into place");
+    assert!(
+        !store.exists(),
+        "a refused install swaps nothing into place"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -744,7 +758,10 @@ fn rollback_restores_the_previous_pack_after_a_second_install() {
     let first_counts = section(&install_report(&first), "counts").clone();
 
     let (second_dir, second_digest) = second_pack(temp.path());
-    assert_ne!(first_digest, second_digest, "the second pack is a new digest");
+    assert_ne!(
+        first_digest, second_digest,
+        "the second pack is a new digest"
+    );
     let second = install(&store, &second_dir);
     assert_success(&second, "second install of a different pack");
     let second_report = install_report(&second);
@@ -872,4 +889,52 @@ fn try_discover(store: &Path) -> Option<Value> {
         .discover()
         .ok()
         .map(|discovered| discovered["_meta"][MANIFEST_KEY].clone())
+}
+
+#[test]
+fn validation_is_not_read_from_a_sidecar_that_does_not_match_the_binding() {
+    let temp = TempDir::new("stale-validation");
+    let store = temp.path().join("store");
+    let output = install(&store, &fixture_pack());
+    assert_success(&output, "graph-rag install");
+
+    let record_path = store.join("pack.json");
+    let mut record: Value =
+        serde_json::from_slice(&fs::read(&record_path).expect("pack record")).expect("JSON");
+    record["digest"] = json!("sha256:not-the-binding");
+    record["validation"] = json!("validated");
+    fs::write(
+        &record_path,
+        serde_json::to_vec_pretty(&record).expect("bytes"),
+    )
+    .expect("rewrite");
+
+    let mut client = spawn_server(&store);
+    let manifest = discover_manifest(&mut client);
+    assert_eq!(
+        manifest["validation"], "unvalidated",
+        "a sidecar for different bytes cannot claim this graph was validated: {manifest}"
+    );
+
+    let stale = temp.path().join("stale-store");
+    fs::create_dir_all(&stale).expect("stale store");
+    fs::write(
+        stale.join("pack.json"),
+        serde_json::to_vec(&json!({
+            "id": "leftover",
+            "version": "1",
+            "digest": "sha256:leftover",
+            "entries": [],
+            "refusals": [],
+            "validation": "validated"
+        }))
+        .expect("bytes"),
+    )
+    .expect("stale sidecar");
+    let mut client = spawn_server(&stale);
+    let manifest = discover_manifest(&mut client);
+    assert_eq!(
+        manifest["validation"], "unvalidated",
+        "a sidecar with no binding behind it cannot claim validation: {manifest}"
+    );
 }

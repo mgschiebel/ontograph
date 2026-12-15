@@ -89,6 +89,7 @@ pub fn report_json(report: &InstallReport) -> Value {
         "validation": match report.validation {
             Validation::Unvalidated => "unvalidated",
             Validation::Validated => "validated",
+            Validation::Violations => "violations",
         },
         "manifest": report.manifest,
         "refusals": report.refusals,

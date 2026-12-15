@@ -127,6 +127,9 @@ enum NodeKind {
 
 /// Validate `data` against `shapes`.
 ///
+/// The caller scopes the batch to one graph: graph names on `data` are ignored (v1 has one
+/// default data graph; attach sets add boundaries in #86).
+///
 /// # Errors
 /// The shapes graph uses a malformed or unsupported construct; the caller must refuse the batch.
 pub fn validate(shapes: &[Quad], data: &[Quad]) -> Result<Report, ShapeError> {
@@ -148,6 +151,10 @@ pub fn validate(shapes: &[Quad], data: &[Quad]) -> Result<Report, ShapeError> {
         .map(|(subject, predicate, object)| (subject, predicate, object))
         .collect();
     let registry = compile(&triples)?;
+    if !registry.values().any(|shape| !shape.targets.is_empty()) {
+        // Shapes without any target are not a validation pass; a bare shape triple is no result.
+        return Ok(Report::Unvalidated);
+    }
     let data = Data::new(data);
     let mut violations = Vec::new();
     for shape in registry.values() {
@@ -222,6 +229,22 @@ fn compile(triples: &[(&Term, &Term, &Term)]) -> Result<BTreeMap<String, Shape>,
     let mut registry = BTreeMap::new();
     for (id, term) in subjects {
         registry.insert(id.clone(), compile_shape(&term, triples)?);
+    }
+    // A property shape must be reachable: `sh:property` names a shape with one predicate path.
+    for shape in registry.values() {
+        for property in &shape.properties {
+            if let Some(target) = registry.get(property)
+                && target.path.is_none()
+            {
+                return Err(ShapeError {
+                    shape: display(&shape.term),
+                    detail: format!(
+                        "sh:property references <{}>, which has no sh:path",
+                        display(&target.term)
+                    ),
+                });
+            }
+        }
     }
     reject_cycles(&registry)?;
     Ok(registry)
@@ -305,15 +328,16 @@ fn compile_shape(term: &Term, triples: &[(&Term, &Term, &Term)]) -> Result<Shape
             "sh:datatype",
         )?));
     }
-    if let Some(value) = single("class")? {
+    if let Some(value) = single("nodeKind")? {
+        constraints.push(Constraint::NodeKind(node_kind(value, &shape_name)?));
+    }
+    // SHACL Core allows more than one sh:class on a shape; every one must hold.
+    for value in values("class") {
         constraints.push(Constraint::Class(iri_value(
             value,
             &shape_name,
             "sh:class",
         )?));
-    }
-    if let Some(value) = single("nodeKind")? {
-        constraints.push(Constraint::NodeKind(node_kind(value, &shape_name)?));
     }
     if let Some(value) = single("minCount")? {
         if path.is_none() {
@@ -398,12 +422,7 @@ fn compile_shape(term: &Term, triples: &[(&Term, &Term, &Term)]) -> Result<Shape
             }
         }
     };
-    if single("ignoredProperties")?.is_some() && closed.is_none() {
-        return Err(ShapeError {
-            shape: shape_name,
-            detail: "sh:ignoredProperties is only meaningful with sh:closed true".to_owned(),
-        });
-    }
+    // sh:ignoredProperties is valid without sh:closed true; Core only reads it with a closed shape.
 
     Ok(Shape {
         term: term.clone(),
@@ -472,13 +491,13 @@ fn validate_node(
                 allowed.insert(path);
             }
         }
-        for (predicate, _) in data.outgoing(focus) {
+        for (predicate, object) in data.outgoing(focus) {
             if !allowed.contains(predicate) {
                 out.push(Violation {
                     shape: display(&shape.term),
-                    path: None,
+                    path: Some(predicate.clone()),
                     focus: display(focus),
-                    value: Some(predicate.clone()),
+                    value: Some(display(object)),
                     component: format!("{SHACL_NS}closed"),
                     severity: shape.severity.clone(),
                     message: format!(
@@ -612,15 +631,22 @@ fn check_value_constraints(
             }
             Constraint::Pattern(pattern) => {
                 for value in values {
-                    let Term::Literal(literal) = value else {
-                        push(
-                            Some(value),
-                            "pattern",
-                            "sh:pattern applies to literals; value is not a literal".to_owned(),
-                        );
-                        continue;
+                    let text = match value {
+                        Term::NamedNode(iri) => iri.as_str(),
+                        Term::Literal(literal) => literal.value(),
+                        // SHACL applies sh:pattern to literals and IRIs via their string form;
+                        // a blank node has none and violates.
+                        Term::BlankNode(_) => {
+                            push(
+                                Some(value),
+                                "pattern",
+                                "sh:pattern applies to literals and IRIs; value is a blank node"
+                                    .to_owned(),
+                            );
+                            continue;
+                        }
                     };
-                    if !pattern.is_match(literal.value()) {
+                    if !pattern.is_match(text) {
                         push(
                             Some(value),
                             "pattern",
@@ -658,9 +684,18 @@ impl Data {
         let mut subject_terms = HashMap::new();
         let mut types: HashMap<String, HashSet<String>> = HashMap::new();
         let mut superclasses: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut seen = HashSet::new();
         for quad in quads {
             let subject_term: Term = quad.subject.clone().into();
             let subject = term_key(&subject_term);
+            // RDF value nodes are a set: duplicate triples must not inflate counts.
+            if !seen.insert((
+                subject.clone(),
+                quad.predicate.as_str().to_owned(),
+                term_key(&quad.object),
+            )) {
+                continue;
+            }
             subject_terms.insert(subject.clone(), subject_term.clone());
             outgoing
                 .entry(subject.clone())
@@ -845,9 +880,9 @@ fn boolean(value: &Term, shape: &str) -> Result<bool, ShapeError> {
     match value {
         Term::Literal(literal)
             if literal.datatype().as_str() == XSD_BOOLEAN
-                && matches!(literal.value(), "true" | "false") =>
+                && matches!(literal.value(), "true" | "false" | "1" | "0") =>
         {
-            Ok(literal.value() == "true")
+            Ok(matches!(literal.value(), "true" | "1"))
         }
         other => Err(ShapeError {
             shape: shape.to_owned(),

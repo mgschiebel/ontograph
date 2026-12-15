@@ -25,9 +25,7 @@ const DISCOVER_TTL_MS: u64 = 60_000;
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 
 /// Whether the graph has actually been checked against SHACL shapes (service spec §4.4).
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Validation {
     /// Nothing has validated the graph, so it must be disclosed as unchecked.
@@ -36,6 +34,9 @@ pub enum Validation {
     /// A validation pass produced a result for this graph: shapes were supplied and the batch
     /// produced zero violations (#44). Presence of a shape triple alone is not a result.
     Validated,
+    /// Shapes were supplied and violations were committed under the warn/quarantine policy
+    /// (#54). The state is readable from a sidecar today; nothing produces it before #54.
+    Violations,
 }
 
 /// Pack identity derived at call time (#76): the #66 binding supplies the digest, the install

@@ -412,13 +412,13 @@ run. With no shapes, the service runs **unvalidated and says so** in the install
 project (pure Rust, same `oxrdf` term model), is the chosen engine. Supported constraints:
 `sh:targetClass`, `sh:targetNode`, `sh:property`, `sh:path` (predicate paths),
 `sh:datatype`, `sh:class`, `sh:nodeKind`, `sh:minCount`, `sh:maxCount`, `sh:pattern`, `sh:in`,
-`sh:closed`, `sh:severity`. **SHACL-SPARQL constraints are deferred** (no code execution inside
-validation) and **SHACL 1.2 / SHACL-DS are deferred** (Working Drafts; 1.2 still validates one
-data graph against one shapes graph). If the crate breaches the poisoned-build or T1 purity gate,
-the fallback is the same documented subset implemented in service code — not a larger engine.
-The implemented subset uses Rust `regex` for `sh:pattern` (no backreferences or XSD character
-classes) and predicate paths only; v1 validates the single default data graph, and graph boundaries
-arrive with attach sets (#86).
+`sh:closed`, `sh:ignoredProperties`, `sh:severity`. **SHACL-SPARQL constraints are deferred** (no
+code execution inside validation) and **SHACL 1.2 / SHACL-DS are deferred** (Working Drafts; 1.2
+still validates one data graph against one shapes graph). If the crate breaches the poisoned-build
+or T1 purity gate, the fallback is the same documented subset implemented in service code — not a
+larger engine. The implemented subset uses Rust `regex` for `sh:pattern` (no backreferences or XSD
+character classes) and predicate paths only; v1 validates the single default data graph, and graph
+boundaries arrive with attach sets (#86).
 
 **Dataset scope.** Validation is per graph: each data graph is validated against the pack's shapes
 graph, with targets resolved inside that data graph. There is no dataset merge and no non-standard

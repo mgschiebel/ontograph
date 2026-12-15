@@ -1039,3 +1039,65 @@ fn malformed_manifest_metadata_is_refused_with_nothing_committed() {
     );
     assert_nothing_committed(&store);
 }
+
+#[test]
+fn a_fact_hidden_in_a_shapes_payload_is_still_validated() {
+    // The committed batch is exactly what is validated: a fact in the shapes payload cannot
+    // escape validation by riding along with the shapes graph.
+    let shapes =
+        format!("{SHAPES_TTL}\n@prefix fx: <https://pack.example/ns#> .\nfx:gamma a fx:Thing .\n");
+    let pack = build_pack(
+        &[
+            Entry::turtle(DEPENDENCY, "b.ttl", B_TTL),
+            Entry::shapes(SHAPES, "shapes.ttl", &shapes),
+        ],
+        &[],
+    );
+    let store = memory();
+    let error = load_err(pack.dir(), &store);
+    assert_eq!(error.kind(), PackErrorKind::Violations);
+    assert!(
+        error.to_string().contains("gamma"),
+        "the violation names the hidden fact: {error}"
+    );
+    assert_nothing_committed(&store);
+}
+
+#[test]
+fn shapes_with_no_target_are_unvalidated() {
+    let shapes = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix fx: <https://pack.example/ns#> .
+fx:ThingShape a sh:NodeShape .
+"#;
+    let pack = build_pack(
+        &[
+            Entry::turtle(DEPENDENCY, "b.ttl", B_TTL),
+            Entry::shapes(SHAPES, "shapes.ttl", shapes),
+        ],
+        &[],
+    );
+    let loaded = load_ok(pack.dir(), &memory());
+    assert_eq!(
+        loaded.validation,
+        graph_rag::discover::Validation::Unvalidated,
+        "a bare shape triple is not a validation result"
+    );
+}
+
+#[test]
+fn shape_triples_in_a_non_shapes_entry_are_data_not_shapes() {
+    let shapes_as_data = format!("{A_TTL}\n{SHAPES_TTL}");
+    let pack = build_pack(
+        &[
+            Entry::turtle(ONTOLOGY, "a.ttl", &shapes_as_data),
+            Entry::turtle(DEPENDENCY, "b.ttl", A_TTL),
+        ],
+        &[],
+    );
+    let loaded = load_ok(pack.dir(), &memory());
+    assert_eq!(
+        loaded.validation,
+        graph_rag::discover::Validation::Unvalidated,
+        "without role: shapes, SHACL triples are ordinary data"
+    );
+}

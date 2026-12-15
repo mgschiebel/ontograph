@@ -368,6 +368,7 @@ fn validation(validation: Validation) -> &'static str {
     match validation {
         Validation::Unvalidated => "unvalidated",
         Validation::Validated => "validated",
+        Validation::Violations => "violations",
     }
 }
 

@@ -102,9 +102,10 @@ fn config_for(
 ) -> Result<DiscoverConfig, Box<dyn std::error::Error>> {
     let binding = pack::stored_pack_digest(store)?.map(|hex| format!("sha256:{hex}"));
     let record = install::stored_record(path);
-    let record_validation = record
-        .as_ref()
-        .map_or(Validation::Unvalidated, |record| record.validation);
+    let record_validation = match (&binding, &record) {
+        (Some(binding), Some(record)) if record.digest == *binding => record.validation,
+        _ => Validation::Unvalidated,
+    };
     let refusals = record.as_ref().map(|record| record.refusals.clone()).unwrap_or_default();
     let pack = match (binding, record) {
         (Some(binding), Some(record)) if record.digest != binding => PackIdentity {

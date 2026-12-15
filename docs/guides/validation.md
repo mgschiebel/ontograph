@@ -1,7 +1,7 @@
 # Validation: what is enforced today
 
 This page states the service's validation surface as it exists in code, and the parts that are
-**not built**. It is deliberately plain: an installer must not infer a SHACL engine, a quarantine
+**not built**. It is deliberately plain: an installer must not infer a SHACL feature, a quarantine
 state or a violation policy the service does not have. Sources: `docs/spec/service-spec.md` §4.4,
 `GLOSSARY.md`, and the code named per row. The served tools are listed in
 [tools.md](../reference/tools.md); the `urn:tg:` record and violation terms are in

@@ -2,10 +2,11 @@
 
 An **ontology** — a *schema* in colloquial use — is the classes, properties and optional shape
 documents that describe a domain, written as RDF declarations in Turtle and supplied per
-installation. Shapes can be supplied for an external validator, but the service does not run one
-(see [validation.md](validation.md)). Nothing about an ontology ships with the service. It is not a
-JSON-LD document, a database schema or a metamodel; it is vocabulary plus the statements that use
-it. Sources: `GLOSSARY.md` *Ontology*, *Vocabulary*; spec §§2.1–2.2.
+installation. Shapes in a `role: shapes` entry are enforced at install under the supported SHACL
+subset (see [validation.md](validation.md)); shapes outside that subset, or in an ordinary data
+entry, are not. Nothing about an ontology ships with the service. It is not a JSON-LD document, a
+database schema or a metamodel; it is vocabulary plus the statements that use it. Sources:
+`GLOSSARY.md` *Ontology*, *Vocabulary*; spec §§2.1–2.2.
 
 Read [the vocabulary reference](../reference/vocabulary.md) for the frozen/living/minted split
 and [the graph model](../reference/graph-model.md) for assertions and citations. This guide does
@@ -184,6 +185,6 @@ and must not be presented as one. Source: ADR-0004; spec §§2.2–2.3.
 | Using a term in a strict query without the declaration above | whole query refused; the term is named and nothing is evaluated |
 | Inventing a confidence score | the service has no confidence field and never ranks by one; carry uncertainty as extraction trust and validity |
 | Deleting or editing a pack statement | pack data is immutable within its digest; a correction is a new pack digest (and, for the same graph, a migration, not an install) |
-| Assuming a SHACL engine | SHACL triples load as data, `validate` is not served, and the install is disclosed as `unvalidated` (#44) |
+| Assuming a SHACL feature beyond the subset | SHACL triples in a `role: shapes` entry are enforced at install (subset in [validation](validation.md)); SHACL-SPARQL and non-predicate paths refuse the install. A shapes file without that role is ordinary data. | #44 |
 | Fetching a vocabulary at query time | refused or impossible: imports resolve only to pack entries/refusals and there is no loader network path |
 | Minting lookalike RDFS/OWL/SKOS terms | they are not the frozen terms, and strict mode will treat each as undeclared until you declare it |

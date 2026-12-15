@@ -241,7 +241,8 @@ fn closed_rejects_unlisted_predicates_and_honours_ignored_properties() {
     let found = violations(validate(&shapes, &failing).expect("supported shapes validate"));
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].component, format!("{SH}closed"));
-    assert_eq!(found[0].value.as_deref(), Some("https://example.org/extra"));
+    assert_eq!(found[0].path.as_deref(), Some("https://example.org/extra"));
+    assert_eq!(found[0].value.as_deref(), Some("\"surprise\""));
 }
 
 #[test]
@@ -402,10 +403,10 @@ fn a_property_cycle_is_refused_at_validation_time() {
         r#"
         @prefix sh: <http://www.w3.org/ns/shacl#> .
         @prefix ex: <https://example.org/> .
-        ex:A a sh:NodeShape ;
+        ex:A sh:path ex:link ;
             sh:targetClass ex:Thing ;
             sh:property ex:B .
-        ex:B sh:path ex:link ;
+        ex:B sh:path ex:other ;
             sh:property ex:A .
         "#,
     );
@@ -469,4 +470,219 @@ fn string_datatypes_and_language_tags_are_compared_exactly() {
         validate(&shapes, &typed).expect("supported shapes validate"),
         Report::Validated
     );
+}
+
+#[test]
+fn pattern_matches_iris_by_their_string_form() {
+    let shapes = turtle(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/> .
+        ex:Shape a sh:NodeShape ;
+            sh:targetClass ex:Thing ;
+            sh:property [ sh:path ex:code ; sh:pattern "^https://example.org/codes/" ] .
+        "#,
+    );
+    let passing = turtle(
+        r#"
+        @prefix ex: <https://example.org/> .
+        ex:thing a ex:Thing ; ex:code <https://example.org/codes/1> .
+        "#,
+    );
+    assert_eq!(
+        validate(&shapes, &passing).expect("supported shapes validate"),
+        Report::Validated,
+        "sh:pattern applies to an IRI's string form, so a conforming IRI must pass"
+    );
+    let failing = turtle(
+        r#"
+        @prefix ex: <https://example.org/> .
+        ex:thing a ex:Thing ; ex:code ex:other .
+        "#,
+    );
+    assert_eq!(
+        violations(validate(&shapes, &failing).expect("supported shapes validate")).len(),
+        1
+    );
+}
+
+#[test]
+fn a_property_reference_without_path_is_refused_not_inert() {
+    let shapes = format!(
+        r#"
+        @prefix sh: <{SH}> .
+        @prefix ex: <https://example.org/> .
+        ex:Shape a sh:NodeShape ;
+            sh:targetClass ex:Thing ;
+            sh:property ex:NotAPropertyShape .
+        ex:NotAPropertyShape sh:datatype <{XSD_STRING}> .
+        "#
+    );
+    let error =
+        validate(&turtle(&shapes), &[]).expect_err("a pathless property shape is malformed");
+    assert!(error.to_string().contains("no sh:path"), "{error}");
+}
+
+#[test]
+fn shapes_with_no_target_are_unvalidated_not_a_pass() {
+    let shapes = format!(
+        r#"
+        @prefix sh: <{SH}> .
+        @prefix ex: <https://example.org/> .
+        ex:Shape a sh:NodeShape ;
+            sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+        "#
+    );
+    let data = turtle(
+        r#"
+        @prefix ex: <https://example.org/> .
+        ex:thing a ex:Thing .
+        "#,
+    );
+    assert_eq!(
+        validate(&turtle(&shapes), &data).expect("a valid but inert shape graph is not an error"),
+        Report::Unvalidated,
+        "no shape has a target, so nothing was checked; this is not a pass"
+    );
+
+    let bare = turtle(&format!(
+        r#"
+        @prefix sh: <{SH}> .
+        @prefix ex: <https://example.org/> .
+        ex:Shape a sh:NodeShape .
+        "#
+    ));
+    assert_eq!(
+        validate(&bare, &data).expect("a bare shape triple is not an error"),
+        Report::Unvalidated
+    );
+}
+
+#[test]
+fn duplicate_triples_do_not_inflate_value_counts() {
+    let shapes = turtle(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/> .
+        ex:Shape a sh:NodeShape ;
+            sh:targetClass ex:Thing ;
+            sh:property [ sh:path ex:tag ; sh:maxCount 1 ] .
+        "#,
+    );
+    let one = turtle(
+        r#"
+        @prefix ex: <https://example.org/> .
+        ex:thing a ex:Thing ; ex:tag "a" .
+        "#,
+    );
+    let mut twice = one.clone();
+    twice.extend(one.clone());
+    assert_eq!(
+        validate(&shapes, &twice).expect("supported shapes validate"),
+        Report::Validated,
+        "RDF value nodes are a set; a repeated triple is one value"
+    );
+}
+
+#[test]
+fn target_class_includes_instances_of_a_subclass() {
+    let shapes = turtle(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/> .
+        ex:PersonShape a sh:NodeShape ;
+            sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+        "#,
+    );
+    let data = turtle(
+        r#"
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        @prefix ex: <https://example.org/> .
+        ex:Employee rdfs:subClassOf ex:Person .
+        ex:bob a ex:Employee .
+        "#,
+    );
+    let found = violations(validate(&shapes, &data).expect("supported shapes validate"));
+    assert_eq!(
+        found.len(),
+        1,
+        "the subclass instance is a focus node: {found:?}"
+    );
+    assert_eq!(found[0].focus, "https://example.org/bob");
+}
+
+#[test]
+fn a_literal_path_is_refused() {
+    let shapes = turtle(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/> .
+        ex:Shape a sh:NodeShape ;
+            sh:targetClass ex:Thing ;
+            sh:property [ sh:path "not an IRI" ; sh:minCount 1 ] .
+        "#,
+    );
+    let error = validate(&shapes, &[]).expect_err("only predicate paths are supported");
+    assert!(error.to_string().contains("predicate paths"), "{error}");
+}
+
+#[test]
+fn multiple_class_constraints_must_all_hold() {
+    let shapes = turtle(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix ex: <https://example.org/> .
+        ex:Shape a sh:NodeShape ;
+            sh:targetClass ex:Thing ;
+            sh:property [ sh:path ex:part ; sh:class ex:Widget ; sh:class ex:Stocked ] .
+        "#,
+    );
+    let only_one = turtle(
+        r#"
+        @prefix ex: <https://example.org/> .
+        ex:thing a ex:Thing ; ex:part ex:w .
+        ex:w a ex:Widget .
+        "#,
+    );
+    let found = violations(validate(&shapes, &only_one).expect("supported shapes validate"));
+    assert_eq!(found.len(), 1, "every sh:class must hold: {found:?}");
+    assert_eq!(found[0].component, format!("{SH}class"));
+
+    let both = turtle(
+        r#"
+        @prefix ex: <https://example.org/> .
+        ex:thing a ex:Thing ; ex:part ex:w .
+        ex:w a ex:Widget, ex:Stocked .
+        "#,
+    );
+    assert_eq!(
+        validate(&shapes, &both).expect("supported shapes validate"),
+        Report::Validated
+    );
+}
+
+#[test]
+fn closed_accepts_the_numeric_boolean_form() {
+    let shapes = turtle(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        @prefix ex: <https://example.org/> .
+        ex:Shape a sh:NodeShape ;
+            sh:targetClass ex:Person ;
+            sh:closed "1"^^xsd:boolean ;
+            sh:ignoredProperties ( rdf:type ) .
+        "#,
+    );
+    let data = turtle(
+        r#"
+        @prefix ex: <https://example.org/> .
+        ex:alice a ex:Person ; ex:extra "x" .
+        "#,
+    );
+    let found = violations(validate(&shapes, &data).expect("supported shapes validate"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].component, format!("{SH}closed"));
 }

@@ -296,20 +296,19 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
         parsed.push(quads);
     }
 
-    // #44: shapes ride in entries whose manifest role is `shapes`. Validate the rest of the
-    // batch before anything is committed; unsupported shapes and violations under the fail
-    // policy are refusals, so no store ever sees a shape triple it did not check.
+    // #44: shapes ride in entries whose manifest role is `shapes`. Validate the exact batch that
+    // is about to be committed, shapes quads included, before anything is committed; unsupported
+    // shapes and violations under the fail policy are refusals, so no store ever sees a batch it
+    // did not check.
     let shapes: Vec<Quad> = verified
         .iter()
         .zip(&parsed)
         .filter(|(payload, _)| payload.entry.role.as_deref() == Some("shapes"))
         .flat_map(|(_, quads)| quads.iter().cloned())
         .collect();
-    let data: Vec<Quad> = verified
+    let data: Vec<Quad> = parsed
         .iter()
-        .zip(&parsed)
-        .filter(|(payload, _)| payload.entry.role.as_deref() != Some("shapes"))
-        .flat_map(|(_, quads)| quads.iter().cloned())
+        .flat_map(|quads| quads.iter().cloned())
         .collect();
     let validation = match crate::validation::validate(&shapes, &data) {
         Ok(crate::validation::Report::Unvalidated) => Validation::Unvalidated,
@@ -317,7 +316,6 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
         Ok(crate::validation::Report::Violations(violations)) => {
             let named: Vec<String> = violations
                 .iter()
-                .take(3)
                 .map(|violation| {
                     format!(
                         "shape <{}>, path <{}>, focus <{}>, value <{}>, component <{}>",

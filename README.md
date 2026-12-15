@@ -26,7 +26,9 @@ Expected stdout — one JSON report (one line on the wire, wrapped here):
 ```
 
 `pack.digest` is the SHA-256 of `manifest.json`; `counts` is the installed graph;
-`validation` stays `unvalidated` because no SHACL pass exists.
+`validation` is `unvalidated` because this pack has no `role: shapes` entry. Add one and the
+install validates the batch against the supported SHACL subset before the single commit; a passing
+batch is `validated`, a violating batch is refused.
 
 ### 2. Discover, then ask
 
