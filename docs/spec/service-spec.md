@@ -446,13 +446,19 @@ value and constraint component.
 `policies.violation_policy`; the default is `fail`. A transform carries a requested `policy`
 bounded by the installation: a `fail` installation cannot be relaxed, `warn` permits `fail` or
 `warn`, and `quarantine` permits any. The **effective** policy is recorded on the transform
-activity; `discover` reports the installation policy, not the last request's.
+activity; `discover` reports the installation policy, not the last request's. Changing the policy
+on an existing install is refused: a policy change needs a fresh install, so a `fail` floor is
+never imposed silently on data a `warn` install already accepted.
 
 | Policy | Transform behaviour | Install behaviour |
 |---|---|---|
 | `fail` | Reject the whole transform; zero state, violation records included. | Refuse the install; the live store is untouched. |
 | `warn` | Commit the batch and record the violations in `urn:graph:provenance`; `validation: violations`. | Install and record violations; `validation: violations`. |
 | `quarantine` | Commit **zero quads to the target graphs**; write the rejected batch and its violations to `urn:graph:quarantine`, readable only by explicit graph scope and never by a default read. | Refuse the install and report the violations; no store is swapped. |
+
+A `quarantine` transform cannot carry a retraction or reinstatement: the batch would otherwise be
+recorded as having applied a change it never applied, so such a request is refused with zero
+state.
 
 Quarantine holds rejected data, so the retention and PII implications are documented; it is not a
 data-loss-free audit log by default. `urn:graph:quarantine` is a service graph name, not a minted
