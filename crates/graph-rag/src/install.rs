@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// Sidecar in the store directory: the pack identity the #66 binding does not carry.
@@ -127,6 +128,9 @@ pub fn install_with_policy(
     pack_dir: &Path,
     policy: ViolationPolicy,
 ) -> Result<InstallReport, Box<dyn std::error::Error>> {
+    // A live coordinator holds the redb handle and the pre-swap sidecar; stop it before the
+    // store directory is replaced (install idempotence and rollback both swap or rewrite it).
+    crate::coordinator::stop(store_dir)?;
     let (mut record, manifest_digest) = read_manifest(pack_dir)?;
     record.violation_policy = policy;
     let config = config_for(&record);
@@ -196,6 +200,7 @@ pub fn install_with_policy(
 /// # Errors
 /// No previous snapshot, or the swap failed.
 pub fn rollback(store_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    crate::coordinator::stop(store_dir)?;
     let previous = sibling(store_dir, ".previous")?;
     if !previous.exists() {
         return Err(format!("no previous snapshot at {}", previous.display()).into());
@@ -248,6 +253,9 @@ fn stage_and_swap(
         staging.join(RECORD_FILE),
         serde_json::to_vec_pretty(&record)?,
     )?;
+
+    // §10.2: the store directory is 0700; filesystem permissions are the access boundary.
+    fs::set_permissions(staging, fs::Permissions::from_mode(0o700))?;
 
     let previous = sibling(store_dir, ".previous")?;
     if store_dir.exists() {
@@ -347,4 +355,66 @@ fn sha256_hex(bytes: &[u8]) -> String {
         hex.push_str(&format!("{byte:02x}"));
     }
     hex
+}
+
+/// The runtime discover config for a store: the #66 binding is the digest authority, the sidecar
+/// supplies id/version, policy and validation, and a mismatch publishes reserved sentinels.
+///
+/// # Errors
+/// A store read failure or an unreadable pack binding.
+pub fn runtime_config(store: &dyn Store, store_dir: &Path) -> Result<DiscoverConfig, StoreError> {
+    let binding = crate::pack::stored_pack_digest(store)
+        .map_err(|error| StoreError::Backend(error.to_string()))?
+        .map(|hex| format!("sha256:{hex}"));
+    let record = stored_record(store_dir);
+    let matched =
+        matches!((&binding, &record), (Some(binding), Some(record)) if record.digest == *binding);
+    let validation = if matched {
+        record
+            .as_ref()
+            .map_or(Validation::Unvalidated, |record| record.validation)
+    } else {
+        Validation::Unvalidated
+    };
+    let violation_policy = if matched {
+        record
+            .as_ref()
+            .map_or(ViolationPolicy::Fail, |record| record.violation_policy)
+    } else {
+        ViolationPolicy::Fail
+    };
+    let refusals = record
+        .as_ref()
+        .map(|record| record.refusals.clone())
+        .unwrap_or_default();
+    let pack = match (binding, record) {
+        (Some(binding), Some(record)) if record.digest != binding => PackIdentity {
+            id: "mismatch".to_owned(),
+            version: "mismatch".to_owned(),
+            digest: "sha256:mismatch".to_owned(),
+        },
+        (Some(binding), record) => PackIdentity {
+            id: record
+                .as_ref()
+                .map_or_else(|| "unconfigured".to_owned(), |record| record.id.clone()),
+            version: record.as_ref().map_or_else(
+                || "unconfigured".to_owned(),
+                |record| record.version.clone(),
+            ),
+            digest: binding,
+        },
+        (None, _) => PackIdentity {
+            id: "unconfigured".to_owned(),
+            version: "unconfigured".to_owned(),
+            digest: "sha256:unconfigured".to_owned(),
+        },
+    };
+    Ok(DiscoverConfig {
+        pack,
+        writes: WritePolicy::Disabled,
+        mode: PolicyMode::Strict,
+        refusals,
+        validation,
+        violation_policy,
+    })
 }

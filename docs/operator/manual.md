@@ -24,11 +24,17 @@ store.rollback-<pid>   discarded directory, only while a rollback is running
 The service never fetches anything at query time. Pack payloads were pinned, verified and loaded
 offline at install; the graph is the artefact after that.
 
-A second server on the same store fails to start — redb holds a file lock:
+A second server on the same store does not fail for the stdio transport: `graph-rag <store-dir>`
+is a shim that joins the store's one coordinator, starting it lazily if needed. A direct
+`--http` listener still fails on the redb lock while a coordinator owns the store:
 
 ```text
 graph-rag: store backend error: Database already open. Cannot acquire lock.
 ```
+
+Install and rollback stop the coordinator before swapping the store directory, so a later shim
+starts a fresh coordinator on the new snapshot. The coordinator idles out after its last client
+and removes its socket.
 
 ## Install and verify
 

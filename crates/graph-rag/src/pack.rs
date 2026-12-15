@@ -634,7 +634,7 @@ fn pack_violation_quads(digest: &str, violations: &[crate::policy::Violation]) -
     }
     quads
 }
-pub fn stored_pack_digest<S: Store>(store: &S) -> Result<Option<String>, PackError> {
+pub fn stored_pack_digest(store: &dyn Store) -> Result<Option<String>, PackError> {
     let subject = oxrdf::NamedOrBlankNode::NamedNode(named(DEFAULT_GRAPH));
     let provenance = GraphName::NamedNode(named(PROVENANCE_GRAPH));
     let mut digest: Option<String> = None;

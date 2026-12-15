@@ -187,20 +187,45 @@ fn parse_reply(line: &str) -> Result<RpcReply, String> {
 pub fn serve(
     store: &(dyn Store + Send + Sync),
     config: &DiscoverConfig,
-    mut reader: impl BufRead,
-    mut writer: impl Write,
+    reader: impl BufRead,
+    writer: impl Write,
 ) -> std::io::Result<()> {
     let pages = Mutex::new(PageStore::new(PageConfig {
         page_bytes: PAGE_CAP_BYTES,
         ttl_seconds: STATE_HANDLE_TTL_SECONDS,
     }));
-    let registry = tools::service_registry(store, config.mode, &pages, config.writes, config.violation_policy, config.validation);
+    serve_with_pages(store, config, &pages, usize::MAX, reader, writer)
+}
+
+/// Serve one stream against shared page state: what the coordinator uses so a handle minted on
+/// one connection can be followed on another (§3.4). `max_requests` caps one connection.
+pub fn serve_with_pages(
+    store: &(dyn Store + Send + Sync),
+    config: &DiscoverConfig,
+    pages: &Mutex<PageStore>,
+    max_requests: usize,
+    mut reader: impl BufRead,
+    mut writer: impl Write,
+) -> std::io::Result<()> {
+    let registry = tools::service_registry(
+        store,
+        config.mode,
+        pages,
+        config.writes,
+        config.violation_policy,
+        config.validation,
+    );
     let mut line = String::new();
+    let mut served = 0usize;
     loop {
+        if served >= max_requests {
+            return Ok(());
+        }
         line.clear();
         if reader.read_line(&mut line)? == 0 {
             return Ok(());
         }
+        served += 1;
         let reply = match serde_json::from_str::<Value>(line.trim_end()) {
             Ok(value) => handle_request(store, config, &registry, &value),
             Err(error) => Some(error_reply(
@@ -295,7 +320,10 @@ fn tool_result_carrier(mut envelope: Value) -> Value {
     let object = envelope
         .as_object_mut()
         .expect("a ToolResponse serializes to a JSON object");
-    object.insert("content".to_owned(), json!([{"type": "text", "text": text}]));
+    object.insert(
+        "content".to_owned(),
+        json!([{"type": "text", "text": text}]),
+    );
     object.insert("structuredContent".to_owned(), structured);
     envelope
 }
@@ -426,9 +454,9 @@ mod tests {
             },
             writes: WritePolicy::Disabled,
             mode: PolicyMode::Strict,
-                    refusals: Vec::new(),
-                    validation: Validation::Unvalidated,
-                    violation_policy: ViolationPolicy::Fail,
+            refusals: Vec::new(),
+            validation: Validation::Unvalidated,
+            violation_policy: ViolationPolicy::Fail,
         };
         let wire = discover_value(&discover::discover(&store, &config).unwrap());
 

@@ -3,11 +3,10 @@
 //! operator passes `--http <address>`. `install` builds a fresh store and swaps it into place;
 //! `rollback` restores the snapshot kept beside it.
 
-use graph_rag::discover::{
-    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
-};
+use graph_rag::coordinator;
+use graph_rag::discover::ViolationPolicy;
 use graph_rag::store::{RedbStore, Store};
-use graph_rag::{http, install, pack, transport};
+use graph_rag::{http, install};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
@@ -32,7 +31,9 @@ fn main() -> ExitCode {
             match args.next() {
                 None => {}
                 Some(flag) if flag == "--policy" => {
-                    let Some(value) = args.next().and_then(|value| value.to_str().map(str::to_owned))
+                    let Some(value) = args
+                        .next()
+                        .and_then(|value| value.to_str().map(str::to_owned))
                     else {
                         eprintln!("{USAGE}");
                         return ExitCode::from(2);
@@ -64,6 +65,13 @@ fn main() -> ExitCode {
                     },
                 ),
             )
+        }
+        Some("__coordinator") => {
+            let (Some(store), None) = (args.next(), args.next()) else {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            };
+            finish(coordinator::daemon(Path::new(&store)))
         }
         Some("rollback") => {
             let (Some(store), None) = (args.next(), args.next()) else {
@@ -107,10 +115,10 @@ fn finish(result: Result<(), Box<dyn std::error::Error>>) -> ExitCode {
 }
 
 fn run_server(path: &Path, address: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
-    let store = RedbStore::open(path)?;
-    let config = config_for(&store, path)?;
     match address {
         Some(address) => {
+            let store = RedbStore::open(path)?;
+            let config = install::runtime_config(&store, path)?;
             // No TLS and no auth yet: bind loopback only so the listener cannot be exposed.
             let parsed: SocketAddr = address
                 .parse()
@@ -119,57 +127,9 @@ fn run_server(path: &Path, address: Option<&str>) -> Result<(), Box<dyn std::err
                 return Err(format!("--http address {address} is not loopback").into());
             }
             http::serve(&store, &config, address)?;
+            Ok(())
         }
-        None => transport::serve(&store, &config, std::io::stdin().lock(), std::io::stdout())?,
+        // stdio goes through the per-store coordinator; the shim is stateless.
+        None => coordinator::shim(path),
     }
-    Ok(())
-}
-
-/// The installed pack's identity: the #66 binding is the digest authority, the sidecar supplies
-/// `id`/`version`, and a disagreement is an explicit mismatch rather than a published digest
-/// (#76). An un-installed store says so instead of claiming a fake pack identity.
-fn config_for(
-    store: &RedbStore,
-    path: &Path,
-) -> Result<DiscoverConfig, Box<dyn std::error::Error>> {
-    let binding = pack::stored_pack_digest(store)?.map(|hex| format!("sha256:{hex}"));
-    let record = install::stored_record(path);
-    let record_validation = match (&binding, &record) {
-        (Some(binding), Some(record)) if record.digest == *binding => record.validation,
-        _ => Validation::Unvalidated,
-    };
-    let violation_policy = match (&binding, &record) {
-        (Some(binding), Some(record)) if record.digest == *binding => record.violation_policy,
-        _ => ViolationPolicy::Fail,
-    };
-    let refusals = record.as_ref().map(|record| record.refusals.clone()).unwrap_or_default();
-    let pack = match (binding, record) {
-        (Some(binding), Some(record)) if record.digest != binding => PackIdentity {
-            id: "mismatch".to_owned(),
-            version: "mismatch".to_owned(),
-            digest: "sha256:mismatch".to_owned(),
-        },
-        (Some(binding), record) => PackIdentity {
-            id: record
-                .as_ref()
-                .map_or_else(|| "unconfigured".to_owned(), |record| record.id.clone()),
-            version: record
-                .as_ref()
-                .map_or_else(|| "unconfigured".to_owned(), |record| record.version.clone()),
-            digest: binding,
-        },
-        (None, _) => PackIdentity {
-            id: "unconfigured".to_owned(),
-            version: "unconfigured".to_owned(),
-            digest: "sha256:unconfigured".to_owned(),
-        },
-    };
-    Ok(DiscoverConfig {
-        pack,
-        writes: WritePolicy::Disabled,
-        mode: PolicyMode::Strict,
-        refusals,
-        validation: record_validation,
-        violation_policy,
-    })
 }

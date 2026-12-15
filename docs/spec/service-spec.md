@@ -729,11 +729,12 @@ bytes and a failed bind is a failure, never a silent fallback.
 
 A version handshake runs on every connect. Daemon death and idle exit are real EOFs: the shim
 exits non-zero with a diagnostic and never silently reconnects or replays an in-flight write. The
-daemon never inherits the starter's stdio. Access control is filesystem permissions — store `0700`,
-socket `0600`, same uid — which separates **users**, not **harnesses**; same-uid processes can
-connect, replace the socket or kill the daemon. The coordinator caps concurrent connections and
-requests and bounds slow-client impact; thread-per-connection alone is not store-concurrency
-safety.
+daemon never inherits the starter's stdio. Install and rollback stop the store's coordinator before
+swapping the directory, so no session observes a swapped store through a stale handle. Access
+control is filesystem permissions — store `0700`, socket `0600`, same uid — which separates
+**users**, not **harnesses**; same-uid processes can connect, replace the socket or kill the daemon.
+The coordinator caps concurrent connections and requests and bounds slow-client impact;
+thread-per-connection alone is not store-concurrency safety.
 
 ### 10.3 Graph scope and attach
 
