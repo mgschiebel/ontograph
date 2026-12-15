@@ -686,3 +686,71 @@ fn closed_accepts_the_numeric_boolean_form() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].component, format!("{SH}closed"));
 }
+
+#[test]
+fn ignored_properties_without_closed_is_inert_not_an_error() {
+    let shapes = turtle(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+        @prefix ex: <https://example.org/> .
+        ex:Shape a sh:NodeShape ;
+            sh:targetClass ex:Person ;
+            sh:ignoredProperties ( rdf:type ) ;
+            sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+        "#,
+    );
+    let data = turtle(
+        r#"
+        @prefix ex: <https://example.org/> .
+        ex:alice a ex:Person ; ex:name "Alice" ; ex:extra "allowed" .
+        "#,
+    );
+    assert_eq!(
+        validate(&shapes, &data).expect("ignoredProperties is valid without sh:closed"),
+        Report::Validated
+    );
+}
+
+#[test]
+fn closed_false_is_inert() {
+    let shapes = turtle(
+        r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        @prefix ex: <https://example.org/> .
+        ex:Shape a sh:NodeShape ;
+            sh:targetClass ex:Person ;
+            sh:closed "0"^^xsd:boolean .
+        "#,
+    );
+    let data = turtle(
+        r#"
+        @prefix ex: <https://example.org/> .
+        ex:alice a ex:Person ; ex:extra "allowed" .
+        "#,
+    );
+    assert_eq!(
+        validate(&shapes, &data).expect("closed false is a valid no-op"),
+        Report::Validated
+    );
+}
+
+#[test]
+fn a_nested_pathless_property_reference_is_refused() {
+    let shapes = format!(
+        r#"
+        @prefix sh: <{SH}> .
+        @prefix ex: <https://example.org/> .
+        ex:A a sh:NodeShape ;
+            sh:targetClass ex:Thing ;
+            sh:property ex:B .
+        ex:B sh:path ex:link ;
+            sh:property ex:C .
+        ex:C sh:datatype <{XSD_STRING}> .
+        "#
+    );
+    let error =
+        validate(&turtle(&shapes), &[]).expect_err("nested pathless reference is malformed");
+    assert!(error.to_string().contains("no sh:path"), "{error}");
+}

@@ -1101,3 +1101,33 @@ fn shape_triples_in_a_non_shapes_entry_are_data_not_shapes() {
         "without role: shapes, SHACL triples are ordinary data"
     );
 }
+
+#[test]
+fn every_violation_is_named_in_the_refusal() {
+    let data = r#"@prefix fx: <https://pack.example/ns#> .
+fx:a a fx:Thing .
+fx:b a fx:Thing .
+fx:c a fx:Thing .
+fx:d a fx:Thing .
+"#;
+    let pack = build_pack(
+        &[
+            Entry::turtle(DEPENDENCY, "data.ttl", data),
+            Entry::shapes(SHAPES, "shapes.ttl", SHAPES_TTL),
+        ],
+        &[],
+    );
+    let store = memory();
+    let error = load_err(pack.dir(), &store);
+    assert_eq!(error.kind(), PackErrorKind::Violations);
+    let message = error.to_string();
+    assert!(
+        message.contains("4 validation violation(s)"),
+        "the refusal states the full count: {message}"
+    );
+    assert!(
+        message.contains("https://pack.example/ns#d"),
+        "a violation past the first three is named: {message}"
+    );
+    assert_nothing_committed(&store);
+}
