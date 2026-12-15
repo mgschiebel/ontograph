@@ -41,7 +41,9 @@
 //! `prov:startedAtTime`; the statement's `urn:tg:validFrom`/`validTo` is the truth interval
 //! (ADR-0005).
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
+use graph_rag::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
 use graph_rag::response::{Citation, ExtractionTrust, Validity};
@@ -87,8 +89,7 @@ const APPROVER: &str = "did:example:t59-approver";
 // named graph bound to a different digest, so a borrowed digest is distinguishable.
 const WRITER_ACTOR: &str = "urn:actor:t74-writer";
 const APPROVED_GRAPH: &str = "urn:graph:t74-approved";
-const APPROVED_DIGEST: &str =
-    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+const APPROVED_DIGEST: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
 const APPROVED_DATA_AT: &str = "2026-01-15T00:00:00Z";
 
 const ASSERTION_NODE: &str = "urn:assertion:01JQ8Z000000000000059A";
@@ -299,14 +300,7 @@ fn approval_quads(
         GraphName::DefaultGraph,
     );
     created_assertion(
-        &statement,
-        approval,
-        activity,
-        approver,
-        at,
-        version,
-        None,
-        "curated",
+        &statement, approval, activity, approver, at, version, None, "curated",
     )
 }
 
@@ -359,9 +353,9 @@ fn explain(store: &MemoryStore, digest: &str, arguments: Value) -> Value {
         },
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Lenient,
-            refusals: Vec::new(),
-            validation: Validation::Unvalidated,
-            violation_policy: ViolationPolicy::Fail,
+        refusals: Vec::new(),
+        validation: Validation::Unvalidated,
+        violation_policy: ViolationPolicy::Fail,
     };
     let frame = json!({
         "jsonrpc": "2.0",
@@ -556,10 +550,7 @@ fn fact_texts(envelope: &Value) -> Vec<String> {
 }
 
 fn fact_values(envelope: &Value) -> Vec<Value> {
-    envelope["facts"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
+    envelope["facts"].as_array().cloned().unwrap_or_default()
 }
 
 fn path_entries(envelope: &Value) -> Vec<String> {
@@ -766,7 +757,9 @@ fn explaining_a_path_returns_the_same_triples_with_per_triple_citations() {
         panic!("the path explanation must carry `test-1 verifies story-1`: {envelope}")
     });
     let satisfies = first_describing(&envelope, "story-1", "requirement-1").unwrap_or_else(|| {
-        panic!("the path explanation must continue to `story-1 satisfies requirement-1`: {envelope}")
+        panic!(
+            "the path explanation must continue to `story-1 satisfies requirement-1`: {envelope}"
+        )
     });
     assert!(
         verifies < satisfies,
@@ -777,7 +770,10 @@ fn explaining_a_path_returns_the_same_triples_with_per_triple_citations() {
         assert!(
             !citation.graph.is_empty()
                 && !citation.assertor.is_empty()
-                && citation.pack_digest.as_ref().is_some_and(|digest| !digest.is_empty()),
+                && citation
+                    .pack_digest
+                    .as_ref()
+                    .is_some_and(|digest| !digest.is_empty()),
             "path triple {index} ({}) has an incomplete citation: {citation:?}",
             path[index]
         );
@@ -864,8 +860,7 @@ fn approval_validity_and_extraction_trust_are_cited_where_present() {
     );
     assert!(
         citations(&envelope).iter().any(|citation| {
-            citation.assertor == APPROVER
-                && citation.validity.from.as_deref() == Some(APPROVED_AT)
+            citation.assertor == APPROVER && citation.validity.from.as_deref() == Some(APPROVED_AT)
         }),
         "the approval must be cited with its own assertor and dated validity: {envelope}"
     );
@@ -1009,9 +1004,9 @@ fn a_service_written_approval_is_explainable_and_cites_its_own_graph_binding() {
     let approval_fact = facts
         .iter()
         .find(|fact| {
-            fact["text"].as_str().is_some_and(|text| {
-                text.contains(TG_APPROVES) && text.contains(APPROVER)
-            })
+            fact["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(TG_APPROVES) && text.contains(APPROVER))
         })
         .unwrap_or_else(|| {
             panic!("the explanation must report the service-written approval: {envelope}")
@@ -1025,8 +1020,7 @@ fn a_service_written_approval_is_explainable_and_cites_its_own_graph_binding() {
     let approval_citation = citations
         .iter()
         .find(|citation| {
-            citation.assertor == APPROVER
-                && citation.validity.from.as_deref() == Some(APPROVED_AT)
+            citation.assertor == APPROVER && citation.validity.from.as_deref() == Some(APPROVED_AT)
         })
         .unwrap_or_else(|| {
             panic!("the approval must be cited by its own assertor and date: {envelope}")
@@ -1098,7 +1092,10 @@ fn no_uncited_summary_is_produced() {
             assert!(
                 !citation.graph.is_empty()
                     && !citation.assertor.is_empty()
-                    && citation.pack_digest.as_ref().is_some_and(|digest| !digest.is_empty()),
+                    && citation
+                        .pack_digest
+                        .as_ref()
+                        .is_some_and(|digest| !digest.is_empty()),
                 "{label}: citation {index} is incomplete, so a fact is effectively uncited: \
                  {citation:?}"
             );
@@ -1171,7 +1168,22 @@ fn an_assertion_with_a_literal_subject_answers_no_results() {
         "no_results carries no fact and no citation: {envelope}"
     );
     assert!(
-        !fact_texts(&envelope).iter().any(|fact| fact.contains(assertion)),
+        !fact_texts(&envelope)
+            .iter()
+            .any(|fact| fact.contains(assertion)),
         "no fact may cite the unjustifiable assertion: {envelope}"
     );
+}
+
+/// Service graphs are not data: a node that exists only in `urn:graph:provenance` must not make
+/// the path form answer `no_path` (which would disclose that the service graph holds it).
+#[test]
+fn a_service_graph_node_is_not_a_data_entity() {
+    let (store, digest) = explain_store();
+    let envelope = explain(&store, &digest, json!({"from": ACTIVITY_NODE}));
+    assert_eq!(
+        envelope["status"], "no_results",
+        "the activity is provenance, not data: {envelope}"
+    );
+    assert_ne!(envelope["status"], "no_path");
 }
