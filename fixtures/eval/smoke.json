@@ -1,6 +1,6 @@
 {
   "fixture": "graph-rag-t45-smoke",
-  "fixtureVersion": "1",
+  "fixtureVersion": "2",
   "created": "2026-12-12T00:00:00Z",
   "pack": {
     "id": "graph-rag-t37",
