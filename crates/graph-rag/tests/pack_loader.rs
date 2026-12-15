@@ -17,12 +17,13 @@ mod support;
 use graph_rag::model::{Literal, NamedNode, Quad, Term};
 use graph_rag::pack::{LoadedPack, PackError, PackErrorKind, load_pack};
 use graph_rag::store::{MemoryStore, RedbStore, Store};
+use serde_json::json;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-use support::{Entry, build_pack, sha256_hex};
+use support::{Entry, TempPack, build_pack, sha256_hex};
 
 const NS: &str = "https://pack.example/ns#";
 const ONTOLOGY: &str = "https://pack.example/a.ttl";
@@ -835,4 +836,106 @@ fn duplicate_entry_iris_fail_closed() {
         error.to_string().contains("duplicate entry IRI"),
         "the duplicate is named: {error}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// #83: the manifest metadata check (spec §2.2)
+// ---------------------------------------------------------------------------
+
+/// Rewrite the manifest in place; the payload pins stay valid because only metadata changes.
+fn rewrite_manifest(pack: &TempPack, mutate: impl FnOnce(&mut serde_json::Value)) {
+    let path = pack.payload("manifest.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("manifest")).expect("manifest JSON");
+    mutate(&mut manifest);
+    fs::write(
+        &path,
+        serde_json::to_vec(&manifest).expect("manifest bytes"),
+    )
+    .expect("rewrite");
+}
+
+#[test]
+fn verified_manifest_metadata_is_reported_field_by_field() {
+    let pack = build_pack(&[Entry::turtle(ONTOLOGY, "a.ttl", A_TTL)], &[]);
+    let loaded = load_ok(pack.dir(), &memory());
+    assert_eq!(
+        loaded.manifest.verified,
+        vec!["origin", "license", "publisherVersion", "role"],
+        "every supplied metadata field is checked"
+    );
+    assert!(
+        loaded.manifest.accepted_unverified.is_empty(),
+        "nothing is accepted unverified: {:?}",
+        loaded.manifest.accepted_unverified
+    );
+}
+
+#[test]
+fn an_unknown_licence_id_is_accepted_unverified_not_refused() {
+    let pack = build_pack(&[Entry::turtle(ONTOLOGY, "a.ttl", A_TTL)], &[]);
+    rewrite_manifest(&pack, |manifest| {
+        manifest["entries"][0]["license"]["id"] = json!("proprietary-local");
+    });
+    let loaded = load_ok(pack.dir(), &memory());
+    assert!(!loaded.manifest.verified.contains(&"license".to_owned()));
+    let caveat = loaded
+        .manifest
+        .accepted_unverified
+        .iter()
+        .find(|item| item.field == "license")
+        .expect("the licence id is reported as a caveat");
+    assert_eq!(caveat.entry, ONTOLOGY);
+    assert!(
+        caveat.reason.contains("proprietary-local"),
+        "the caveat names the id: {caveat:?}"
+    );
+}
+
+#[test]
+fn an_unknown_role_is_accepted_unverified_not_refused() {
+    let pack = build_pack(&[Entry::turtle(ONTOLOGY, "a.ttl", A_TTL)], &[]);
+    rewrite_manifest(&pack, |manifest| {
+        manifest["entries"][0]["role"] = json!("vendor-extension");
+    });
+    let loaded = load_ok(pack.dir(), &memory());
+    assert!(!loaded.manifest.verified.contains(&"role".to_owned()));
+    assert!(
+        loaded
+            .manifest
+            .accepted_unverified
+            .iter()
+            .any(|item| item.field == "role" && item.reason.contains("vendor-extension")),
+        "the unknown role is a caveat: {:?}",
+        loaded.manifest.accepted_unverified
+    );
+}
+
+#[test]
+fn malformed_manifest_metadata_is_refused_with_nothing_committed() {
+    let pack = build_pack(&[Entry::turtle(ONTOLOGY, "a.ttl", A_TTL)], &[]);
+    rewrite_manifest(&pack, |manifest| {
+        manifest["entries"][0]["license"]["url"] = json!("not-an-iri");
+    });
+    let store = memory();
+    let error = load_err(pack.dir(), &store);
+    assert_eq!(error.kind(), PackErrorKind::Manifest);
+    assert!(
+        error.to_string().contains("license url"),
+        "the refusal names the field: {error}"
+    );
+    assert_nothing_committed(&store);
+
+    let pack = build_pack(&[Entry::turtle(ONTOLOGY, "a.ttl", A_TTL)], &[]);
+    rewrite_manifest(&pack, |manifest| {
+        manifest["entries"][0]["origin"] = json!(42);
+    });
+    let store = memory();
+    let error = load_err(pack.dir(), &store);
+    assert_eq!(error.kind(), PackErrorKind::Manifest);
+    assert!(
+        error.to_string().contains("origin"),
+        "the refusal names the field: {error}"
+    );
+    assert_nothing_committed(&store);
 }

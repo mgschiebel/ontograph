@@ -166,7 +166,8 @@ mapping predicate to use between ontologies is in
 [the vocabulary reference](../reference/vocabulary.md#cross-graph-mapping-anchors).
 
 The digest pins the snapshot. `origin` and `publisherVersion` are curation metadata that the loader
-accepts but does not validate today (#83); do not present them as verified. Citations name the pack
+type-checks but does not verify; the install report lists them as verified or accepted-unverified
+(#83), and an accepted-unverified field must not be presented as verified. Citations name the pack
 entity as assertor with open validity (ADR-0004).
 
 That last point is a limit, not an invitation: a bare pack quad has no per-statement actor or

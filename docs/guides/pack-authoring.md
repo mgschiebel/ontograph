@@ -51,15 +51,16 @@ Each entry is one pinned payload.
 | `sha256` | yes | Lowercase hex SHA-256 of the payload bytes, with no `sha256:` prefix. A mismatch is a `Verify` refusal that names the file, the entry IRI and both digests. |
 | `size` | yes | Payload byte length. A mismatch is a `Verify` refusal. Checked before the payload is parsed. |
 | `mediaType` | yes | Must be exactly `text/turtle`. Anything else is an `UnsupportedMediaType` refusal and the bytes are never parsed. SHACL shapes are Turtle too. |
-| `origin` | accepted | Informational curation record: where the bytes came from and when. The loader does not verify or enforce it. |
-| `license` | accepted | `{id, url?}`. Informational to the loader, normative for the installer (below). |
-| `publisherVersion` | accepted | Informational publisher version. Not compared with `packVersion` or used by the loader. |
-| `role` | accepted | Informational label such as `ontology`, `facts`, `shapes`, `schema`. Not interpreted. |
+| `origin` | optional | Curation record: where the bytes came from and when, as a free string. Type-checked, and reported verified. |
+| `license` | optional | `{id, url?}`. `id` must be a string and `url` an absolute IRI; either malformed is a `Manifest` refusal. An id outside the known-open set (CC0, CC-BY…, Apache-2.0, MIT) loads, and the report names it as accepted-unverified. |
+| `publisherVersion` | optional | Publisher version string. Type-checked; not compared with `packVersion` or used by the loader. |
+| `role` | optional | `ontology`, `facts`, `shapes` or `schema`. Any other string loads, and the report names it as accepted-unverified. |
 
-The loader requires the first five. The last four are part of the #29 manifest schema but are
-not enforced by the current loader; writing a wrong `origin`, `license` or `role` will not fail
-the load. Treat them as the curation record a reviewer and a later pin can compare. Source:
-`pack.rs` (`parse_manifest`).
+The loader requires the first five and type-checks the last four. A missing metadata field is
+accepted and reported under `manifest.accepted_unverified` with `field is absent`; so is an
+unknown licence id or an undocumented role. The install report's `manifest.verified` and
+`manifest.accepted_unverified` lists say which fields were checked (#83). Source: `pack.rs`
+(`parse_manifest`, `manifest_metadata`).
 
 ### Refusals
 
@@ -68,9 +69,9 @@ consults the list only when a parsed `owl:imports` target is not one of the entr
 recorded, the target is skipped, and the load continues. Any other unpinned target is a
 `RemoteReference` refusal naming the IRI.
 
-An entry in `refusals` that no payload imports is accepted and ignored today. Whether an unused
-refusal is an error is an open decision (#33/#49); do not rely on it either way. A refusal is not
-a licence to fetch: nothing dereferences the IRI, at load or at query time.
+An entry in `refusals` that no payload imports, or that names a pinned entry, refuses the install
+(#49). A refusal is not a licence to fetch: nothing dereferences the IRI, at load or at query
+time.
 
 ### Licensing
 
@@ -78,9 +79,10 @@ Pack payloads must be open artefacts whose licence permits **verbatim redistribu
 licences such as CC0, CC BY and CC BY-SA are the intended case; CC0 anchors (for example a
 pinned identifier list) are fine. Proprietary, ISO/CIS or otherwise redistribution-restricted
 material is out of scope for a pack. Record the licence per entry; a reviewer must be able to
-reproduce the bytes and the terms. The loader does not enforce this — the licence field is
-informational — so compliance is the author's and installer's responsibility. Source: spec
-§2.2; research #28/#29.
+reproduce the bytes and the terms. The loader checks the licence shape and recognises the
+common open ids, but it cannot verify that a named licence covers the bytes: an unknown id is
+reported as accepted-unverified. Compliance remains the author's and installer's responsibility.
+Source: spec §2.2; research #28/#29.
 
 ## The loader pipeline and its refusals
 

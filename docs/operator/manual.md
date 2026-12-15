@@ -54,6 +54,8 @@ Report fields:
 | `counts.edges` | Stored quads, including provenance and pack-binding quads. |
 | `validation` | `unvalidated` or `validated`. Always `unvalidated` today: no SHACL pass exists, and a shape triple is not a validation result. |
 | `refusals` | The pack's declared `{iri, reason}` import exclusions, echoed. These are expected skips, not install errors. |
+| `manifest.verified` | Metadata fields every entry supplied and the loader could check: `origin`, `license`, `publisherVersion`, `role`. |
+| `manifest.accepted_unverified` | Metadata accepted without verification, `[{entry, field, reason}]`: an absent field, an unknown licence id, or an undocumented role. Not an install failure. |
 
 **Confirm the identity** the client will see. Start the server and compare `server/discover`'s
 `_meta["graph-rag/manifest"].pack` with the report: the digest must be equal. At runtime the
@@ -157,8 +159,10 @@ graph-rag rollback <store-dir>
 
 The installer supplies a pack directory: a `manifest.json` plus the payload files it pins. The
 manifest names `pack`, `packVersion`, `entries` (each with `iri`, `path`, `sha256`, `size`,
-`mediaType`) and optionally `refusals`. `origin`, `license`, `publisherVersion` and `role` are
-accepted and recorded but not validated by the loader (#83). The field contract is in
+`mediaType`) and optionally `refusals`. The loader type-checks `origin`, `license`,
+`publisherVersion` and `role`: a wrong type is a `Manifest` refusal, while an absent field, an
+unknown licence id or an undocumented role installs and is listed under
+`manifest.accepted_unverified` (#83). The field contract is in
 [pack authoring](../guides/pack-authoring.md#manifest-fields).
 
 - **The digest is the manifest hash.** It is not stored inside the manifest. The loader verifies
@@ -166,7 +170,8 @@ accepted and recorded but not validated by the loader (#83). The field contract 
   covers the payload bytes.
 - **Refusals are import exclusions, not fetches.** A refused `owl:imports` target is recorded,
   skipped and the load continues. Any other unpinned import is a hard failure naming the IRI.
-  Nothing is ever fetched. An unused refusal is accepted today; that may change (#33/#49).
+  Nothing is ever fetched. An unused refusal, or one naming a pinned entry, refuses the install
+  (#49).
 - **Licensing is an installer responsibility.** Payloads must be open artefacts whose licence
   permits verbatim redistribution: CC0, CC BY, CC BY-SA. A Wikidata-style identifier pin is fine
   under CC0. Proprietary, ISO/CIS or otherwise redistribution-restricted material is out of scope.

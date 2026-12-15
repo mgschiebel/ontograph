@@ -110,7 +110,11 @@ The rule is **ship the frozen, pin the living, mint only the gap** (#6, #28).
 (#6, #28, #29). Entry fields as validated in #29: `iri`, `path`, `sha256`, `size`, `origin`,
 `license {id,url}`, `publisherVersion`, `mediaType`, `role`; plus a top-level `refusals` list naming
 entries the service must refuse, with the reason (#6, #29). Payload licences must permit verbatim
-redistribution; open artefacts only; no ISO/CIS material (#1, #19, #28).
+redistribution; open artefacts only; no ISO/CIS material (#1, #19, #28). The loader type-checks
+`origin`, `publisherVersion` and `role` as strings and `license` as `{id, url?}` with `url` an
+absolute IRI; a type error is a manifest refusal. A missing metadata field, an unknown licence id or
+an undocumented role is accepted but reported as `accepted_unverified` in the install report, never
+silently as verified (#83).
 
 **Loader** — OWL 2 §3.4 sanctions import redirection, but Oxigraph 0.5.14 does not follow
 `owl:imports` even to `file:///…`; import resolution is therefore **service loader code**, not parser

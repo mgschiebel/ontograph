@@ -18,6 +18,7 @@ use crate::query::now_rfc3339;
 use crate::store::{Commit, Store, StoreError, TransformRequest};
 use oxrdf::Triple;
 use oxttl::TurtleParser;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
@@ -109,6 +110,27 @@ pub struct LoadedPack {
     pub pack_digest: String,
     pub commit: Commit,
     pub graphs: Vec<IngestedGraph>,
+    /// The manifest metadata the loader could check (#83).
+    pub manifest: ManifestMetadata,
+}
+
+/// Which manifest metadata the loader checked, split so a report can tell a verified
+/// manifest from an accepted one (#83). Only the informational entry fields appear here;
+/// `iri`, `path`, `sha256`, `size` and `mediaType` are verified whenever the load succeeds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ManifestMetadata {
+    /// Fields every entry supplied in a checkable form.
+    pub verified: Vec<String>,
+    /// Fields accepted without verification, with the reason.
+    pub accepted_unverified: Vec<UnverifiedField>,
+}
+
+/// One accepted-but-unverified metadata field of one entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnverifiedField {
+    pub entry: String,
+    pub field: String,
+    pub reason: String,
 }
 
 struct Entry {
@@ -117,11 +139,16 @@ struct Entry {
     sha256: String,
     size: u64,
     media_type: String,
+    origin: Option<String>,
+    license_id: Option<String>,
+    publisher_version: Option<String>,
+    role: Option<String>,
 }
 
 struct Manifest {
     entries: Vec<Entry>,
     refusals: HashSet<String>,
+    metadata: ManifestMetadata,
 }
 
 struct Verified {
@@ -323,6 +350,7 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
                 version: store.commit_version()?,
             },
             graphs: ingested_graphs(&order, &verified, &pack_digest),
+            manifest: manifest.metadata,
         });
     }
 
@@ -381,6 +409,7 @@ pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackErro
         pack_digest,
         commit,
         graphs,
+        manifest: manifest.metadata,
     })
 }
 
@@ -517,6 +546,45 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackError> {
         if !seen.insert(iri.clone()) {
             return Err(malformed(&format!("duplicate entry IRI <{iri}>")));
         }
+        let optional = |key: &str| -> Result<Option<String>, PackError> {
+            match entry.get(key) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(serde_json::Value::String(value)) => Ok(Some(value.clone())),
+                Some(_) => Err(malformed(&format!(
+                    "entry <{iri}> field {key} must be a string"
+                ))),
+            }
+        };
+        let license_id = match entry.get("license") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::Object(license)) => {
+                let id = license
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| {
+                        malformed(&format!(
+                            "entry <{iri}> license is missing a non-empty string field id"
+                        ))
+                    })?;
+                if let Some(url) = license.get("url")
+                    && !url.as_str().is_some_and(|url| NamedNode::new(url).is_ok())
+                {
+                    return Err(malformed(&format!(
+                        "entry <{iri}> license url must be an absolute IRI"
+                    )));
+                }
+                Some(id.to_owned())
+            }
+            Some(_) => {
+                return Err(malformed(&format!(
+                    "entry <{iri}> field license must be an object"
+                )));
+            }
+        };
+        let origin = optional("origin")?;
+        let publisher_version = optional("publisherVersion")?;
+        let role = optional("role")?;
         parsed.push(Entry {
             iri,
             path: string("path")?,
@@ -526,6 +594,10 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackError> {
                 .and_then(serde_json::Value::as_u64)
                 .ok_or_else(|| malformed("entry is missing numeric field size"))?,
             media_type: string("mediaType")?,
+            origin,
+            license_id,
+            publisher_version,
+            role,
         });
     }
     let mut refusals = HashSet::new();
@@ -541,10 +613,78 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackError> {
             }
         }
     }
+    let metadata = manifest_metadata(&parsed);
     Ok(Manifest {
         entries: parsed,
         refusals,
+        metadata,
     })
+}
+
+/// Metadata fields the loader recognises. Everything else the loader type-checks only.
+const DOCUMENTED_ROLES: [&str; 4] = ["ontology", "facts", "shapes", "schema"];
+
+/// The known-open licence ids (#83): the ones spec §2.2 names for verbatim redistribution.
+/// Ids in SPDX form (`CC0-1.0`, `CC-BY-4.0`) qualify by prefix; any other id is a caveat,
+/// because the loader cannot tell which external ids are open without a maintained list.
+fn is_known_open_license(id: &str) -> bool {
+    id.starts_with("CC0") || id.starts_with("CC-BY") || id == "Apache-2.0" || id == "MIT"
+}
+
+fn manifest_metadata(entries: &[Entry]) -> ManifestMetadata {
+    let unverified = |entry: &Entry, field: &str, reason: String| UnverifiedField {
+        entry: entry.iri.clone(),
+        field: field.to_owned(),
+        reason,
+    };
+    let mut accepted_unverified = Vec::new();
+    for entry in entries {
+        if entry.origin.is_none() {
+            accepted_unverified.push(unverified(entry, "origin", "field is absent".to_owned()));
+        }
+        match &entry.license_id {
+            None => {
+                accepted_unverified.push(unverified(entry, "license", "field is absent".to_owned()))
+            }
+            Some(id) if !is_known_open_license(id) => accepted_unverified.push(unverified(
+                entry,
+                "license",
+                format!("licence id {id} is not a known open licence"),
+            )),
+            Some(_) => {}
+        }
+        if entry.publisher_version.is_none() {
+            accepted_unverified.push(unverified(
+                entry,
+                "publisherVersion",
+                "field is absent".to_owned(),
+            ));
+        }
+        match &entry.role {
+            None => {
+                accepted_unverified.push(unverified(entry, "role", "field is absent".to_owned()))
+            }
+            Some(role) if !DOCUMENTED_ROLES.contains(&role.as_str()) => {
+                accepted_unverified.push(unverified(
+                    entry,
+                    "role",
+                    format!("role {role} is not in the documented vocabulary"),
+                ))
+            }
+            Some(_) => {}
+        }
+    }
+    let verified = ["origin", "license", "publisherVersion", "role"]
+        .into_iter()
+        .filter(|field| {
+            !entries.is_empty() && !accepted_unverified.iter().any(|item| item.field == *field)
+        })
+        .map(str::to_owned)
+        .collect();
+    ManifestMetadata {
+        verified,
+        accepted_unverified,
+    }
 }
 
 fn is_safe_path(path: &str) -> bool {

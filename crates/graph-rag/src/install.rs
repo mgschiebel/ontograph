@@ -10,7 +10,7 @@ use crate::discover::{
     self, DiscoverConfig, ManifestCapabilities, ManifestPolicies, PackCounts, PackIdentity,
     PolicyMode, Validation, WritePolicy,
 };
-use crate::pack::load_pack;
+use crate::pack::{ManifestMetadata, load_pack};
 use crate::store::{RedbStore, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -43,6 +43,9 @@ pub struct InstallReport {
     pub policies: ManifestPolicies,
     pub capabilities: ManifestCapabilities,
     pub refusals: Vec<Refusal>,
+    /// The #83 manifest check. `None` on a report derived from the store alone, which sees the
+    /// pack binding but not the manifest bytes; an `install` run always fills it.
+    pub manifest: Option<ManifestMetadata>,
 }
 
 /// The disclosure half of an install: derived from the same pass `server/discover` publishes.
@@ -61,6 +64,7 @@ pub fn install_report(
         policies: manifest.policies,
         capabilities: manifest.capabilities,
         refusals: Vec::new(),
+        manifest: None,
     })
 }
 
@@ -82,6 +86,7 @@ pub fn report_json(report: &InstallReport) -> Value {
             Validation::Unvalidated => "unvalidated",
             Validation::Validated => "validated",
         },
+        "manifest": report.manifest,
         "refusals": report.refusals,
     })
 }
@@ -110,9 +115,10 @@ pub fn install(
             // Idempotent: the loader still verifies every pin, then sees the same binding and
             // commits nothing.
             let store = RedbStore::open(store_dir)?;
-            load_pack(pack_dir, &store)?;
+            let loaded = load_pack(pack_dir, &store)?;
             let mut report = install_report(&store, &config)?;
             report.refusals = existing.refusals;
+            report.manifest = Some(loaded.manifest);
             return Ok(report);
         }
         if existing.entries == record.entries {
@@ -192,6 +198,7 @@ fn stage_and_swap(
         }
         let mut report = install_report(&store, config)?;
         report.refusals = record.refusals.clone();
+        report.manifest = Some(loaded.manifest);
         report
     };
 

@@ -438,6 +438,64 @@ fn install_loads_the_fixture_pack_and_prints_a_machine_readable_report() {
     );
 }
 
+#[test]
+fn install_report_separates_verified_from_accepted_unverified_metadata() {
+    let temp = TempDir::new("metadata");
+    let store = temp.path().join("store");
+    let output = install(&store, &fixture_pack());
+    assert_success(&output, "graph-rag install");
+    let report = install_report(&output);
+
+    let manifest = section(&report, "manifest");
+    let verified: Vec<&str> = manifest["verified"]
+        .as_array()
+        .unwrap_or_else(|| panic!("manifest.verified is a list: {manifest}"))
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        verified,
+        vec!["origin", "license", "publisherVersion", "role"],
+        "the fixture's metadata is all checked: {manifest}"
+    );
+    assert_eq!(
+        manifest["accepted_unverified"],
+        json!([]),
+        "nothing is accepted unverified: {manifest}"
+    );
+}
+
+#[test]
+fn install_report_keeps_an_unknown_licence_id_as_a_caveat() {
+    let temp = TempDir::new("metadata-caveat");
+    let store = temp.path().join("store");
+    let pack = temp.path().join("pack");
+    copy_tree(&fixture_pack(), &pack);
+    let manifest_path = pack.join("manifest.json");
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(&manifest_path).expect("fixture manifest"))
+            .expect("manifest JSON");
+    manifest["entries"][0]["license"]["id"] = json!("proprietary-local");
+    fs::write(&manifest_path, serde_json::to_vec(&manifest).expect("bytes")).expect("rewrite");
+
+    let output = install(&store, &pack);
+    assert_success(&output, "graph-rag install with an unknown licence id");
+    let report = install_report(&output);
+    let unverified = section(&report, "manifest")["accepted_unverified"]
+        .as_array()
+        .unwrap_or_else(|| panic!("accepted_unverified is a list: {report}"));
+    assert!(
+        unverified
+            .iter()
+            .any(|item| item["field"] == "license"
+                && item["entry"].as_str().is_some_and(|iri| iri.contains("ontology.ttl"))
+                && item["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("proprietary-local"))),
+        "the unknown licence id is a caveat naming the id: {unverified:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // AC2: the installed store is queryable through the shipped stdio surface
 // ---------------------------------------------------------------------------

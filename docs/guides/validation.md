@@ -32,8 +32,7 @@ shapes and for a pack without them. This is intentional disclosure, not a defect
 | **Quarantine** | There is no quarantine state and no policy that writes one. `transform` accepts only `"fail"` and `"warn"`; any other policy value, including `"quarantine"`, is refused as unsupported. | #44/#54 |
 | **Violation policy beyond fail/warn** | `fail` rejects the whole transform; `warn` commits and records a violation. There is no soft-fail, per-statement quarantine, approval gate or automatic remediation. | #54 |
 | **A validation pass for the ADR-0005 criterion** | The Transform writes one `urn:tg:validFrom`, at most one `urn:tg:validTo` and one `urn:tg:extractionTrust` per assertion, and does not check that `validTo >= validFrom`, that an approval object resolves, or that a client-supplied assertion follows the rule. The criterion is a future validation hook (#54 policy, #44 shapes), not an enforced gate today. | #44/#54 |
-| **Refusal semantics for an unused entry** | The loader skips a listed refusal when an import names it, and accepts an unused refusal. Whether an unused refusal should be an error is open. | #33/#49 |
-| **Pack-build tooling** | There is no `pack build`, manifest generator or licence checker. Digests and sizes are computed by hand or by your own script. | — |
+| **Pack-build tooling** | There is no `pack build`, manifest generator or licence checker. Digests and sizes are computed by hand or by your own script; the loader only type-checks the licence field and flags unknown ids as accepted-unverified (#83). | — |
 
 None of the missing items may be documented as available. An installer that needs conformance
 checking today needs a separate tool; the service will load the shapes and still disclose

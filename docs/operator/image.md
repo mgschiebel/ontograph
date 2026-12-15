@@ -83,7 +83,7 @@ images.
 ```console
 $ scripts/smoke-image.sh
 1. install the example pack into a mounted store
-{"counts":{"classes":6,"edges":26,"nodes":25,"properties":13},"pack":{"digest":"sha256:90a6…","id":"graph-rag-minimal-pack","version":"1"},…}
+{"counts":{"classes":6,"edges":26,"nodes":25,"properties":13},"manifest":{…},"pack":{"digest":"sha256:90a6…","id":"graph-rag-minimal-pack","version":"1"},…}
 2. stdio discover
    discover reports the installed pack
 3. loopback HTTP (host network: the binary keeps its loopback-only guard)
