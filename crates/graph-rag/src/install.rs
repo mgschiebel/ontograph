@@ -128,9 +128,6 @@ pub fn install_with_policy(
     pack_dir: &Path,
     policy: ViolationPolicy,
 ) -> Result<InstallReport, Box<dyn std::error::Error>> {
-    // A live coordinator holds the redb handle and the pre-swap sidecar; stop it before the
-    // store directory is replaced (install idempotence and rollback both swap or rewrite it).
-    crate::coordinator::stop(store_dir)?;
     let (mut record, manifest_digest) = read_manifest(pack_dir)?;
     record.violation_policy = policy;
     let config = config_for(&record);
@@ -150,6 +147,9 @@ pub fn install_with_policy(
             }
             // Idempotent: the loader still verifies every pin, then sees the same binding and
             // commits nothing. It still validates, so a sidecar from before #44 learns the state.
+            // The live coordinator holds a redb handle and the old sidecar; stop it only now,
+            // after the manifest proved this is a real, matching reinstall.
+            crate::coordinator::stop(store_dir)?;
             let store = RedbStore::open(store_dir)?;
             let loaded = load_pack_with_policy(pack_dir, &store, record.violation_policy)?;
             let mut existing = existing;
@@ -200,11 +200,11 @@ pub fn install_with_policy(
 /// # Errors
 /// No previous snapshot, or the swap failed.
 pub fn rollback(store_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    crate::coordinator::stop(store_dir)?;
     let previous = sibling(store_dir, ".previous")?;
     if !previous.exists() {
         return Err(format!("no previous snapshot at {}", previous.display()).into());
     }
+    crate::coordinator::stop(store_dir)?;
     let discarded = sibling(store_dir, &format!(".rollback-{}", std::process::id()))?;
     let _ = fs::remove_dir_all(&discarded);
     if store_dir.exists() {
@@ -256,6 +256,10 @@ fn stage_and_swap(
 
     // §10.2: the store directory is 0700; filesystem permissions are the access boundary.
     fs::set_permissions(staging, fs::Permissions::from_mode(0o700))?;
+
+    // The replacement is about to rename the store; stop the coordinator now. A start that
+    // slips into the gap is the documented ADR-0006 same-store race, not a second writer.
+    crate::coordinator::stop(store_dir)?;
 
     let previous = sibling(store_dir, ".previous")?;
     if store_dir.exists() {

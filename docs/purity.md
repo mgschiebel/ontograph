@@ -9,11 +9,11 @@ record required by acceptance criterion 2 of #36 and by the purity axis in servi
 | Check | Result | Evidence |
 |---|---|---|
 | Purity tier | **pure Rust (tier 1)**: no C/C++ source compiled, no `cc`/`bindgen`/`cmake`/`-sys` build crate | `Cargo.lock` and `cargo tree -e normal,build` have no such package; poisoned-toolchain build below |
-| T1 size boundary | **≤ 8 MiB (T1)** | 2,704,280 bytes = **2.58 MiB**; 5,684,328 bytes = 5.42 MiB headroom |
+| T1 size boundary | **≤ 8 MiB (T1)** | 4,334,504 bytes = **4.13 MiB**; 4,054,104 bytes = 3.87 MiB headroom |
 | Binary shape | static, stripped | `file`: `ELF 64-bit LSB pie executable … static-pie linked … stripped` |
-| Binary digest | `sha256:d9cd7e7bbb54ed05a022c2b8eb74935f550bdcefd654fba341772a04d7c2f30e` | `sha256sum` on the artefact at `da153aa` |
+| Binary digest | `sha256:b6d836d8b6fb0de847e61bebac45701a09e0681b78616ab9a74f702fce6b94a2` | `sha256sum` on the current artefact |
 | TLS provider | **none linked** | `Cargo.lock` has no `rustls`, `ring` or OpenSSL package. HTTP is plaintext and loopback-only. When TLS lands it must record `ring` (last tier) or a pure-Rust provider here. |
-| OCI image | 2,708,689 bytes (2.58 MiB), `FROM scratch` | `scripts/build-image.sh`; see [operator/image.md](operator/image.md) |
+| OCI image | follows the 4.13 MiB binary (`FROM scratch`); not republished after #85 | `scripts/build-image.sh`; see [operator/image.md](operator/image.md) |
 
 **Measurement method.** `scripts/check-static-musl.sh` runs
 `cargo build --release --bins --target x86_64-unknown-linux-musl --locked`, then `file -b` on
@@ -24,7 +24,7 @@ above is the `stat` byte count. The profile is `lto = "fat"`, `codegen-units = 1
 **Scope caveat.** This is the assembled first-release artefact: store, bounded query/describe/
 trace/explain, pack loader, stdio and loopback HTTP. It still has no TLS, auth or `as_of`, so it is
 smaller than the spike's full-library 4.86 MiB figure in ADR-0001. The 8 MiB boundary (T1) is
-unchanged, and the remaining 5.42 MiB is the budget later slices must spend on TLS/pack growth.
+unchanged, and the remaining 3.87 MiB is the budget later slices must spend on TLS/pack growth.
 TLS purity is recorded in the table above: no provider is linked today.
 
 ## No C/C++ compiler is invoked

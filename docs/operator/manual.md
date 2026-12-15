@@ -13,7 +13,8 @@ One store directory is one installation and **one tenant**. There is no multi-te
 sharing between store directories.
 
 ```text
-store/                 the directory you pass to every command
+store/                 the directory you pass to every command (0700)
+  coordinator.lock     start lock for the store's one coordinator
   store.redb           the graph and provenance (redb)
   pack.json            install sidecar: pack id, version, digest, entries, refusals, validation, policy
 store.previous         previous snapshot, kept by the last replacement install
@@ -126,15 +127,16 @@ A rollback succeeds silently (no stdout, exit 0). It restores the whole director
   makes it a replacement snapshot.
 - **A different pack with a different entry set replaces the snapshot.** The graph is rebuilt, not
   merged; no old data survives except in `.previous`.
-- **The store path is briefly absent during the swap**, between renaming the live store out and
-  the staging store in. Servers already running keep their open handle and keep serving the old
-  snapshot; restart them after an install to serve the new one. A server started exactly in that
-  window creates a fresh empty store at the path; stop and restart it.
+- **Install and rollback stop the store's coordinator before swapping.** A stdio session sees a
+  real EOF and exits non-zero; start a new shim for the new snapshot. A direct `--http` server is
+  not a coordinator: it keeps its open handle and serves the old snapshot until restarted, and an
+  idempotent reinstall fails on the redb lock while it runs. The store path is briefly absent
+  during the swap; a server started exactly in that window creates a fresh empty store.
 - **Concurrent installs on one path are not serialised.** Each uses a pid-keyed staging directory,
   but the rename sequence interleaves and the last writer wins; `.previous` can be clobbered. Run
-  one install at a time. A **replacement** install opens only the staging store, so a running
-  server does not stop it (restart the server afterwards); an **idempotent reinstall** of the same
-  digest opens the live store and fails with the lock error while a server holds it.
+  one install at a time. A **replacement** install stops the coordinator at the swap; a direct
+  `--http` server is not stopped and must be restarted. An **idempotent reinstall** stops the
+  coordinator, but a direct `--http` server still makes the live-store open fail on the lock.
 - **A killed install leaves `<store-dir>.installing-<pid>`.** The live store is untouched. Delete
   the directory once no install is running; the pid in the name may have been reused.
 

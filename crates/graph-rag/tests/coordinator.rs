@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 //! #85: per-store coordinator and stdio shim (service spec §10.2, ADR-0006).
 //!
 //! These tests drive the shipped binary: `graph-rag <store>` is the shim, and the daemon is
@@ -48,12 +50,16 @@ fn fixture_pack() -> PathBuf {
 }
 
 fn install(store: &Path) {
-    let output = Command::new(binary())
-        .arg("install")
-        .arg(store)
-        .arg(fixture_pack())
-        .output()
-        .expect("graph-rag install runs");
+    install_with_runtime(store, None);
+}
+
+fn install_with_runtime(store: &Path, runtime: Option<&Path>) {
+    let mut command = Command::new(binary());
+    command.arg("install").arg(store).arg(fixture_pack());
+    if let Some(runtime) = runtime {
+        command.env("GRAPH_RAG_RUNTIME_DIR", runtime);
+    }
+    let output = command.output().expect("graph-rag install runs");
     assert!(
         output.status.success(),
         "install failed: {}",
@@ -66,7 +72,7 @@ fn shim_command(store: &Path, runtime: &Path) -> Command {
     command
         .arg(store)
         .env("GRAPH_RAG_RUNTIME_DIR", runtime)
-        .env("GRAPH_RAG_IDLE_SECONDS", "2");
+        .env("GRAPH_RAG_IDLE_SECONDS", "30");
     command
 }
 
@@ -262,8 +268,15 @@ fn an_idle_coordinator_exits_and_leaves_no_socket() {
     install(&store);
     let runtime = temp.path().join("run");
     {
-        let mut client = shim(&store, &runtime);
+        let mut command = shim_command(&store, &runtime);
+        command.env("GRAPH_RAG_IDLE_SECONDS", "1");
+        let mut client = StdioClient::spawn(&mut command).expect("the shim starts");
         discover(&mut client);
+        assert_eq!(daemon_pids(&store).len(), 1, "a coordinator is running");
+        assert!(
+            find_socket_optional(&runtime).exists(),
+            "the coordinator socket exists while it runs"
+        );
     }
     for _ in 0..200 {
         if daemon_pids(&store).is_empty() {
@@ -299,4 +312,33 @@ fn find_socket_optional(root: &Path) -> PathBuf {
     }
     walk(root, &mut found);
     found
+}
+
+#[test]
+fn install_stops_a_live_coordinator_before_the_swap() {
+    let temp = TempDir::new("install-live");
+    let store = temp.path().join("store");
+    install(&store);
+    let runtime = temp.path().join("run");
+    let mut command = shim_command(&store, &runtime);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("shim spawns");
+    let stdin = child.stdin.take().expect("stdin");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut client = StdioClient::new(BufReader::new(stdout), stdin);
+    discover(&mut client);
+
+    // Idempotent reinstall of the same pack: it must stop the old owner before rewriting state.
+    install_with_runtime(&store, Some(&runtime));
+    let reply = client.request("server/discover", serde_json::json!({}));
+    assert!(reply.is_err(), "the old session does not survive the swap");
+    drop(client);
+    let _ = child.wait();
+
+    let mut fresh = shim(&store, &runtime);
+    let manifest = discover(&mut fresh);
+    assert_eq!(manifest["pack"]["id"], "graph-rag-t37");
 }

@@ -70,8 +70,13 @@ and #78.
 - **Store must be a subdirectory of the mount** (the `EBUSY` rule above).
 - **No TLS and no auth** on HTTP; loopback-only is enforced by the binary. The same-uid trust
   boundary from the operator manual still applies.
-- **One server per store.** A second container on the same store fails with the redb lock error.
-- **Read-only or immutable rootfs is fine**; only the mounted data directory is written.
+- **One coordinator per store.** A second container joins it over the runtime socket; a direct
+  `--http` server on the same store fails with the redb lock error.
+- **Give stdio a writable runtime directory.** Set `GRAPH_RAG_RUNTIME_DIR` to a directory on the
+  mounted data volume (for example `/data/run`); otherwise it falls back to
+  `$XDG_RUNTIME_DIR` or `/tmp`, which a read-only rootfs does not provide.
+- **Read-only or immutable rootfs is fine with that variable set**; only the mounted data
+  directory and the runtime directory are written.
 
 ## Verification
 

@@ -44,8 +44,10 @@ pub fn shim(store: &Path) -> Result<(), Box<dyn std::error::Error>> {
         Err(_) => start_daemon(&store, &socket)?,
     };
     let mut reader = BufReader::new(stream.try_clone()?);
+    stream.set_read_timeout(Some(CONNECTION_TIMEOUT))?;
     let mut line = String::new();
     reader.read_line(&mut line)?;
+    stream.set_read_timeout(None)?;
     if line.trim_end() != HANDSHAKE {
         return Err(format!(
             "coordinator handshake mismatch: expected {HANDSHAKE:?}, got {:?}",
@@ -67,6 +69,10 @@ pub fn daemon(store: &Path) -> Result<(), Box<dyn std::error::Error>> {
         // Another coordinator already owns the store; this start lost a race.
         return Ok(());
     }
+    // Open the store before advertising the socket: a locked or corrupt store fails the start
+    // here, instead of leaving a bound socket that never answers.
+    let backend = Arc::new(RedbStore::open(&store)?);
+    let config = Arc::new(install::runtime_config(backend.as_ref(), &store)?);
     let _ = fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
@@ -74,9 +80,6 @@ pub fn daemon(store: &Path) -> Result<(), Box<dyn std::error::Error>> {
     fs::write(&pid_path, std::process::id().to_string())?;
     fs::set_permissions(&pid_path, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
-
-    let backend = Arc::new(RedbStore::open(&store)?);
-    let config = Arc::new(install::runtime_config(backend.as_ref(), &store)?);
     let pages = Arc::new(Mutex::new(PageStore::new(PageConfig {
         page_bytes: PAGE_CAP_BYTES,
         ttl_seconds: STATE_HANDLE_TTL_SECONDS,
@@ -106,6 +109,10 @@ pub fn daemon(store: &Path) -> Result<(), Box<dyn std::error::Error>> {
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 if active.load(Ordering::SeqCst) == 0 && last.elapsed() >= idle {
+                    // Remove our files while the listener is still ours: a successor started after
+                    // this point creates its own socket and must not lose it to this process.
+                    let _ = fs::remove_file(&socket);
+                    let _ = fs::remove_file(&pid_path);
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -113,8 +120,6 @@ pub fn daemon(store: &Path) -> Result<(), Box<dyn std::error::Error>> {
             Err(error) => return Err(error.into()),
         }
     }
-    let _ = fs::remove_file(&socket);
-    let _ = fs::remove_file(pid_path);
     Ok(())
 }
 
@@ -129,21 +134,31 @@ pub fn stop(store: &Path) -> io::Result<()> {
     let pid_path = socket.with_file_name("coordinator.pid");
     if let Ok(text) = fs::read_to_string(&pid_path)
         && let Ok(pid) = text.trim().parse::<i32>()
-        && process_is_coordinator(pid, &store)
     {
-        // SAFETY: a plain signal number; ESRCH is handled by the liveness poll.
-        unsafe {
-            libc::kill(pid, libc::SIGTERM);
-        }
-        for _ in 0..100 {
-            if !process_exists(pid) {
-                break;
+        if process_exists(pid) {
+            if !process_is_coordinator(pid, &store) {
+                return Err(io::Error::other(
+                    "coordinator pid file names a process that is not this store's coordinator",
+                ));
             }
-            std::thread::sleep(Duration::from_millis(20));
+            // SAFETY: a plain signal number; ESRCH is handled by the liveness poll.
+            unsafe {
+                libc::kill(pid, libc::SIGTERM);
+            }
+            for _ in 0..100 {
+                if !process_exists(pid) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if process_exists(pid) {
+                return Err(io::Error::other("coordinator did not stop after SIGTERM"));
+            }
         }
+        // Only unlink after the process is confirmed gone.
+        let _ = fs::remove_file(&pid_path);
+        let _ = fs::remove_file(&socket);
     }
-    let _ = fs::remove_file(&pid_path);
-    let _ = fs::remove_file(&socket);
     Ok(())
 }
 
@@ -159,8 +174,10 @@ fn process_is_coordinator(pid: i32, store: &Path) -> bool {
     let Ok(cmdline) = fs::read(format!("/proc/{pid}/cmdline")) else {
         return false;
     };
-    let cmdline = String::from_utf8_lossy(&cmdline);
-    cmdline.contains("__coordinator") && cmdline.contains(&*store.to_string_lossy())
+    let args: Vec<&[u8]> = cmdline.split(|byte| *byte == 0).collect();
+    let store = store.to_string_lossy();
+    args.iter().any(|arg| *arg == b"__coordinator")
+        && args.iter().any(|arg| *arg == store.as_bytes())
 }
 
 struct ActiveGuard(Arc<AtomicUsize>);
@@ -240,7 +257,7 @@ fn start_daemon(store: &Path, socket: &Path) -> Result<UnixStream, Box<dyn std::
         return Ok(stream);
     }
     let exe = std::env::current_exe()?;
-    Command::new(exe)
+    let mut child = Command::new(exe)
         .arg("__coordinator")
         .arg(store)
         .stdin(Stdio::null())
@@ -251,6 +268,9 @@ fn start_daemon(store: &Path, socket: &Path) -> Result<UnixStream, Box<dyn std::
     while Instant::now() < deadline {
         if let Ok(stream) = UnixStream::connect(socket) {
             return Ok(stream);
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("coordinator exited during start ({status})").into());
         }
         std::thread::sleep(Duration::from_millis(25));
     }

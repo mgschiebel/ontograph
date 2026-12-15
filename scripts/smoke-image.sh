@@ -24,7 +24,8 @@ echo "1. install the example pack into a mounted store"
 
 echo "2. stdio discover"
 frames='{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}'
-printf '%s\n' "$frames" | "$engine" run --rm -i -v "$root/data:/data" "$image" |
+printf '%s\n' "$frames" | "$engine" run --rm -i -v "$root/data:/data" \
+    -e GRAPH_RAG_RUNTIME_DIR=/data/run "$image" |
     grep -q '"id":"graph-rag-minimal-pack"'
 echo "   discover reports the installed pack"
 
