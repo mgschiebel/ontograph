@@ -119,7 +119,7 @@ pub fn fixture_with(questions: Vec<Value>) -> Fixture {
         "fixture": "inline-eval",
         "fixtureVersion": "test",
         "created": "2026-12-12T00:00:00Z",
-        "pack": { "id": "graph-rag-t37", "version": "1" },
+        "pack": { "id": "graph-rag-t37", "version": "2" },
         "graph": {
             "version": "1",
             "sha256": "b46f5adf54e0a14054d38ba1f46f8029aa695af1cb9868cb6a4759d55f6a97bf"

@@ -4,7 +4,7 @@
   "created": "2026-12-12T00:00:00Z",
   "pack": {
     "id": "graph-rag-t37",
-    "version": "1"
+    "version": "2"
   },
   "graph": {
     "version": "1",
@@ -52,16 +52,24 @@
               {
                 "graph": "https://graph-rag.example/t37/pack",
                 "assertor": "https://graph-rag.example/t37#actor-owner",
-                "validity": { "from": "2026-03-01T00:00:00Z", "to": null },
+                "validity": {
+                  "from": "2026-03-01T00:00:00Z",
+                  "to": null
+                },
                 "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
               }
             ],
-            "completeness": { "returned": 2, "complete": true }
+            "completeness": {
+              "returned": 2,
+              "complete": true
+            }
           }
         }
       ],
       "gold": {
-        "answerNodes": ["https://graph-rag.example/t37/pack#requirement-1"],
+        "answerNodes": [
+          "https://graph-rag.example/t37/pack#requirement-1"
+        ],
         "triples": [
           {
             "subject": "https://graph-rag.example/t37/pack#test-1",
@@ -75,7 +83,9 @@
           }
         ]
       },
-      "baseline": { "strict": false }
+      "baseline": {
+        "strict": false
+      }
     },
     {
       "id": "q-story-lookup",
@@ -107,16 +117,24 @@
               {
                 "graph": "https://graph-rag.example/t37/pack",
                 "assertor": "https://graph-rag.example/t37#actor-owner",
-                "validity": { "from": "2026-03-01T00:00:00Z", "to": null },
+                "validity": {
+                  "from": "2026-03-01T00:00:00Z",
+                  "to": null
+                },
                 "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
               }
             ],
-            "completeness": { "returned": 1, "complete": true }
+            "completeness": {
+              "returned": 1,
+              "complete": true
+            }
           }
         }
       ],
       "gold": {
-        "answerNodes": ["https://graph-rag.example/t37/pack#story-1"],
+        "answerNodes": [
+          "https://graph-rag.example/t37/pack#story-1"
+        ],
         "triples": [
           {
             "subject": "https://graph-rag.example/t37/pack#story-1",
@@ -125,7 +143,9 @@
           }
         ]
       },
-      "baseline": { "strict": true }
+      "baseline": {
+        "strict": true
+      }
     },
     {
       "id": "q-three-hop-path",
@@ -178,16 +198,24 @@
               {
                 "graph": "https://graph-rag.example/t37#synthetic-graph",
                 "assertor": "https://graph-rag.example/t37#actor-owner",
-                "validity": { "from": "2026-01-01T00:00:00Z", "to": null },
+                "validity": {
+                  "from": "2026-01-01T00:00:00Z",
+                  "to": null
+                },
                 "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
               }
             ],
-            "completeness": { "returned": 3, "complete": true }
+            "completeness": {
+              "returned": 3,
+              "complete": true
+            }
           }
         }
       ],
       "gold": {
-        "answerNodes": ["https://graph-rag.example/t37#node-delta"],
+        "answerNodes": [
+          "https://graph-rag.example/t37#node-delta"
+        ],
         "triples": [
           {
             "subject": "https://graph-rag.example/t37#node-alpha",
@@ -206,7 +234,9 @@
           }
         ]
       },
-      "baseline": { "strict": false }
+      "baseline": {
+        "strict": false
+      }
     },
     {
       "id": "q-curated-fact",
@@ -238,16 +268,24 @@
               {
                 "graph": "https://graph-rag.example/t37#synthetic-graph",
                 "assertor": "https://graph-rag.example/t37#actor-owner",
-                "validity": { "from": "2026-03-01T00:00:00Z", "to": null },
+                "validity": {
+                  "from": "2026-03-01T00:00:00Z",
+                  "to": null
+                },
                 "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
               }
             ],
-            "completeness": { "returned": 1, "complete": true }
+            "completeness": {
+              "returned": 1,
+              "complete": true
+            }
           }
         }
       ],
       "gold": {
-        "answerNodes": ["https://graph-rag.example/t37#requirement-1"],
+        "answerNodes": [
+          "https://graph-rag.example/t37#requirement-1"
+        ],
         "triples": [
           {
             "subject": "https://graph-rag.example/t37#code-1",
@@ -256,7 +294,9 @@
           }
         ]
       },
-      "baseline": { "strict": false }
+      "baseline": {
+        "strict": false
+      }
     },
     {
       "id": "q-machine-extracted-fact",
@@ -289,16 +329,24 @@
               {
                 "graph": "https://graph-rag.example/t37#synthetic-graph",
                 "assertor": "https://graph-rag.example/t37#extractor-llm",
-                "validity": { "from": "2026-04-01T00:00:00Z", "to": null },
+                "validity": {
+                  "from": "2026-04-01T00:00:00Z",
+                  "to": null
+                },
                 "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
               }
             ],
-            "completeness": { "returned": 1, "complete": true }
+            "completeness": {
+              "returned": 1,
+              "complete": true
+            }
           }
         }
       ],
       "gold": {
-        "answerNodes": ["https://graph-rag.example/t37#requirement-2"],
+        "answerNodes": [
+          "https://graph-rag.example/t37#requirement-2"
+        ],
         "triples": [
           {
             "subject": "https://graph-rag.example/t37#code-2",
@@ -307,7 +355,9 @@
           }
         ]
       },
-      "baseline": { "strict": true }
+      "baseline": {
+        "strict": true
+      }
     },
     {
       "id": "q-executable-not-requirement-bearing",
@@ -340,16 +390,24 @@
               {
                 "graph": "https://graph-rag.example/t37#synthetic-graph",
                 "assertor": "https://graph-rag.example/t37#actor-owner",
-                "validity": { "from": "2026-05-01T00:00:00Z", "to": null },
+                "validity": {
+                  "from": "2026-05-01T00:00:00Z",
+                  "to": null
+                },
                 "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
               }
             ],
-            "completeness": { "returned": 1, "complete": true }
+            "completeness": {
+              "returned": 1,
+              "complete": true
+            }
           }
         }
       ],
       "gold": {
-        "answerNodes": ["https://graph-rag.example/t37#run-smoke"],
+        "answerNodes": [
+          "https://graph-rag.example/t37#run-smoke"
+        ],
         "triples": [
           {
             "subject": "https://graph-rag.example/t37#test-smoke",
@@ -358,7 +416,9 @@
           }
         ]
       },
-      "baseline": { "strict": false }
+      "baseline": {
+        "strict": false
+      }
     },
     {
       "id": "q-stale-edge",
@@ -391,16 +451,24 @@
               {
                 "graph": "https://graph-rag.example/t37#synthetic-graph",
                 "assertor": "https://graph-rag.example/t37#actor-owner",
-                "validity": { "from": "2026-01-10T00:00:00Z", "to": "2026-06-01T00:00:00Z" },
+                "validity": {
+                  "from": "2026-01-10T00:00:00Z",
+                  "to": "2026-06-01T00:00:00Z"
+                },
                 "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
               }
             ],
-            "completeness": { "returned": 1, "complete": true }
+            "completeness": {
+              "returned": 1,
+              "complete": true
+            }
           }
         }
       ],
       "gold": {
-        "answerNodes": ["https://graph-rag.example/t37#requirement-stale"],
+        "answerNodes": [
+          "https://graph-rag.example/t37#requirement-stale"
+        ],
         "triples": [
           {
             "subject": "https://graph-rag.example/t37#story-stale",
@@ -409,7 +477,9 @@
           }
         ]
       },
-      "baseline": { "strict": true }
+      "baseline": {
+        "strict": true
+      }
     },
     {
       "id": "q-uncited-intermediate",
@@ -442,16 +512,24 @@
               {
                 "graph": "https://graph-rag.example/t37/pack",
                 "assertor": "https://graph-rag.example/t37#actor-owner",
-                "validity": { "from": "2026-03-01T00:00:00Z", "to": null },
+                "validity": {
+                  "from": "2026-03-01T00:00:00Z",
+                  "to": null
+                },
                 "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
               }
             ],
-            "completeness": { "returned": 1, "complete": true }
+            "completeness": {
+              "returned": 1,
+              "complete": true
+            }
           }
         }
       ],
       "gold": {
-        "answerNodes": ["https://graph-rag.example/t37/pack#requirement-1"],
+        "answerNodes": [
+          "https://graph-rag.example/t37/pack#requirement-1"
+        ],
         "triples": [
           {
             "subject": "https://graph-rag.example/t37/pack#test-1",
@@ -465,7 +543,9 @@
           }
         ]
       },
-      "baseline": { "strict": true }
+      "baseline": {
+        "strict": true
+      }
     }
   ]
 }
