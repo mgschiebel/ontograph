@@ -100,10 +100,12 @@ const ACTIVITY_NODE: &str = "urn:activity:t59-node";
 const ACTIVITY_CURATED: &str = "urn:activity:t59-curator";
 const ACTIVITY_APPROVAL: &str = "urn:activity:t59-approver";
 
-// In the past relative to the read, so every seeded assertion is current; `TO` stays in the
+// In the past relative to the read, so every seeded assertion is current; `TO` stays far in the
 // future so a closed validity interval is still current (staleness is `trace`'s subject, #58).
+// Anchored to 2099, not a near date: a fixture that becomes past changes the test's meaning
+// without any code change (#90).
 const VALID_FROM: &str = "2026-01-01T00:00:00Z";
-const VALID_TO: &str = "2026-12-31T00:00:00Z";
+const VALID_TO: &str = "2099-12-31T00:00:00Z";
 const APPROVED_AT: &str = "2026-02-01T00:00:00Z";
 
 // ---------------------------------------------------------------------------
