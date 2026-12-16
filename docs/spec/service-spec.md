@@ -383,7 +383,10 @@ semantics, §10.3). To read a validity time, resolve the greatest commit **versi
 hide a later commit — then fold with validity at the requested instant. A time before the first
 commit is `no_results`. History is retained indefinitely for v1: no pruning, no deletes, growth
 documented. `as_of` covers this store's transform history; an install replacement is a new store
-directory, not an older version.
+directory, not an older version. The load activity records its commit version, so the install is a
+pinnable commit and the history survives a restart (measured in #56: a 200-commit store replays one
+pinned read in about 0.2 s on the development host; provenance is about 95% of stored quads at
+~20 quads per assertion, and the replay is linear in those entries).
 
 Two edge semantics are named rather than hidden: (1) a transform assertion of a quad that was
 already present as install-era data **adopts** it into the transform history (same triple in the
