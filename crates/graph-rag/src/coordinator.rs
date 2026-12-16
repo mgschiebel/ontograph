@@ -155,8 +155,7 @@ pub fn stop(store: &Path) -> io::Result<()> {
     let pid_path = socket.with_file_name(PID_FILE);
     let Ok(stream) = UnixStream::connect(&socket) else {
         // Nothing answers: a stale socket and pid are ours to remove.
-        let _ = fs::remove_file(&pid_path);
-        let _ = fs::remove_file(&socket);
+        cleanup(&pid_path, &socket);
         return Ok(());
     };
     let Some(pid) = peer_pid(&stream) else {
@@ -167,11 +166,15 @@ pub fn stop(store: &Path) -> io::Result<()> {
     drop(stream);
     if process_gone(pid) {
         // The peer exited after we connected: nothing owns the store, clean up and stop here.
-        let _ = fs::remove_file(&pid_path);
-        let _ = fs::remove_file(&socket);
+        cleanup(&pid_path, &socket);
         return Ok(());
     }
     if !process_is_coordinator(pid, &store) {
+        // It may have exited between the liveness and identity checks: re-check before refusing.
+        if process_gone(pid) {
+            cleanup(&pid_path, &socket);
+            return Ok(());
+        }
         return Err(io::Error::other(
             "coordinator socket names a process that is not this store's coordinator",
         ));
@@ -190,9 +193,13 @@ pub fn stop(store: &Path) -> io::Result<()> {
         return Err(io::Error::other("coordinator did not stop after SIGTERM"));
     }
     // Only unlink after the process is confirmed gone.
-    let _ = fs::remove_file(&pid_path);
-    let _ = fs::remove_file(&socket);
+    cleanup(&pid_path, &socket);
     Ok(())
+}
+
+fn cleanup(pid_path: &Path, socket: &Path) {
+    let _ = fs::remove_file(pid_path);
+    let _ = fs::remove_file(socket);
 }
 
 fn process_exists(pid: i32) -> bool {
@@ -219,12 +226,14 @@ fn process_gone(pid: i32) -> bool {
     if !process_exists(pid) {
         return true;
     }
+    // An unreadable /proc cannot prove the process idle, so treat it as live and let the caller
+    // fail closed rather than swap a store under it.
     let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return true;
+        return false;
     };
     // `pid (comm) state ...`: the comm may contain spaces and parentheses, so split at the last.
     let Some((_, rest)) = stat.rsplit_once(')') else {
-        return true;
+        return false;
     };
     rest.trim_start().starts_with('Z')
 }

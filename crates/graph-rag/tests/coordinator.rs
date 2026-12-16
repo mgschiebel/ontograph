@@ -632,8 +632,9 @@ fn install_stops_a_live_coordinator_whose_pid_file_is_missing() {
     );
 }
 
-/// #85 review round 2: the lock is keyed by the canonical path, the rename acts on the literal one,
-/// so a symlinked store would split those identities across the swap window. Install refuses it.
+/// #85 review round 2/3: the lock is keyed by the canonical path, the rename acts on the literal
+/// one, so a symlinked store would split those identities across the swap window. Install and
+/// rollback refuse it — including the trailing-slash spelling, which path resolution follows.
 #[test]
 fn a_symlinked_store_path_is_refused_by_install_and_rollback() {
     let temp = TempDir::new("symlink-store");
@@ -641,29 +642,75 @@ fn a_symlinked_store_path_is_refused_by_install_and_rollback() {
     install(&real);
     let link = temp.path().join("store");
     std::os::unix::fs::symlink(&real, &link).expect("store symlink");
+    let spelled = PathBuf::from(format!("{}/", link.display()));
 
     for verb in ["install", "rollback"] {
-        let mut command = Command::new(binary());
-        command.arg(verb).arg(&link);
-        if verb == "install" {
-            command.arg(fixture_pack());
+        for path in [&link, &spelled] {
+            let mut command = Command::new(binary());
+            command.arg(verb).arg(path);
+            if verb == "install" {
+                command.arg(fixture_pack());
+            }
+            let output = command.output().expect("graph-rag runs");
+            assert!(
+                !output.status.success(),
+                "{verb} on {} is refused",
+                path.display()
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains("is a symlink"),
+                "{verb} names the reason: {stderr}"
+            );
         }
-        let output = command.output().expect("graph-rag runs");
-        assert!(
-            !output.status.success(),
-            "{verb} on a symlinked store path is refused"
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains("is a symlink"),
-            "{verb} names the reason: {stderr}"
-        );
     }
 
-    // The real store is untouched and still answers through the symlink.
+    // The real store was not displaced and still answers; the link still points at it.
+    assert_eq!(fs::read_link(&link).expect("link target"), real);
     let runtime = temp.path().join("run");
-    let mut client = shim(&link, &runtime);
+    let mut client = shim(&real, &runtime);
     assert_eq!(discover(&mut client)["pack"]["id"], "graph-rag-t37");
+    let mut through_link = shim(&link, &runtime);
+    assert_eq!(
+        discover(&mut through_link)["pack"]["id"],
+        "graph-rag-t37",
+        "a shim through the symlink serves the real store"
+    );
+}
+
+/// #85 review round 3: `stop` identifies the coordinator by the raw bytes of its argv path, so a
+/// non-UTF-8 store path must still match its own coordinator.
+#[test]
+fn a_non_utf8_store_path_stops_and_reinstalls() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp = TempDir::new("non-utf8");
+    let store = temp.path().join(OsStr::from_bytes(b"store-\xff\xfe"));
+    install(&store);
+    let runtime = temp.path().join("run");
+    let mut command = shim_command(&store, &runtime);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("shim spawns");
+    let stdin = child.stdin.take().expect("stdin");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut client = StdioClient::new(BufReader::new(stdout), stdin);
+    assert_eq!(discover(&mut client)["pack"]["id"], "graph-rag-t37");
+
+    // The idempotent reinstall stops the live owner, which needs the argv comparison to succeed.
+    install_with_runtime(&store, Some(&runtime));
+    let reply = client.request("server/discover", serde_json::json!({}));
+    assert!(
+        reply.is_err(),
+        "the coordinator on the raw-byte path was stopped"
+    );
+    drop(client);
+    let _ = child.wait();
+    let mut fresh = shim(&store, &runtime);
+    assert_eq!(discover(&mut fresh)["pack"]["id"], "graph-rag-t37");
 }
 
 /// #85 residual 2: a symlink where the runtime directory belongs is refused, never followed.

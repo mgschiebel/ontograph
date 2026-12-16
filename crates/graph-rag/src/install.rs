@@ -128,6 +128,7 @@ pub fn install_with_policy(
     pack_dir: &Path,
     policy: ViolationPolicy,
 ) -> Result<InstallReport, Box<dyn std::error::Error>> {
+    let store_dir = &normalize_store(store_dir);
     refuse_symlinked_store(store_dir)?;
     let (mut record, manifest_digest) = read_manifest(pack_dir)?;
     record.violation_policy = policy;
@@ -203,11 +204,15 @@ pub fn install_with_policy(
 /// # Errors
 /// No previous snapshot, or the swap failed.
 pub fn rollback(store_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let store_dir = &normalize_store(store_dir);
     refuse_symlinked_store(store_dir)?;
     let previous = sibling(store_dir, ".previous")?;
     if !previous.exists() {
         return Err(format!("no previous snapshot at {}", previous.display()).into());
     }
+    // A `.previous` that is a symlink would be renamed *into* the store path, recreating the state
+    // install now refuses (#85 review).
+    refuse_symlinked_store(&previous)?;
     // Same path-keyed lock as install: a start that races the rollback waits for the renames.
     let _start = crate::coordinator::lock_start(store_dir)?;
     crate::coordinator::stop(store_dir)?;
@@ -349,8 +354,15 @@ fn read_manifest(dir: &Path) -> Result<(PackRecord, String), Box<dyn std::error:
     ))
 }
 
-/// `<store-dir><suffix>` beside the store: staging/discard suffixes carry a pid, `.previous` is
-/// stable so a later `rollback` process finds it.
+/// A store path without a trailing separator. A trailing `/` makes path resolution follow a final
+/// symlink, so the symlink guard and the swap would disagree with the lock (#85 review).
+fn normalize_store(store_dir: &Path) -> PathBuf {
+    match store_dir.file_name() {
+        Some(name) => store_dir.parent().unwrap_or(Path::new("")).join(name),
+        None => store_dir.to_path_buf(),
+    }
+}
+
 /// A store that install or rollback renames must be a real directory. The start lock is keyed by
 /// the canonical path while `rename` acts on the literal one, so a symlinked store would leave the
 /// two identities split across the swap window and defeat the lock (#85 review).
@@ -366,6 +378,8 @@ fn refuse_symlinked_store(store_dir: &Path) -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
+/// `<store-dir><suffix>` beside the store: staging/discard suffixes carry a pid, `.previous` is
+/// stable so a later `rollback` process finds it.
 fn sibling(store_dir: &Path, suffix: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let name = store_dir
         .file_name()

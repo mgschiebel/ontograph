@@ -267,7 +267,7 @@ arguments in [tools](../reference/tools.md).
 |---|---|---|
 | `no previous snapshot at …store.previous` | Second rollback, or never installed a replacement. | Nothing to restore; install the pack you want. |
 | `refused rebind of <urn:graph:default>` | Different digest with the same entry IRIs. | Migration is not built; ship versioned entry IRIs or a different pack. |
-| `store path … is a symlink` | The store path's last component is a symlink. Install and rollback rename the store directory, so their start lock would key a different path than the rename. | Point at the real directory, or install into a new real path. A symlinked parent directory is fine. |
+| `store path … is a symlink` | The store path's last component is a symlink (also for a symlinked `.previous` during rollback). Install and rollback rename the store directory, so their start lock would key a different path than the rename. | Point at the real directory, or install into a new real path. A symlinked parent directory is fine. |
 | `size mismatch` / `sha256 mismatch` | Payload edited after pinning, or the wrong pack directory. | Fix the manifest pins or restore the bytes; the live store is untouched. |
 | `Database already open. Cannot acquire lock.` | Another server process holds the store. | Stop the other process; one server per store. |
 | `--http address … is not loopback` | Non-loopback bind. | Use `127.0.0.1:<port>`. |
