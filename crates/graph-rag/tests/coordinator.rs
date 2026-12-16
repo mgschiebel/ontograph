@@ -511,6 +511,12 @@ fn a_replacement_install_waits_for_the_start_lock_and_swaps_under_it() {
         !installer.is_finished(),
         "a replacement install waits for the start lock before it stops the owner"
     );
+    assert!(
+        client
+            .request("server/discover", serde_json::json!({}))
+            .is_ok(),
+        "the live owner still serves while the install waits: stop happens under the lock"
+    );
 
     drop(held);
     installer.join().expect("install thread joins");
@@ -624,6 +630,40 @@ fn install_stops_a_live_coordinator_whose_pid_file_is_missing() {
         daemon_pids(&store).is_empty(),
         "no owner survives the install"
     );
+}
+
+/// #85 review round 2: the lock is keyed by the canonical path, the rename acts on the literal one,
+/// so a symlinked store would split those identities across the swap window. Install refuses it.
+#[test]
+fn a_symlinked_store_path_is_refused_by_install_and_rollback() {
+    let temp = TempDir::new("symlink-store");
+    let real = temp.path().join("real-store");
+    install(&real);
+    let link = temp.path().join("store");
+    std::os::unix::fs::symlink(&real, &link).expect("store symlink");
+
+    for verb in ["install", "rollback"] {
+        let mut command = Command::new(binary());
+        command.arg(verb).arg(&link);
+        if verb == "install" {
+            command.arg(fixture_pack());
+        }
+        let output = command.output().expect("graph-rag runs");
+        assert!(
+            !output.status.success(),
+            "{verb} on a symlinked store path is refused"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("is a symlink"),
+            "{verb} names the reason: {stderr}"
+        );
+    }
+
+    // The real store is untouched and still answers through the symlink.
+    let runtime = temp.path().join("run");
+    let mut client = shim(&link, &runtime);
+    assert_eq!(discover(&mut client)["pack"]["id"], "graph-rag-t37");
 }
 
 /// #85 residual 2: a symlink where the runtime directory belongs is refused, never followed.

@@ -165,6 +165,12 @@ pub fn stop(store: &Path) -> io::Result<()> {
         ));
     };
     drop(stream);
+    if process_gone(pid) {
+        // The peer exited after we connected: nothing owns the store, clean up and stop here.
+        let _ = fs::remove_file(&pid_path);
+        let _ = fs::remove_file(&socket);
+        return Ok(());
+    }
     if !process_is_coordinator(pid, &store) {
         return Err(io::Error::other(
             "coordinator socket names a process that is not this store's coordinator",
@@ -175,12 +181,12 @@ pub fn stop(store: &Path) -> io::Result<()> {
         libc::kill(pid, libc::SIGTERM);
     }
     for _ in 0..100 {
-        if !process_exists(pid) {
+        if process_gone(pid) {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    if process_exists(pid) {
+    if !process_gone(pid) {
         return Err(io::Error::other("coordinator did not stop after SIGTERM"));
     }
     // Only unlink after the process is confirmed gone.
@@ -195,16 +201,32 @@ fn process_exists(pid: i32) -> bool {
 }
 
 fn process_is_coordinator(pid: i32, store: &Path) -> bool {
-    if !process_exists(pid) {
+    if process_gone(pid) {
         return false;
     }
     let Ok(cmdline) = fs::read(format!("/proc/{pid}/cmdline")) else {
         return false;
     };
     let args: Vec<&[u8]> = cmdline.split(|byte| *byte == 0).collect();
-    let store = store.to_string_lossy();
-    args.iter().any(|arg| *arg == b"__coordinator")
-        && args.iter().any(|arg| *arg == store.as_bytes())
+    // Compare raw path bytes: a non-UTF-8 store path must still match its own argv.
+    let store = store.as_os_str().as_encoded_bytes();
+    args.iter().any(|arg| *arg == b"__coordinator") && args.contains(&store)
+}
+
+/// A pid that no longer owns anything: gone, or a zombie its parent has not reaped yet. A zombie
+/// answers signal 0 but cannot be serving a store.
+fn process_gone(pid: i32) -> bool {
+    if !process_exists(pid) {
+        return true;
+    }
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return true;
+    };
+    // `pid (comm) state ...`: the comm may contain spaces and parentheses, so split at the last.
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return true;
+    };
+    rest.trim_start().starts_with('Z')
 }
 
 struct ActiveGuard(Arc<AtomicUsize>);

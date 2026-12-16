@@ -128,6 +128,7 @@ pub fn install_with_policy(
     pack_dir: &Path,
     policy: ViolationPolicy,
 ) -> Result<InstallReport, Box<dyn std::error::Error>> {
+    refuse_symlinked_store(store_dir)?;
     let (mut record, manifest_digest) = read_manifest(pack_dir)?;
     record.violation_policy = policy;
     let config = config_for(&record);
@@ -202,6 +203,7 @@ pub fn install_with_policy(
 /// # Errors
 /// No previous snapshot, or the swap failed.
 pub fn rollback(store_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    refuse_symlinked_store(store_dir)?;
     let previous = sibling(store_dir, ".previous")?;
     if !previous.exists() {
         return Err(format!("no previous snapshot at {}", previous.display()).into());
@@ -349,6 +351,21 @@ fn read_manifest(dir: &Path) -> Result<(PackRecord, String), Box<dyn std::error:
 
 /// `<store-dir><suffix>` beside the store: staging/discard suffixes carry a pid, `.previous` is
 /// stable so a later `rollback` process finds it.
+/// A store that install or rollback renames must be a real directory. The start lock is keyed by
+/// the canonical path while `rename` acts on the literal one, so a symlinked store would leave the
+/// two identities split across the swap window and defeat the lock (#85 review).
+fn refuse_symlinked_store(store_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    if fs::symlink_metadata(store_dir).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return Err(format!(
+            "store path {} is a symlink; install and rollback rename the store directory and need \
+             a real directory",
+            store_dir.display()
+        )
+        .into());
+    }
+    Ok(())
+}
+
 fn sibling(store_dir: &Path, suffix: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let name = store_dir
         .file_name()
