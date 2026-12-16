@@ -148,7 +148,9 @@ pub fn install_with_policy(
             // Idempotent: the loader still verifies every pin, then sees the same binding and
             // commits nothing. It still validates, so a sidecar from before #44 learns the state.
             // The live coordinator holds a redb handle and the old sidecar; stop it only now,
-            // after the manifest proved this is a real, matching reinstall.
+            // after the manifest proved this is a real, matching reinstall, and hold the start lock
+            // so no shim starts an owner in the middle of this rewrite.
+            let _start = crate::coordinator::lock_start(store_dir)?;
             crate::coordinator::stop(store_dir)?;
             let store = RedbStore::open(store_dir)?;
             let loaded = load_pack_with_policy(pack_dir, &store, record.violation_policy)?;
@@ -204,6 +206,8 @@ pub fn rollback(store_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     if !previous.exists() {
         return Err(format!("no previous snapshot at {}", previous.display()).into());
     }
+    // Same path-keyed lock as install: a start that races the rollback waits for the renames.
+    let _start = crate::coordinator::lock_start(store_dir)?;
     crate::coordinator::stop(store_dir)?;
     let discarded = sibling(store_dir, &format!(".rollback-{}", std::process::id()))?;
     let _ = fs::remove_dir_all(&discarded);
@@ -257,8 +261,10 @@ fn stage_and_swap(
     // §10.2: the store directory is 0700; filesystem permissions are the access boundary.
     fs::set_permissions(staging, fs::Permissions::from_mode(0o700))?;
 
-    // The replacement is about to rename the store; stop the coordinator now. A start that
-    // slips into the gap is the documented ADR-0006 same-store race, not a second writer.
+    // The replacement is about to rename the store, and the start lock is keyed by the store
+    // *path*, not the directory inode: hold it across stop+swap so a starting shim waits and then
+    // starts on the new snapshot, never on the directory that is being renamed to `.previous`.
+    let _start = crate::coordinator::lock_start(store_dir)?;
     crate::coordinator::stop(store_dir)?;
 
     let previous = sibling(store_dir, ".previous")?;

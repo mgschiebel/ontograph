@@ -259,6 +259,12 @@ fn the_store_and_socket_are_permission_boundaries() {
         .mode()
         & 0o777;
     assert_eq!(mode, 0o600, "the coordinator socket is 0600");
+    let mode = fs::metadata(socket.parent().expect("socket has a directory"))
+        .expect("runtime directory metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o700, "the runtime directory is 0700");
 }
 
 #[test]
@@ -341,4 +347,133 @@ fn install_stops_a_live_coordinator_before_the_swap() {
     let mut fresh = shim(&store, &runtime);
     let manifest = discover(&mut fresh);
     assert_eq!(manifest["pack"]["id"], "graph-rag-t37");
+}
+
+/// #85 residual 1: the start lock is keyed by the store path and lives beside the socket, so the
+/// install swap neither moves it nor interrupts it. Install holds it across stop+swap; a shim that
+/// starts in that window waits, then starts on the new snapshot.
+#[test]
+fn an_install_waits_for_the_start_lock_and_the_lock_never_moves_with_the_store() {
+    let temp = TempDir::new("swap-lock");
+    let store = temp.path().join("store");
+    install(&store);
+    let runtime = temp.path().join("run");
+
+    let held = graph_rag::coordinator::lock_start_in(&store, &runtime).expect("the start lock");
+    let store_for_install = store.clone();
+    let runtime_for_install = runtime.clone();
+    let installer = std::thread::spawn(move || {
+        install_with_runtime(&store_for_install, Some(&runtime_for_install));
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(
+        !installer.is_finished(),
+        "the install waits while the start lock is held"
+    );
+
+    drop(held);
+    installer.join().expect("the install thread joins");
+    assert!(
+        !store.join("coordinator.lock").exists(),
+        "no lock file is left inside the store snapshot"
+    );
+
+    let mut client = shim(&store, &runtime);
+    let manifest = discover(&mut client);
+    assert_eq!(manifest["pack"]["id"], "graph-rag-t37");
+    let lock = find_socket(&runtime).with_file_name("coordinator.lock");
+    assert!(lock.exists(), "the start lock lives beside the socket");
+}
+
+/// #85 residual 1: a shim start behind the held lock starts no owner, so it cannot bind the socket
+/// to the directory that is being swapped out from under it.
+#[test]
+fn a_start_behind_the_held_lock_spawns_no_owner() {
+    let temp = TempDir::new("start-lock");
+    let store = temp.path().join("store");
+    install(&store);
+    let runtime = temp.path().join("run");
+
+    let held = graph_rag::coordinator::lock_start_in(&store, &runtime).expect("the start lock");
+    let store_for_shim = store.clone();
+    let runtime_for_shim = runtime.clone();
+    let starter = std::thread::spawn(move || shim(&store_for_shim, &runtime_for_shim));
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(
+        daemon_pids(&store).is_empty(),
+        "no coordinator starts while the start lock is held"
+    );
+
+    drop(held);
+    let mut client = starter.join().expect("the starter thread joins");
+    let manifest = discover(&mut client);
+    assert_eq!(manifest["pack"]["id"], "graph-rag-t37");
+}
+
+/// #85 residual 2: a symlink where the runtime directory belongs is refused, never followed.
+#[test]
+fn a_symlinked_runtime_directory_fails_closed() {
+    let temp = TempDir::new("squat");
+    let store = temp.path().join("store");
+    install(&store);
+    let runtime = temp.path().join("run");
+    fs::create_dir_all(&runtime).expect("runtime root");
+    let uid = unsafe { libc::geteuid() };
+    let squatted = runtime.join(format!("graph-rag-{uid}"));
+    std::os::unix::fs::symlink(temp.path(), &squatted).expect("squatted symlink");
+
+    let mut command = shim_command(&store, &runtime);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = command.output().expect("the shim runs");
+    assert!(
+        !output.status.success(),
+        "a squatted runtime directory is a start failure"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("not a directory"),
+        "the diagnostic names the squat: {stderr}"
+    );
+    assert!(daemon_pids(&store).is_empty(), "no owner starts");
+}
+
+/// #85 residual 3: a connection shed at the cap gets the handshake and a typed limit error, not a
+/// bare close the shim would report as a death.
+#[test]
+fn a_connection_over_the_cap_gets_a_typed_limit_error() {
+    let temp = TempDir::new("cap");
+    let store = temp.path().join("store");
+    install(&store);
+    let runtime = temp.path().join("run");
+    let mut first = shim(&store, &runtime);
+    discover(&mut first);
+    let socket = find_socket(&runtime);
+
+    // The shim holds one of the 64 connections; fill the rest and let the daemon count them.
+    let mut held = Vec::new();
+    for _ in 0..63 {
+        let stream = UnixStream::connect(&socket).expect("connect to the coordinator");
+        let mut handshake = String::new();
+        BufReader::new(stream.try_clone().expect("clone"))
+            .read_line(&mut handshake)
+            .expect("handshake");
+        assert!(handshake.starts_with("graph-rag-coordinator"));
+        held.push(stream);
+    }
+    std::thread::sleep(Duration::from_millis(200));
+
+    let shed = UnixStream::connect(&socket).expect("connect past the cap");
+    let mut reader = BufReader::new(shed);
+    let mut handshake = String::new();
+    reader.read_line(&mut handshake).expect("handshake");
+    assert!(handshake.starts_with("graph-rag-coordinator"));
+    let mut reply = String::new();
+    reader.read_line(&mut reply).expect("limit reply");
+    assert!(
+        reply.contains("-32001"),
+        "the shed connection gets a typed limit error: {reply:?}"
+    );
 }

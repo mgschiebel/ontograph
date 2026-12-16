@@ -74,7 +74,10 @@ and #78.
   `--http` server on the same store fails with the redb lock error.
 - **Give stdio a writable runtime directory.** Set `GRAPH_RAG_RUNTIME_DIR` to a directory on the
   mounted data volume (for example `/data/run`); otherwise it falls back to
-  `$XDG_RUNTIME_DIR` or `/tmp`, which a read-only rootfs does not provide.
+  `$XDG_RUNTIME_DIR` or `/tmp`, which a read-only rootfs does not provide. The service creates a
+  `0700` directory per uid and store path there and refuses a symlinked or foreign-owned path; with
+  the `/tmp` fallback another user can make a start fail, so set the variable whenever `/tmp` is
+  shared.
 - **Read-only or immutable rootfs is fine with that variable set**; only the mounted data
   directory and the runtime directory are written.
 

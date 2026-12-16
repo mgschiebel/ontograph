@@ -7,10 +7,12 @@ service spec §10; this page is the decision and its consequences.
 
 1. **One coordinator owns a store.** `graph-rag <store-dir>` becomes a stdio shim that lazily
    starts or joins a per-store coordinator. The coordinator is started race-free under
-   `flock(store-dir/coordinator.lock)`, re-probes under the lock, and binds+listens before
-   releasing it. The socket lives in a short, `0700` runtime directory keyed by the canonical
-   store path, not inside the store directory (the 107-byte `sun_path` limit fails closed for
-   many real paths).
+   `flock(<runtime-dir>/coordinator.lock)`, re-probes under the lock, and binds+listens before
+   releasing it. The socket and the start lock live in a short, `0700` runtime directory keyed by
+   the canonical store path, not inside the store directory (the 107-byte `sun_path` limit fails
+   closed for many real paths). The lock is keyed by the store **path**, not the directory inode,
+   and install/rollback hold it across the stop-and-swap, so a start racing a swap cannot spawn a
+   daemon for the directory being renamed to `.previous`.
 2. **The shim never silently recovers.** A protocol-version handshake runs on connect. Daemon
    death or an idle exit is a real EOF: the shim exits non-zero with a diagnostic and does not
    reconnect or replay an in-flight write. The daemon never inherits the starter's stdio.
@@ -28,6 +30,10 @@ service spec §10; this page is the decision and its consequences.
   fails on the redb lock and there is no shared page/TTL state.
 - **Coordinator socket inside the store directory** — one object for permissions, but the path
   length limit makes it fail closed on realistic directories.
+- **Start lock inside the store directory** — one object for permissions, but an install renames
+  the directory and moves the lock inode with it, so a start racing the swap can lock the old copy
+  and serve the renamed snapshot. The lock lives beside the socket instead, keyed by the store
+  path.
 - **Reconnect/replay after daemon death** — hides an uncertain write boundary; rejected.
 - **Remote in v1** — would require TLS, auth, `Origin`/`Content-Type` validation, a read timeout
   and real remote readiness; none exists today.

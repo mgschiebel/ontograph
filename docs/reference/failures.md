@@ -66,6 +66,7 @@ stream on a single bad frame.
 | `-32602` | `tools/call` has no tool name, or names a tool the service does not serve. |
 | `-32603` | A tool argument is malformed, or the store fails while serving. |
 | `-32020` | HTTP only: the `MCP-Protocol-Version` header and the request's `params._meta` version are both present and disagree. Returned as HTTP 400. |
+| `-32001` | Coordinator cap only (stdio shim): the store's coordinator already has 64 connections, or this connection reached its 10,000-request cap. The reply carries `id: null` when the shed connection had not sent a frame yet, else the capping frame's `id`. The connection then ends; the shim exits non-zero and never reconnects, so a later shim starts a fresh session. Source: `src/coordinator.rs`, `src/transport.rs`; #85. |
 
 The HTTP listener also refuses at the transport layer, without a JSON-RPC envelope: `403` for a
 present non-loopback `Origin`, `408` on a read timeout, `413` for a body over 1 MiB, `415` for a

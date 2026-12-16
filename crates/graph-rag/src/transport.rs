@@ -30,6 +30,14 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
+/// Implementation-defined server error (JSON-RPC §5.1): a coordinator cap, not a protocol fault.
+pub(crate) const SERVER_BUSY: i64 = -32001;
+
+/// A typed capacity reply (#85): a capped session ends with an error an agent can read, not a
+/// bare close that looks like a daemon death.
+pub(crate) fn busy_reply(id: Value, message: &str) -> Value {
+    error_reply(id, SERVER_BUSY, message.to_owned())
+}
 
 /// Payload budget under a page cap: the cap minus the envelope reserve, saturating at zero.
 pub fn usable_payload_bytes(page_cap: usize) -> usize {
@@ -218,11 +226,23 @@ pub fn serve_with_pages(
     let mut line = String::new();
     let mut served = 0usize;
     loop {
-        if served >= max_requests {
-            return Ok(());
-        }
         line.clear();
         if reader.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        if served >= max_requests {
+            // Answer the frame that trips the cap with a typed error, then end the connection. The
+            // shim never reconnects; the caller sees a limit, not a death.
+            let id = serde_json::from_str::<Value>(line.trim_end())
+                .ok()
+                .and_then(|frame| frame.get("id").cloned())
+                .unwrap_or(Value::Null);
+            let reply = busy_reply(
+                id,
+                "coordinator request cap reached on this connection; the session ended",
+            );
+            writeln!(writer, "{reply}")?;
+            writer.flush()?;
             return Ok(());
         }
         served += 1;
@@ -443,10 +463,8 @@ mod tests {
     use crate::store::MemoryStore;
     use std::path::Path;
 
-    #[test]
-    fn discover_wire_form_uses_mcp_shapes_not_the_typed_bools() {
-        let store = MemoryStore::open(Path::new(".")).unwrap();
-        let config = DiscoverConfig {
+    fn config() -> DiscoverConfig {
+        DiscoverConfig {
             pack: PackIdentity {
                 id: "urn:ex:pack".into(),
                 version: "v1".into(),
@@ -457,7 +475,44 @@ mod tests {
             refusals: Vec::new(),
             validation: Validation::Unvalidated,
             violation_policy: ViolationPolicy::Fail,
-        };
+        }
+    }
+
+    #[test]
+    fn the_request_cap_answers_the_extra_frame_with_a_typed_limit_error() {
+        let store = MemoryStore::open(Path::new(".")).unwrap();
+        let config = config();
+        let pages = Mutex::new(PageStore::new(PageConfig {
+            page_bytes: PAGE_CAP_BYTES,
+            ttl_seconds: STATE_HANDLE_TTL_SECONDS,
+        }));
+        let input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{}}\n\
+                     {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"server/discover\",\"params\":{}}\n";
+        let mut output = Vec::new();
+        serve_with_pages(&store, &config, &pages, 1, input.as_bytes(), &mut output).unwrap();
+        let lines: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2, "one served reply, one limit reply");
+        assert!(
+            lines[0].get("result").is_some(),
+            "the first request is served: {}",
+            lines[0]
+        );
+        assert_eq!(lines[1]["id"], 2, "the limit reply names the caller's id");
+        assert_eq!(
+            lines[1]["error"]["code"], SERVER_BUSY,
+            "the cap is a typed limit error, not a death: {}",
+            lines[1]
+        );
+    }
+
+    #[test]
+    fn discover_wire_form_uses_mcp_shapes_not_the_typed_bools() {
+        let store = MemoryStore::open(Path::new(".")).unwrap();
+        let config = config();
         let wire = discover_value(&discover::discover(&store, &config).unwrap());
 
         assert_eq!(

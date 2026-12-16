@@ -14,13 +14,21 @@ sharing between store directories.
 
 ```text
 store/                 the directory you pass to every command (0700)
-  coordinator.lock     start lock for the store's one coordinator
   store.redb           the graph and provenance (redb)
   pack.json            install sidecar: pack id, version, digest, entries, refusals, validation, policy
 store.previous         previous snapshot, kept by the last replacement install
 store.installing-<pid> staging directory, only while an install is running
 store.rollback-<pid>   discarded directory, only while a rollback is running
+
+$GRAPH_RAG_RUNTIME_DIR/graph-rag-<uid>/<hash>/   (0700; $XDG_RUNTIME_DIR or /tmp if unset)
+  coordinator.lock     start lock for this store (0600), keyed by the store path
+  coordinator.sock     the store's coordinator socket (0600)
+  coordinator.pid      the running coordinator's pid, removed on a clean exit
 ```
+
+The coordinator's files live in the runtime directory, not in the store: an install renames the
+store directory, and a lock inside it would move with the rename and let a racing start lock the
+old copy.
 
 The service never fetches anything at query time. Pack payloads were pinned, verified and loaded
 offline at install; the graph is the artefact after that.
@@ -33,9 +41,10 @@ is a shim that joins the store's one coordinator, starting it lazily if needed. 
 graph-rag: store backend error: Database already open. Cannot acquire lock.
 ```
 
-Install and rollback stop the coordinator before swapping the store directory, so a later shim
-starts a fresh coordinator on the new snapshot. The coordinator idles out after its last client
-and removes its socket.
+Install and rollback stop the coordinator before swapping the store directory, and hold the
+store's start lock across that swap, so a later shim starts a fresh coordinator on the new
+snapshot and a start that races the swap waits instead of opening the renamed directory. The
+coordinator idles out after its last client and removes its socket.
 
 ## Install and verify
 
@@ -216,6 +225,7 @@ unknown licence id or an undocumented role installs and is listed under
 | Pagination handle | Expires 900 seconds after it was minted. An expired handle refuses with "repeat the original request"; an unknown handle refuses too. |
 | Refusals | A normal result with `status: "refused"`, empty facts, and the corrective action in `completeness.note`. `isError` is not set. |
 | Faults | Only genuine faults are JSON-RPC errors (`-32603` plus the parse/request/method/params codes). A bad frame never ends the stream. |
+| Coordinator cap | 64 connections per store and 10,000 requests per connection. A breach is `-32001` and ends that connection; the shim never reconnects, so the next shim starts a fresh session. |
 | Deletes | None. Assertions are retracted or reinstated through `transform`; the record is kept. |
 | Lapsed rows | A row whose validity window has closed is still returned with `[stale: validity closed]` in its text. |
 | Retracted rows | An assertion whose only support is retracted is not current evidence and does not appear in a query row. `trace` still reports the edge, marked `[retracted: prov:invalidated]`. |

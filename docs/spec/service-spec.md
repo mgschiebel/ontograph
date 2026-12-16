@@ -722,10 +722,13 @@ the tenant boundary.
 ### 10.2 Local coordination
 
 A store has one **owner**: a per-store coordinator. `graph-rag <store-dir>` is a stdio shim that
-lazily starts or joins it. Start is serialised by `flock(store-dir/coordinator.lock)` followed by a
-re-probe under the lock; the socket is bound and listening before the lock is released. The socket
-lives in a short, `0700` runtime directory keyed by the canonical store path; `sun_path` is 107
-bytes and a failed bind is a failure, never a silent fallback.
+lazily starts or joins it. Start is serialised by `flock(<runtime-dir>/coordinator.lock)` followed
+by a re-probe under the lock; the socket is bound and listening before the lock is released. The
+socket and the lock live in a short, `0700` runtime directory keyed by the canonical store path
+(runtime dir `0700`, lock `0600`); `sun_path` is 107 bytes and a failed bind is a failure, never a
+silent fallback. The lock is keyed by the store **path**, not by the directory inode, and install
+and rollback hold it across their stop-and-swap, so a start that races a swap waits and then starts
+on the new snapshot instead of on the directory being renamed to `.previous`.
 
 A version handshake runs on every connect. Daemon death and idle exit are real EOFs: the shim
 exits non-zero with a diagnostic and never silently reconnects or replays an in-flight write. The
@@ -734,7 +737,10 @@ swapping the directory, so no session observes a swapped store through a stale h
 control is filesystem permissions — store `0700`, socket `0600`, same uid — which separates
 **users**, not **harnesses**; same-uid processes can connect, replace the socket or kill the daemon.
 The coordinator caps concurrent connections and requests and bounds slow-client impact;
-thread-per-connection alone is not store-concurrency safety.
+thread-per-connection alone is not store-concurrency safety. A connection shed at the connection
+cap still receives the handshake and a typed JSON-RPC error (`-32001`), and the frame that trips a
+connection's request cap gets the same typed error, so a cap is a limit a client can read, not a
+death it has to diagnose.
 
 ### 10.3 Graph scope and attach
 
@@ -790,8 +796,16 @@ proxy in front of this release must not be documented as remote support.
 - **Signals and EOF.** There are no signal handlers. SIGINT/SIGTERM terminate; stdio EOF exits 0;
   a coordinator's death fails the shim fast. There is no graceful drain guarantee.
 - **Diagnostics.** Protocol bytes go to stdout and nothing else; diagnostics go to stderr.
-- **Resources.** One server/coordinator per store; a second one fails on the redb lock. There is no
-  built-in log rotation or connection cap in v1; the coordinator cap is part of its build ticket.
+- **Resources.** One server/coordinator per store; a second one fails on the redb lock. The
+  coordinator caps concurrent connections (64) and requests per connection (10,000); a cap breach
+  is a typed JSON-RPC error (`-32001`) and ends that connection. There is no built-in log rotation
+  in v1.
+- **Runtime directory.** The coordinator's socket and start lock live in
+  `$GRAPH_RAG_RUNTIME_DIR` (else `$XDG_RUNTIME_DIR`, else `/tmp`), in a `0700` directory per uid and
+  per store path. A path that is not a `0700` directory owned by the service uid — a symlink or a
+  squatted path — fails the start closed, never redirects the socket. With the `/tmp` fallback
+  another user can make a start fail, not take it over; set the variable explicitly when `/tmp` is
+  not appropriate.
 - **Harness conformance.** Newline-delimited JSON-RPC on stdio, one JSON object per line, no
   `initialize` handshake; `server/discover` is the first call. `tools/call` carries the §3.3
   envelope plus MCP's `content` and `structuredContent`. The HTTP transport is one self-contained

@@ -1,9 +1,14 @@
 //! Per-store coordinator and stdio shim (service spec §10.2, ADR-0006, ticket #85).
 //!
 //! `graph-rag <store-dir>` is a shim: it connects to the store's coordinator, starting one under
-//! `flock(<store>/coordinator.lock)` when no daemon answers. The shim never reconnects: a daemon
-//! that goes away is a real EOF and a non-zero exit. The socket lives in a `0700` runtime
-//! directory; the store is `0700` and the socket `0600`. That separates users, not harnesses.
+//! `flock(<runtime-dir>/coordinator.lock)` when no daemon answers. The shim never reconnects: a
+//! daemon that goes away is a real EOF and a non-zero exit. The socket and lock live in a `0700`
+//! runtime directory keyed by the canonical store path; the store is `0700` and the socket `0600`.
+//! That separates users, not harnesses.
+//!
+//! The lock is keyed by the store *path*, not by the directory inode, and install/rollback hold it
+//! across their swap. A start that races the swap therefore waits, then starts on the new snapshot;
+//! it can never spawn a daemon for the directory being renamed to `.previous` (#85).
 
 use crate::discover::DiscoverConfig;
 use crate::install;
@@ -24,7 +29,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const SOCKET_FILE: &str = "coordinator.sock";
+/// Start lock beside the socket, keyed by the canonical store path so it stays put when the store
+/// directory is renamed by an install swap.
 const LOCK_FILE: &str = "coordinator.lock";
+const PID_FILE: &str = "coordinator.pid";
 /// Bumped when the shim/daemon framing changes; a mismatch is a hard error, never a fallback.
 const HANDSHAKE: &str = "graph-rag-coordinator 1";
 const MAX_CONNECTIONS: usize = 64;
@@ -37,7 +45,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// # Errors
 /// A missing/bind-failing socket, a handshake mismatch, or coordinator death while connected.
 pub fn shim(store: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let store = canonical_store(store)?;
+    // Resolve the store path *without* creating it: the path is temporarily absent while an
+    // install swaps, and creating a fresh empty directory there would break that rename.
+    let store = store_key(store)?;
     let socket = socket_path(&store)?;
     let stream = match UnixStream::connect(&socket) {
         Ok(stream) => stream,
@@ -76,7 +86,7 @@ pub fn daemon(store: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let _ = fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
-    let pid_path = socket.with_file_name("coordinator.pid");
+    let pid_path = socket.with_file_name(PID_FILE);
     fs::write(&pid_path, std::process::id().to_string())?;
     fs::set_permissions(&pid_path, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
@@ -92,8 +102,9 @@ pub fn daemon(store: &Path) -> Result<(), Box<dyn std::error::Error>> {
         match listener.accept() {
             Ok((stream, _)) => {
                 if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
-                    // Bounded impact: shed the excess connection, do not queue it forever.
-                    drop(stream);
+                    // Bounded impact: shed the excess connection with a typed limit error, not a
+                    // bare close the shim would report as a death.
+                    shed(stream);
                     continue;
                 }
                 active.fetch_add(1, Ordering::SeqCst);
@@ -131,7 +142,7 @@ pub fn stop(store: &Path) -> io::Result<()> {
     }
     let store = store.canonicalize()?;
     let socket = socket_path(&store).map_err(|error| io::Error::other(error.to_string()))?;
-    let pid_path = socket.with_file_name("coordinator.pid");
+    let pid_path = socket.with_file_name(PID_FILE);
     if let Ok(text) = fs::read_to_string(&pid_path)
         && let Ok(pid) = text.trim().parse::<i32>()
     {
@@ -244,15 +255,9 @@ fn proxy(
 }
 
 fn start_daemon(store: &Path, socket: &Path) -> Result<UnixStream, Box<dyn std::error::Error>> {
-    let lock_path = store.join(LOCK_FILE);
-    let lock = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&lock_path)?;
-    fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600))?;
-    flock(&lock)?;
-    // Re-probe under the lock: a starter that lost the race finds the bound socket here.
+    let _start = lock_at(socket)?;
+    // Re-probe under the lock: a starter that lost the race finds the bound socket here. A start
+    // that races an install swap waited for the lock, so the store it now opens is the new one.
     if let Ok(stream) = UnixStream::connect(socket) {
         return Ok(stream);
     }
@@ -300,29 +305,18 @@ fn canonical_store(path: &Path) -> io::Result<PathBuf> {
 }
 
 fn socket_path(store: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let base = std::env::var_os("GRAPH_RAG_RUNTIME_DIR")
+    socket_path_in(store, &runtime_base())
+}
+
+fn runtime_base() -> PathBuf {
+    std::env::var_os("GRAPH_RAG_RUNTIME_DIR")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    let uid = unsafe { libc::geteuid() };
-    let mut digest = Sha256::new();
-    digest.update(store.as_os_str().as_encoded_bytes());
-    let mut hash = String::with_capacity(64);
-    for byte in digest.finalize() {
-        hash.push_str(&format!("{byte:02x}"));
-    }
-    let dir = base.join(format!("graph-rag-{uid}")).join(&hash[..16]);
-    fs::create_dir_all(&dir)?;
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    let metadata = fs::metadata(&dir)?;
-    if metadata.uid() != uid {
-        return Err(format!(
-            "runtime directory {} is not owned by uid {uid}",
-            dir.display()
-        )
-        .into());
-    }
-    let socket = dir.join(SOCKET_FILE);
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+fn socket_path_in(store: &Path, base: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let socket = runtime_dir(store, base)?.join(SOCKET_FILE);
     if socket.as_os_str().as_encoded_bytes().len() >= 107 {
         return Err(format!(
             "coordinator socket path is too long ({} bytes, sun_path limit 107): {}",
@@ -332,6 +326,119 @@ fn socket_path(store: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
         .into());
     }
     Ok(socket)
+}
+
+fn runtime_dir(store: &Path, base: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    // SAFETY: `geteuid` has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let mut digest = Sha256::new();
+    digest.update(store.as_os_str().as_encoded_bytes());
+    let mut hash = String::with_capacity(64);
+    for byte in digest.finalize() {
+        hash.push_str(&format!("{byte:02x}"));
+    }
+    let per_uid = base.join(format!("graph-rag-{uid}"));
+    // The root is operator-provided (an XDG runtime dir or the test's temp dir) and may be created;
+    // only the directories this service creates beneath it are owner- and mode-checked.
+    fs::create_dir_all(base)?;
+    ensure_private_dir(&per_uid, uid)?;
+    let dir = per_uid.join(&hash[..16]);
+    ensure_private_dir(&dir, uid)?;
+    Ok(dir)
+}
+
+/// Create the directory if absent and refuse anything that is not a `0700` directory owned by us:
+/// a symlink or a squatted path fails closed instead of redirecting the socket. With the `/tmp`
+/// fallback a squatter can still make a start fail, never redirect it.
+fn ensure_private_dir(dir: &Path, uid: u32) -> io::Result<()> {
+    match fs::create_dir(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let metadata = fs::symlink_metadata(dir)?;
+    if !metadata.is_dir() {
+        return Err(io::Error::other(format!(
+            "runtime directory {} is not a directory",
+            dir.display()
+        )));
+    }
+    if metadata.uid() != uid {
+        return Err(io::Error::other(format!(
+            "runtime directory {} is not owned by uid {uid}",
+            dir.display()
+        )));
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
+/// The store's identity for the runtime lock and socket: its canonical path. A store that does not
+/// exist yet (first install) resolves through its nearest existing ancestor without creating it.
+fn store_key(path: &Path) -> io::Result<PathBuf> {
+    if let Ok(canonical) = path.canonicalize() {
+        return Ok(canonical);
+    }
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::other(format!("store path {} has no file name", path.display()))
+    })?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(store_key(parent)?.join(name))
+}
+
+fn lock_at(socket: &Path) -> io::Result<File> {
+    let path = socket.with_file_name(LOCK_FILE);
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    flock(&file)?;
+    Ok(file)
+}
+
+/// The store's start lock, held by install/rollback across `stop` and the directory swap: a shim
+/// that starts in that window blocks here and then starts against the new snapshot (#85).
+pub struct StartLock {
+    _file: File,
+}
+
+/// Take the start lock without starting anything.
+///
+/// # Errors
+/// A store path without a file name, or a runtime directory/lock that cannot be created or locked.
+pub fn lock_start(store: &Path) -> io::Result<StartLock> {
+    lock_start_in(store, &runtime_base())
+}
+
+/// The start lock in an explicit runtime root, bypassing the environment lookup.
+///
+/// # Errors
+/// Same as [`lock_start`].
+pub fn lock_start_in(store: &Path, runtime_root: &Path) -> io::Result<StartLock> {
+    let socket = socket_path_in(&store_key(store)?, runtime_root)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(StartLock {
+        _file: lock_at(&socket)?,
+    })
+}
+
+/// Shed a connection beyond the cap, still speaking the handshake so the shim reports a typed
+/// limit error rather than a protocol mismatch.
+fn shed(mut stream: UnixStream) {
+    let _ = writeln!(stream, "{HANDSHAKE}");
+    let _ = writeln!(
+        stream,
+        "{}",
+        transport::busy_reply(
+            serde_json::Value::Null,
+            "coordinator at connection capacity; no request was served",
+        )
+    );
+    let _ = stream.shutdown(std::net::Shutdown::Both);
 }
 
 fn idle_timeout() -> Duration {
