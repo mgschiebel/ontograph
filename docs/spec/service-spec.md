@@ -783,10 +783,13 @@ marker is deferred to the SHACL/retraction work (#33/#46), not an envelope chang
 ### 10.4 Provenance scoping
 
 All activity metadata lives in `urn:graph:provenance`; assertion records carry
-`dcterms:isPartOf <data-graph>`, and reads scope by it when an attach set is in use. Storing
-provenance in one graph is not an access-control boundary: provenance for a graph is not hidden
-from a same-uid caller who knows the assertion IRI. Per-graph provenance storage remains available
-to #34 if named-graph identity needs it.
+`dcterms:isPartOf <data-graph>`. An attach-scoped read returns provenance only for statements whose
+`dcterms:isPartOf` graph is attached: a node's explanation shows the activity, assertor and validity
+of the attached graphs' assertions, never of an unattached graph's. A direct assertion IRI read
+(`explain` by IRI) is a provenance read by identity and is not scoped; the provenance graph itself
+cannot be attached (§10.3). Storing provenance in one graph is therefore **not** an access-control
+boundary: provenance for a graph is not hidden from a same-uid caller who knows the assertion IRI.
+Per-graph provenance storage remains available to #34 if named-graph identity needs it.
 
 ### 10.5 Trust boundary and remote
 

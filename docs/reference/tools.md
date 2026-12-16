@@ -77,7 +77,7 @@ from the attached graphs — and pointing at `describe`. An attach set with no d
 
 | Argument | Type | Meaning |
 |---|---|---|
-| `iri` | string | Provenance/derivation for a node or assertion. |
+| `iri` | string | Provenance/derivation for a node or assertion. A node follows the attach set; a direct assertion IRI is read by identity and is not scoped (spec §10.4). |
 | `graphs` | string[] | Attach set: the graphs this read is scoped to (see above); omitted means `urn:graph:default`. |
 | `from` | string | A path answer, the same walk as `trace`. |
 | `handle` + `cursor` | string, string | Continue a paged path explanation. |
