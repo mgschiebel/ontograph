@@ -111,7 +111,9 @@ fn a_blank_shapes_construct_still_refuses_the_install() {
         "@prefix ex: <https://pack.example/ns#> .\n",
         "@prefix sh: <http://www.w3.org/ns/shacl#> .\n",
         "ex:S a sh:NodeShape ; sh:targetClass ex:Thing ;\n",
-        "  sh:property [ sh:path [ sh:inversePath ex:p ] ] .\n",
+        // A blank class: the validator refuses it *by node kind* (must be an IRI), which
+        // skolemising the shapes would silently turn into a legal-looking IRI.
+        "  sh:property [ sh:path ex:p ; sh:class [ ex:label \"anonymous\" ] ] .\n",
     );
     let pack = build_pack(&[Entry::shapes(SHAPES, "payloads/shapes.ttl", shapes)], &[]);
     let store = MemoryStore::open(Path::new("memory")).expect("store");
