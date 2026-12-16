@@ -26,10 +26,12 @@
 //!
 //! The transform argument names are the ones `tests/transform_tool.rs` pins, and the assertion
 //! node is the `rdf:Statement` ADR-0003 already writes. Stored-quad assertions read the service's
-//! own snapshot; `as_of` (#55) is not built, so "historically readable" here means the snapshot
-//! still holds the data, the reification and the interval.
+//! own snapshot; `as_of` (#55) reads a pinned commit, and here "historically readable" means the
+//! snapshot still holds the data, the reification and the interval.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
+use graph_rag::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
 use graph_rag::pack::load_pack;
 use graph_rag::response::Citation;
@@ -177,12 +179,7 @@ fn tool_envelope(reply: &Value) -> Value {
     panic!("tools/call result carries no §3.3 envelope: {result}");
 }
 
-fn tool_call(
-    store: &MemoryStore,
-    config: &DiscoverConfig,
-    tool: &str,
-    arguments: Value,
-) -> Value {
+fn tool_call(store: &MemoryStore, config: &DiscoverConfig, tool: &str, arguments: Value) -> Value {
     let frames = [tools_call(1, tool, arguments)];
     let replies = serve_frames(store, config, &frames);
     assert_eq!(replies.len(), 1, "one request gets one reply");
@@ -322,7 +319,10 @@ fn statement_matches(quads: &[Quad], statement: &str, data: &Quad) -> bool {
 /// The service-written `rdf:Statement` identity for one data quad. The transform mints it; the
 /// test only reads it back.
 fn find_assertion(quads: &[Quad], data: &Quad) -> String {
-    for quad in quads.iter().filter(|quad| in_prov(quad) && is_type(quad, RDF_STATEMENT)) {
+    for quad in quads
+        .iter()
+        .filter(|quad| in_prov(quad) && is_type(quad, RDF_STATEMENT))
+    {
         let Some(statement) = subject_iri(quad) else {
             continue;
         };
@@ -435,10 +435,13 @@ fn assert_assertion_iri(assertion: &str) {
     let ulid = assertion
         .strip_prefix("urn:assertion:")
         .unwrap_or_else(|| panic!("the assertion IRI is urn:assertion:<ULID>: {assertion}"));
-    assert_eq!(ulid.len(), 26, "the assertion ULID is 26 characters: {assertion}");
+    assert_eq!(
+        ulid.len(),
+        26,
+        "the assertion ULID is 26 characters: {assertion}"
+    );
     assert!(
-        ulid
-            .bytes()
+        ulid.bytes()
             .all(|byte| byte.is_ascii_digit() || (b'A'..=b'Z').contains(&byte)),
         "the assertion ULID is Crockford base32: {assertion}"
     );
@@ -509,7 +512,11 @@ fn ac1_transform_validity_lives_on_the_assertion_statement_and_is_cited() {
     let (store, digest) = loaded_store();
     let config = config(&digest);
     let subject = "urn:ex:t61-ac1-source";
-    let data = data_quad(subject, &format!("{FX}verifies"), &format!("{FX}requirement-1"));
+    let data = data_quad(
+        subject,
+        &format!("{FX}verifies"),
+        &format!("{FX}requirement-1"),
+    );
 
     assert_transform(
         &store,
@@ -569,7 +576,11 @@ fn ac2_record_lifetime_is_not_the_truth_interval_and_retraction_keeps_identity()
     let (store, digest) = loaded_store();
     let config = config(&digest);
     let subject = "urn:ex:t61-ac2-source";
-    let data = data_quad(subject, &format!("{FX}verifies"), &format!("{FX}requirement-1"));
+    let data = data_quad(
+        subject,
+        &format!("{FX}verifies"),
+        &format!("{FX}requirement-1"),
+    );
 
     assert_transform(
         &store,
@@ -596,7 +607,11 @@ fn ac2_record_lifetime_is_not_the_truth_interval_and_retraction_keeps_identity()
     let activity = activity_of(&before, &assertion);
     let started = literal_of(&before, &activity, PROV_STARTED)
         .expect("the activity carries prov:startedAtTime");
-    assert_eq!(started.value(), AT, "the activity carries its own start time");
+    assert_eq!(
+        started.value(),
+        AT,
+        "the activity carries its own start time"
+    );
     assert_ne!(
         started.value(),
         VALID_FROM,
@@ -670,7 +685,11 @@ fn ac3_a_lapsed_assertion_is_not_current_evidence_and_stays_historically_readabl
     let (store, digest) = loaded_store();
     let config = config(&digest);
     let subject = "urn:ex:t61-ac3-source";
-    let data = data_quad(subject, &format!("{FX}verifies"), &format!("{FX}requirement-1"));
+    let data = data_quad(
+        subject,
+        &format!("{FX}verifies"),
+        &format!("{FX}requirement-1"),
+    );
 
     assert_transform(
         &store,
@@ -690,7 +709,10 @@ fn ac3_a_lapsed_assertion_is_not_current_evidence_and_stays_historically_readabl
     );
 
     let envelope = query(&store, &config, "verifies", "requirement-1");
-    assert_ok(&envelope, "the lapsed row is still answered, marked by its validity");
+    assert_ok(
+        &envelope,
+        "the lapsed row is still answered, marked by its validity",
+    );
     let citations = citations(&envelope);
     assert_eq!(citations.len(), 1, "one row, one citation: {envelope}");
     let citation = &citations[0];
@@ -723,7 +745,11 @@ fn ac4_a_retracted_assertion_is_not_current_and_trace_reports_it_retracted() {
     let (store, digest) = loaded_store();
     let config = config(&digest);
     let subject = "urn:ex:t61-ac4-source";
-    let data = data_quad(subject, &format!("{FX}verifies"), &format!("{FX}requirement-1"));
+    let data = data_quad(
+        subject,
+        &format!("{FX}verifies"),
+        &format!("{FX}requirement-1"),
+    );
 
     assert_transform(
         &store,
@@ -803,7 +829,11 @@ fn ac5_trace_reports_a_lapsed_service_written_edge_as_stale() {
     let (store, digest) = loaded_store();
     let config = config(&digest);
     let subject = "urn:ex:t61-ac5-source";
-    let data = data_quad(subject, &format!("{FX}satisfies"), &format!("{FX}requirement-1"));
+    let data = data_quad(
+        subject,
+        &format!("{FX}satisfies"),
+        &format!("{FX}requirement-1"),
+    );
 
     assert_transform(
         &store,
@@ -854,7 +884,11 @@ fn ac6_an_open_ended_assertion_is_current() {
     let (store, digest) = loaded_store();
     let config = config(&digest);
     let subject = "urn:ex:t61-ac6-source";
-    let data = data_quad(subject, &format!("{FX}verifies"), &format!("{FX}requirement-1"));
+    let data = data_quad(
+        subject,
+        &format!("{FX}verifies"),
+        &format!("{FX}requirement-1"),
+    );
 
     assert_transform(
         &store,
@@ -893,7 +927,10 @@ fn ac6_an_open_ended_assertion_is_current() {
     );
 
     let trace = trace_from(&store, &config, subject);
-    assert_eq!(trace["status"], "ok", "the open-ended edge is reachable: {trace}");
+    assert_eq!(
+        trace["status"], "ok",
+        "the open-ended edge is reachable: {trace}"
+    );
     assert!(
         reports_edge(&trace, "t61-ac6-source", "requirement-1"),
         "the open-ended edge is reported: {trace}"
@@ -918,7 +955,11 @@ fn a_retraction_applies_from_its_record_lifetime_not_the_copied_truth_interval()
     let (store, digest) = loaded_store();
     let config = config(&digest);
     let subject = "urn:ex:t74-lifetime-source";
-    let data = data_quad(subject, &format!("{FX}verifies"), &format!("{FX}requirement-1"));
+    let data = data_quad(
+        subject,
+        &format!("{FX}verifies"),
+        &format!("{FX}requirement-1"),
+    );
 
     assert_transform(
         &store,
@@ -976,8 +1017,7 @@ fn a_retraction_applies_from_its_record_lifetime_not_the_copied_truth_interval()
         "the copied truth interval is still 2020-01-01"
     );
 
-    let before = transform::current_quads(&store, READ_BETWEEN)
-        .expect("the historical view opens");
+    let before = transform::current_quads(&store, READ_BETWEEN).expect("the historical view opens");
     assert!(
         before.contains(&data),
         "the retraction is dated {LATE_RETRACT_AT}; a read at {READ_BETWEEN} must still see the \
@@ -1002,7 +1042,11 @@ fn a_lapsed_query_fact_is_returned_with_a_stale_marker_in_its_text() {
     let (store, digest) = loaded_store();
     let config = config(&digest);
     let subject = "urn:ex:t74-lapsed-marked";
-    let data = data_quad(subject, &format!("{FX}verifies"), &format!("{FX}requirement-1"));
+    let data = data_quad(
+        subject,
+        &format!("{FX}verifies"),
+        &format!("{FX}requirement-1"),
+    );
 
     assert_transform(
         &store,
@@ -1066,11 +1110,7 @@ fn a_row_with_any_lapsed_support_fact_is_marked_stale() {
             AT,
             VALID_FROM,
             None,
-            json!([assertion(
-                subject,
-                &format!("{FX}t74-verifies"),
-                middle
-            )]),
+            json!([assertion(subject, &format!("{FX}t74-verifies"), middle)]),
             Vec::new(),
         ),
     );
@@ -1123,4 +1163,3 @@ fn a_row_with_any_lapsed_support_fact_is_marked_stale() {
          same graph/trust sorts first and its citation is the one kept: {facts:?}"
     );
 }
-

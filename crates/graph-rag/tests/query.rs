@@ -96,10 +96,9 @@
 //!   yields no row and no citation.
 //! - **Read time.** `execute` folds at the read's `T`, never at a fixed `9999-12-31`. Future
 //!   assertion and invalidation entries do not apply at the read time. Proposed seam: the
-//!   builder adds either `as_of: Option<String>` to `QueryConfig` (setting `as_of: None` in the
-//!   `config` helper below) or an additive read-time parameter to `execute`; the default means
-//!   "the time of this read" and `Some(T)` pins an as-of read (#18). These tests pin the
-//!   default against a 2000 past entry and a 2999 future entry.
+//!   #55 settled the seam instead: `as_of` is its own pinned-query tool (`execute_pinned`), and
+//!   `execute` keeps folding at the read's time. These tests pin the default against a 2000 past
+//!   entry and a 2999 future entry.
 
 use graph_rag::discover::PolicyMode;
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
@@ -508,7 +507,10 @@ fn conformance_cases() -> Vec<Case> {
         (
             "OPTIONAL with FILTER BOUND and !=",
             "SELECT ?label WHERE { ?s a fx:Story . OPTIONAL { ?s rdfs:label ?label } FILTER(BOUND(?label) && ?label != \"\") }",
-            vec![bindings(&[("label", literal("Identity lookup over the graph."))])],
+            vec![bindings(&[(
+                "label",
+                literal("Identity lookup over the graph."),
+            )])],
         ),
     ];
     cases

@@ -364,7 +364,9 @@ pub(crate) fn version_at(store: &dyn Store, at: &str) -> Result<Option<u64>, Tra
         })
         .filter_map(|q| subject_iri(&q.subject))
         .collect();
-    let mut best: Option<(String, u64)> = None;
+    // The greatest *version* whose commit time is at or before the instant — not the activity
+    // with the latest timestamp: a backdated transform must not hide a later commit.
+    let mut best: Option<(u64, String)> = None;
     for q in &quads {
         let Some(subject) = subject_iri(&q.subject) else {
             continue;
@@ -386,13 +388,13 @@ pub(crate) fn version_at(store: &dyn Store, at: &str) -> Result<Option<u64>, Tra
                 });
             if let Some(version) = version
                 && started.as_str() <= at
-                && best.as_ref().is_none_or(|(known, _)| &started > known)
+                && best.as_ref().is_none_or(|(known, _)| version > *known)
             {
-                best = Some((started, version));
+                best = Some((version, started));
             }
         }
     }
-    Ok(best.map(|(_, version)| version))
+    Ok(best.map(|(version, _)| version))
 }
 
 /// One activity entry in the fold: when it applies, its commit order, and whether it asserts.

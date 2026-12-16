@@ -88,28 +88,44 @@ pub fn resolve(
     }
 }
 
-/// `YYYY-MM-DDTHH:MM:SS` with an optional fractional part, UTC `Z`, and a real calendar date.
+/// `YYYY-MM-DDTHH:MM:SS` with an optional fractional part and exactly one trailing UTC `Z`, with
+/// in-range fields. An offset is not accepted: v1 compares instants as strings.
 fn is_utc_rfc3339(text: &str) -> bool {
     let bytes = text.as_bytes();
-    if bytes.len() < 20 || !text.ends_with('Z') {
+    if bytes.len() < 20 {
         return false;
     }
     let digits = |range: std::ops::Range<usize>| {
         text.get(range)
             .is_some_and(|slice| slice.bytes().all(|byte| byte.is_ascii_digit()))
     };
-    digits(0..4)
+    let number =
+        |range: std::ops::Range<usize>| text.get(range).and_then(|slice| slice.parse::<u32>().ok());
+    let date_ok = digits(0..4)
         && bytes[4] == b'-'
-        && digits(5..7)
+        && (1..=12).contains(&number(5..7).unwrap_or(0))
         && bytes[7] == b'-'
-        && digits(8..10)
-        && bytes[10] == b'T'
+        && (1..=31).contains(&number(8..10).unwrap_or(0));
+    let time_ok = bytes[10] == b'T'
         && digits(11..13)
+        && (0..=23).contains(&number(11..13).unwrap_or(99))
         && bytes[13] == b':'
         && digits(14..16)
+        && (0..=59).contains(&number(14..16).unwrap_or(99))
         && bytes[16] == b':'
         && digits(17..19)
-        && (bytes[19] == b'Z' || bytes[19] == b'.')
+        && (0..=60).contains(&number(17..19).unwrap_or(99));
+    if !(date_ok && time_ok) {
+        return false;
+    }
+    if bytes[19] == b'Z' {
+        return bytes.len() == 20;
+    }
+    if bytes[19] != b'.' || !text.ends_with('Z') {
+        return false;
+    }
+    let fraction = &bytes[20..bytes.len() - 1];
+    !fraction.is_empty() && fraction.len() <= 9 && fraction.iter().all(|byte| byte.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -127,6 +143,14 @@ mod tests {
         }
         for bad in [
             "2026-12-14T10:00:00+01:00",
+            "2026-12-14T10:00:00.000+01:00Z",
+            "2026-12-14T10:00:00ZZ",
+            "2026-12-14T10:00:00.Z",
+            "2026-12-14T10:00:00.1234567890Z",
+            "2026-12-14T24:00:00Z",
+            "2026-12-14T10:60:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-12-32T00:00:00Z",
             "2026-12-14 10:00:00Z",
             "2026-12-14T10:00Z",
             "not a time",

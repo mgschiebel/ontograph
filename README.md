@@ -63,7 +63,7 @@ holds the exact wire frames.
     "pack": {"id": "graph-rag-minimal-pack", "version": "1", "digest": "sha256:90a6aa73b11b2ccc889f752851ab4d2a5902a86638e6ef53a2b5a019e24a3df1"},
     "counts": {"classes": 6, "properties": 13, "nodes": 25, "edges": 26},
     "policies": {"mode": "strict", "writes": "disabled", "undeclared_terms": "refused"},
-    "capabilities": {"as_of": false, "trace": true, "transform": false},
+    "capabilities": {"as_of": true, "trace": true, "transform": false},
     "validation": "unvalidated"
   }}
 }

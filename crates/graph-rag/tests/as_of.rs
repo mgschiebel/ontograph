@@ -283,6 +283,90 @@ fn redb_and_memory_answer_the_same_pinned_snapshot() {
 }
 
 #[test]
+fn a_time_pin_reads_validity_at_the_requested_instant() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    // Asserted (and committed) at T1, but only valid from T3.
+    assert_story(&store, &config, FUTURE, 1, T1, T3);
+
+    // A time pin after the commit but before the validity window: not current yet.
+    let before_valid = as_of(&store, &config, json!({"at": "2026-12-14T12:00:00Z"}));
+    assert!(
+        facts(&before_valid)
+            .iter()
+            .any(|fact| fact.contains("future") && fact.contains("[stale: not yet valid]")),
+        "at 12:00 the fact is not yet valid: {before_valid}"
+    );
+
+    // A time pin inside the validity window: current. The pin's instant decides, not the commit's.
+    let after_valid = as_of(&store, &config, json!({"at": T4}));
+    assert!(
+        facts(&after_valid)
+            .iter()
+            .any(|fact| fact.contains("future") && !fact.contains("[stale")),
+        "at 14:00 the fact is current: {after_valid}"
+    );
+}
+
+#[test]
+fn a_time_pin_picks_the_greatest_version_not_the_latest_timestamp() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    assert_story(&store, &config, EARLY, 1, T2, T2);
+    // A backdated commit: version 3 is committed with a record time *before* version 2's.
+    assert_story(&store, &config, LATE, 2, T1, T1);
+
+    let pinned = as_of(&store, &config, json!({"at": T3}));
+    assert_eq!(
+        pinned["_meta"]["graph-rag/as_of"]["version"],
+        json!(3),
+        "the greatest commit version whose time is at or before the instant: {pinned}"
+    );
+    assert!(
+        contains(&pinned, "late"),
+        "a backdated later commit is not hidden: {pinned}"
+    );
+}
+
+#[test]
+fn two_assertions_of_one_quad_are_one_row_in_a_pinned_read() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    // The same triple asserted twice, in two commits: one quad, two assertion records.
+    assert_story(&store, &config, "urn:ex:twice", 1, T1, T1);
+    assert_story(&store, &config, "urn:ex:twice", 2, T2, T2);
+
+    let pinned = as_of(&store, &config, json!({"version": 3}));
+    assert_eq!(pinned["status"], "ok", "{pinned}");
+    let rows = facts(&pinned)
+        .into_iter()
+        .filter(|fact| fact.contains("twice"))
+        .count();
+    assert_eq!(
+        rows, 1,
+        "RDF set semantics within a graph: one quad is one row: {pinned}"
+    );
+
+    // The unpinned read agrees.
+    let current = {
+        let frames = [tools_call(
+            3,
+            "query",
+            json!({"sparql": format!("PREFIX fx: <{FX}>\nSELECT ?s WHERE {{ ?s a fx:Story }}")}),
+        )];
+        envelope(&serve(&store, &config, &frames)[0])
+    };
+    assert_eq!(
+        facts(&current)
+            .iter()
+            .filter(|fact| fact.contains("twice"))
+            .count(),
+        1,
+        "pinned and current reads agree on set semantics: {current}"
+    );
+}
+
+#[test]
 fn the_pin_is_validated_and_unreadable_pins_are_answered() {
     let (store, digest) = loaded_memory();
     let config = config(&digest);

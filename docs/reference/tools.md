@@ -200,7 +200,7 @@ fault is a JSON-RPC error, never a result with `status: "error"`. See
 
 ## Pagination
 
-`query` and `trace` page; `describe` and `explain` do not (see *Unpaged tools* below). For the
+`query`, `as_of` and `trace` page; `describe` and `explain` do not (see *Unpaged tools* below). For the
 paging tools, output is bounded server-side. A result that does not fit one page is returned as a
 marked partial page with a server-minted `handle` and an opaque `next_cursor`; the client continues
 with both. `full_result_bytes` publishes the whole unpaged result's serialized size so receipt can

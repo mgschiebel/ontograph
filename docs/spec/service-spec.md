@@ -376,12 +376,21 @@ time filters *within* that snapshot; it is not a second pin. The provenance grap
 history — no separate log table: every activity already records `prov:startedAtTime` and
 `urn:tg:headVersion`, and every assertion is an append-only record with its graph and
 generated/invalidated entries. The pack-load activity must record the version of its commit; today
-it records only the load time. To read version N, fold entries with `headVersion ≤ N`; a quad
-physically absent now is reconstructed from its assertion record. To read a validity time, resolve
-the greatest commit with `committed_at ≤ t`, then fold. A time before the first commit is
-`no_results`. History is retained indefinitely for v1: no pruning, no deletes, growth documented.
-`as_of` covers this store's transform history; an install replacement is a new store directory, not
-an older version. Cost: no storage beyond the provenance the service already keeps; replay is
+it records only the load time (#56). To read version N, fold entries with `headVersion ≤ N`; a quad
+physically absent now is reconstructed from its assertion record, and one quad is one row (RDF set
+semantics, §10.3). To read a validity time, resolve the greatest commit **version** whose
+`committed_at ≤ t` — not the activity with the latest timestamp, so a backdated transform cannot
+hide a later commit — then fold with validity at the requested instant. A time before the first
+commit is `no_results`. History is retained indefinitely for v1: no pruning, no deletes, growth
+documented. `as_of` covers this store's transform history; an install replacement is a new store
+directory, not an older version.
+
+Two edge semantics are named rather than hidden: (1) a transform assertion of a triple that was
+already present as install-era data **adopts** it into the transform history, so a pinned read
+before that commit no longer sees the install copy — the assertion record is the authority, and an
+install triple without any assertion stays visible at every version; (2) an `at` between the
+install and the first transform answers `no_results` until the pack-load activity records its
+version (#56). Cost: no storage beyond the provenance the service already keeps; replay is
 linear in the provenance entries, measured by #56, with checkpoints as the fallback if it is slow.
 
 The service-facing contract is:

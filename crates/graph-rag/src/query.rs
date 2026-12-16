@@ -548,12 +548,11 @@ pub(crate) fn execute_pinned(
 ) -> Result<QueryResult, QueryError> {
     let snapshot = store.snapshot().map_err(store_error)?;
     let physical = snapshot.quads().map_err(store_error)?;
-    let (folded, committed_at) = transform::folded_assertions_at_version(store, pin.version)
+    let (folded, _) = transform::folded_assertions_at_version(store, pin.version)
         .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
-    let read_time = committed_at
-        .as_deref()
-        .unwrap_or(&pin.committed_at)
-        .to_owned();
+    // Validity is read at the pin's own instant: the commit's time for a version pin, the
+    // requested instant for a time pin (spec §4.3).
+    let read_time = pin.committed_at.clone();
     let provenance_graph = graph_name(PROVENANCE_GRAPH);
     let provenance: Vec<Quad> = physical
         .iter()
@@ -561,17 +560,25 @@ pub(crate) fn execute_pinned(
         .cloned()
         .collect();
     let managed = managed_quads(&provenance);
-    let mut all: Vec<Quad> = physical
+    // RDF set semantics within a graph (§10.3): two current assertions of one quad are one row,
+    // and an install-era copy is not a second row beside its assertion. First-seen order is kept.
+    let mut seen: HashSet<Quad> = HashSet::new();
+    let mut all: Vec<Quad> = Vec::new();
+    for quad in physical
         .iter()
         .filter(|quad| !is_service_graph(quad) && !managed.contains(quad))
         .cloned()
-        .collect();
-    all.extend(
-        folded
-            .iter()
-            .filter(|assertion| assertion.current)
-            .filter_map(|assertion| assertion.quad.clone()),
-    );
+        .chain(
+            folded
+                .iter()
+                .filter(|assertion| assertion.current)
+                .filter_map(|assertion| assertion.quad.clone()),
+        )
+    {
+        if seen.insert(quad.clone()) {
+            all.push(quad);
+        }
+    }
     all.extend(provenance);
     evaluate(query, config, scope, all, folded, &read_time)
 }
@@ -687,12 +694,14 @@ fn evaluate(
         ranked.push((
             Row {
                 stale,
-                not_yet_valid: citation
-                    .validity
-                    .from
-                    .as_deref()
-                    .zip(Some(read_time))
-                    .is_some_and(|(from, at)| from > at),
+                // `stale` is decided over every supporting citation; so is "not yet valid".
+                not_yet_valid: citations.iter().any(|citation| {
+                    citation
+                        .validity
+                        .from
+                        .as_deref()
+                        .is_some_and(|from| from > read_time)
+                }),
                 bindings: solution.bindings.into_iter().collect(),
                 citation,
                 citations,

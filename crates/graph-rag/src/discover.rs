@@ -216,8 +216,8 @@ pub struct DiscoverResult {
     pub manifest: DiscoverManifest,
 }
 
-/// The served tools (settled 2026-12-13 on #76); there is no Update tool. `ask`/`as_of`/`validate`
-/// join the list with their slices.
+/// The served tools (settled 2026-12-13 on #76; `as_of` joined in #55); there is no Update
+/// tool. `ask`/`validate` join the list with their slices.
 const TOOLS: [ToolDescriptor; 6] = [
     ToolDescriptor {
         name: "query",
