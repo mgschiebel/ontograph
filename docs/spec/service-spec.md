@@ -789,7 +789,8 @@ of the attached graphs' assertions, never of an unattached graph's. A direct ass
 (`explain` by IRI) is a provenance read by identity and is not scoped; the provenance graph itself
 cannot be attached (§10.3). Storing provenance in one graph is therefore **not** an access-control
 boundary: provenance for a graph is not hidden from a same-uid caller who knows the assertion IRI.
-Per-graph provenance storage remains available to #34 if named-graph identity needs it.
+#34 settled named-graph identity without a storage split; a per-graph provenance store remains a
+rejected fallback, not an open option.
 
 ### 10.5 Trust boundary and remote
 

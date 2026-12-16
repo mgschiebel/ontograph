@@ -1,9 +1,10 @@
 //! #87: provenance reads are scoped by `dcterms:isPartOf` (service spec §10.4).
 //!
 //! One `urn:graph:provenance` store holds every graph's activity; an attach-scoped read returns
-//! provenance only for statements whose `dcterms:isPartOf` graph is attached. A direct assertion
-//! IRI remains readable by IRI. The single provenance graph is not an access-control boundary: a
-//! same-uid caller who knows the IRI can read its activity.
+//! provenance only for statements whose `dcterms:isPartOf` graph is attached. A direct **assertion**
+//! IRI remains readable by IRI (an `urn:activity:` IRI is not: it is not an assertion record). The
+//! single provenance graph is not an access-control boundary: a same-uid caller who knows an
+//! assertion IRI can read its activity.
 
 use graph_rag::discover::{
     DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
@@ -110,8 +111,12 @@ fn assert_shared_in(
 /// The assertion IRI whose `dcterms:isPartOf` names `graph`.
 fn assertion_in(store: &MemoryStore, graph: &str) -> String {
     let quads = store.snapshot().expect("snapshot").quads().expect("quads");
+    let provenance = graph_rag::model::GraphName::NamedNode(
+        graph_rag::model::NamedNode::new("urn:graph:provenance").expect("provenance IRI"),
+    );
     quads
         .iter()
+        .filter(|quad| quad.graph_name == provenance)
         .filter(|quad| quad.predicate.as_str() == DCTERMS_IS_PART_OF)
         .find(|quad| {
             quad.object == Term::NamedNode(graph_rag::model::NamedNode::new(graph).unwrap())
@@ -177,14 +182,34 @@ fn a_direct_assertion_iri_remains_readable_and_provenance_is_not_an_access_bound
     assert_shared_in(&store, &config, TEAM, "urn:actor:bob", 1);
     let assertion = assertion_in(&store, TEAM);
 
-    // Read by IRI, with no attach set and with a scope that excludes the graph: a direct
-    // provenance read is not scoped. Same-uid is the boundary, not the attach set.
+    // An uncitable attached graph: had the scope pre-check run before the assertion branch, this
+    // read would refuse. A direct assertion IRI is a provenance read, answered first.
+    store
+        .commit_transform(&graph_rag::store::TransformRequest {
+            add: &[graph_rag::model::Quad::new(
+                graph_rag::model::NamedNode::new("urn:ex:raw").expect("subject"),
+                graph_rag::model::NamedNode::new("http://www.w3.org/2000/01/rdf-schema#label")
+                    .expect("predicate"),
+                graph_rag::model::NamedNode::new("urn:ex:label").expect("object"),
+                graph_rag::model::GraphName::NamedNode(
+                    graph_rag::model::NamedNode::new("urn:graph:raw").expect("graph"),
+                ),
+            )],
+            retract: &[],
+            expected_head: None,
+            transform_id: "prov-raw",
+        })
+        .expect("seed uncitable data");
+
+    // Read by IRI, with no attach set, with a scope that excludes the graph, and with an
+    // uncitable graph attached: a direct provenance read is not scoped.
     for (id, arguments) in [
         (2, json!({"iri": assertion})),
         (
             3,
             json!({"iri": assertion, "graphs": ["urn:graph:default"]}),
         ),
+        (4, json!({"iri": assertion, "graphs": ["urn:graph:raw"]})),
     ] {
         let frames = [tools_call(id, "explain", arguments)];
         let explained = envelope(&serve(&store, &config, &frames)[0]);
@@ -213,4 +238,11 @@ fn the_provenance_graph_cannot_be_attached() {
     )];
     let refused = envelope(&serve(&store, &config, &frames)[0]);
     assert_eq!(refused["status"], "refused", "{refused}");
+    // The *service-structure* rule must refuse it: provenance holds data and no citable quad, so
+    // the citable pre-check would refuse too. Assert the rule that is documented.
+    assert_eq!(
+        refused["completeness"]["note"],
+        "attach data graphs; service graphs are read by the service, not attached",
+        "refused as service structure, not as uncitable data: {refused}"
+    );
 }
