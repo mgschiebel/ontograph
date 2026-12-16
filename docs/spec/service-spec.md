@@ -423,7 +423,12 @@ is a build improvement, not a decision (#30).
 - **Service-minted terms**: approval, validity, extraction trust (#6); IRIs and shapes settled by
   #32 (§2.3, ADR-0005).
 - **Pack digest** recorded on every ingested graph (#28).
-- **Skolemised blank nodes**; permanent, string-compared IRIs (#20, #22).
+- **Skolemised blank nodes** (#82, #20, #22): every blank node at ingest becomes
+  `urn:skolem:<entry sha256>:<n>`, with `n` its first occurrence in the pinned entry bytes. It is
+  deterministic for the same bytes (the same pack mints the same IRIs on reload and restart into
+  any store), string-compared like any IRI, and never leaves a `_:b0` label for an agent to cite.
+  Re-serialising a pack changes its entry digest and therefore its Skolem IRIs. The transform tool
+  cannot introduce blank nodes (its terms are IRIs or literals), so ingest is the only source.
 
 ### 4.4 SHACL, validation and ingestion
 

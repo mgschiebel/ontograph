@@ -127,9 +127,11 @@ hook.
 - Use absolute IRIs. IRIs are string-compared by codepoint, with no normalisation: `http://` and
   `https://`, a trailing slash, or different case are different terms. Mint permanent IRIs;
   changing one breaks every citation and mapping that names it. Source: spec §2.1.
-- Give every entity an agent must cite an IRI. Do not rely on blank nodes for identity; a blank
-  node has no stable IRI for a citation or mapping. Spec §2.1 calls for skolemisation, but no code
-  does it yet; the gap is filed as #82.
+- Give every entity an agent must cite an IRI. Do not rely on blank nodes for identity: the loader
+  skolemises every blank node to `urn:skolem:<entry sha256>:<n>` (its first occurrence in the
+  pinned entry bytes), which is citable and stable for those bytes — but re-serialising the pack
+  changes the digest and therefore every such IRI, and an IRI you minted yourself is simpler to
+  reason about. Source: spec §2.1; #82.
 - Ingest is Turtle only. A pack entry with `mediaType` other than `text/turtle` is refused as
   `UnsupportedMediaType`. JSON-LD (`application/ld+json`), remote `@context` resolution and any
   runtime fetch are outside the loader: there is no JSON-LD parser and no network path.

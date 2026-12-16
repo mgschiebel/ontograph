@@ -36,6 +36,70 @@ const DEFAULT_GRAPH: &str = "urn:graph:default";
 const PROV_DERIVED_FROM: &str = "http://www.w3.org/ns/prov#wasDerivedFrom";
 const PROV_VALUE: &str = "http://www.w3.org/ns/prov#value";
 
+/// #82: blank nodes are skolemised from the pinned bytes, not exposed as labels.
+#[test]
+fn blank_nodes_are_skolemised_and_stable_across_loads() {
+    let payload = concat!(
+        "@prefix ex: <https://pack.example/ns#> .\n",
+        "ex:a ex:rel [ ex:label \"anonymous\" ] .\n",
+    );
+    let pack = build_pack(&[Entry::turtle(ONTOLOGY, "payloads/a.ttl", payload)], &[]);
+    let entry_digest = sha256_hex(payload.as_bytes());
+
+    let first = MemoryStore::open(Path::new("memory")).expect("store");
+    load_ok(pack.dir(), &first);
+    let second = MemoryStore::open(Path::new("memory")).expect("store");
+    load_ok(pack.dir(), &second);
+
+    let skolems = |store: &MemoryStore| -> std::collections::BTreeSet<String> {
+        store
+            .snapshot()
+            .expect("snapshot")
+            .quads()
+            .expect("quads")
+            .iter()
+            .flat_map(|quad| {
+                let subject = match Term::from(quad.subject.clone()) {
+                    Term::NamedNode(node) => Some(node.as_str().to_owned()),
+                    _ => None,
+                };
+                let object = match &quad.object {
+                    Term::NamedNode(node) => Some(node.as_str().to_owned()),
+                    _ => None,
+                };
+                [subject, object].into_iter().flatten()
+            })
+            .filter(|iri| iri.starts_with("urn:skolem:"))
+            .collect()
+    };
+
+    let first_skolems = skolems(&first);
+    assert_eq!(first_skolems.len(), 1, "one blank node became one IRI");
+    assert_eq!(
+        first_skolems,
+        skolems(&second),
+        "the same pinned bytes mint the same Skolem IRI in another store"
+    );
+    let iri = first_skolems.iter().next().expect("the Skolem IRI");
+    assert!(
+        iri.starts_with(&format!("urn:skolem:{entry_digest}:")),
+        "the IRI is derived from the pinned entry bytes: {iri}"
+    );
+
+    let blank_terms = first
+        .snapshot()
+        .expect("snapshot")
+        .quads()
+        .expect("quads")
+        .iter()
+        .any(|quad| {
+            matches!(&quad.object, Term::BlankNode(_))
+                || matches!(&quad.subject, oxrdf::NamedOrBlankNode::BlankNode(_))
+                || matches!(&quad.graph_name, GraphName::BlankNode(_))
+        });
+    assert!(!blank_terms, "no blank node reaches the store");
+}
+
 const CYCLE_A: &str = "https://pack.example/cycle-a.ttl";
 const CYCLE_B: &str = "https://pack.example/cycle-b.ttl";
 

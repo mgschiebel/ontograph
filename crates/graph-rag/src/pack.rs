@@ -21,7 +21,7 @@ use oxrdf::Triple;
 use oxttl::TurtleParser;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path};
 
@@ -309,6 +309,16 @@ pub fn load_pack_with_policy<S: Store>(
             };
             imports[from].push(target.as_str().to_owned());
         }
+        // #82: blank nodes are internal labels, not identifiers. The parser's labels are random
+        // per parse, so the identity is the node's first occurrence in the pinned bytes: the same
+        // bytes yield the same IRIs on every load and restart, and a term returned to an agent is
+        // citable.
+        let sha256 = payload.entry.sha256.clone();
+        let mut labels: HashMap<String, String> = HashMap::new();
+        let quads = quads
+            .into_iter()
+            .map(|quad| skolemise(quad, &sha256, &mut labels))
+            .collect::<Result<Vec<_>, _>>()?;
         parsed.push(quads);
     }
 
@@ -531,6 +541,51 @@ fn ingested_graphs(order: &[usize], verified: &[Verified], digest: &str) -> Vec<
             pack_digest: digest.to_owned(),
         })
         .collect()
+}
+
+/// #82: replace a quad's blank nodes (subject, object, graph) with deterministic Skolem IRIs
+/// under `urn:skolem:<entry-sha256>:<n>`. `n` is the node's first occurrence in the pinned bytes,
+/// so two loads of one pack agree and two packs cannot collide.
+fn skolemise(
+    quad: Quad,
+    sha256: &str,
+    labels: &mut HashMap<String, String>,
+) -> Result<Quad, PackError> {
+    let subject = match quad.subject {
+        oxrdf::NamedOrBlankNode::BlankNode(node) => {
+            oxrdf::NamedOrBlankNode::NamedNode(skolem_iri(sha256, node.as_str(), labels)?)
+        }
+        named => named,
+    };
+    let object = match quad.object {
+        Term::BlankNode(node) => Term::NamedNode(skolem_iri(sha256, node.as_str(), labels)?),
+        term => term,
+    };
+    let graph_name = match quad.graph_name {
+        GraphName::BlankNode(node) => {
+            GraphName::NamedNode(skolem_iri(sha256, node.as_str(), labels)?)
+        }
+        graph => graph,
+    };
+    Ok(Quad::new(subject, quad.predicate, object, graph_name))
+}
+
+fn skolem_iri(
+    sha256: &str,
+    label: &str,
+    labels: &mut HashMap<String, String>,
+) -> Result<NamedNode, PackError> {
+    if !labels.contains_key(label) {
+        let iri = format!("urn:skolem:{sha256}:{}", labels.len());
+        labels.insert(label.to_owned(), iri);
+    }
+    let iri = labels.get(label).expect("just inserted");
+    NamedNode::new(iri.clone()).map_err(|error| {
+        PackError::new(
+            PackErrorKind::Verify,
+            format!("cannot mint a Skolem IRI for blank node {label}: {error}"),
+        )
+    })
 }
 
 fn named(iri: &str) -> NamedNode {

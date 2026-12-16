@@ -51,6 +51,7 @@ urn:tg:Violation
 | `urn:tg:extractionTrust` | semantic | One literal per assertion: `"curated"` or `"machine-extracted"`. |
 | `urn:tg:clientId` | record | Client-supplied idempotency key on the Transform activity. |
 | `urn:tg:baseVersion` | record | Commit version the Transform was based on, on the activity. |
+| `urn:skolem:<entry sha256>:<n>` | minted | A blank node's identity at ingest (#82): `n` is its first occurrence in the pinned entry bytes. Deterministic for those bytes; not a semantic term. |
 | `urn:tg:headVersion` | record | Commit version this activity's commit produced, on a Transform activity and on the pack-load activity (#56). |
 | `urn:tg:policy` | record | Effective transform violation policy, `"fail"`, `"warn"` or `"quarantine"`, after the installation floor is applied. |
 | `urn:tg:assertCount` | record | Number of asserted quads in the Transform. |
