@@ -146,9 +146,9 @@ A rollback succeeds silently (no stdout, exit 0). It restores the whole director
   it runs. A shim that starts during the swap waits for the lock and then starts on the new
   snapshot; only a direct `--http` server started exactly in the window when the path is renamed
   creates a fresh empty store.
-- **Concurrent installs on one path are not serialised.** Each uses a pid-keyed staging directory,
-  but the rename sequence interleaves and the last writer wins; `.previous` can be clobbered. Run
-  one install at a time. A **replacement** install stops the coordinator at the swap; a direct
+- **Concurrent installs on one path are not serialised.** Each stages and loads on its own, and
+  although the swap phase takes the store's start lock, the later install still wins and `.previous`
+  can be clobbered. Run one install at a time. A **replacement** install stops the coordinator at the swap; a direct
   `--http` server is not stopped and must be restarted. An **idempotent reinstall** stops the
   coordinator, but a direct `--http` server still makes the live-store open fail on the lock.
 - **A killed install leaves `<store-dir>.installing-<pid>`.** The live store is untouched. Delete

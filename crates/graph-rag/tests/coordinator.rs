@@ -676,6 +676,25 @@ fn a_symlinked_store_path_is_refused_by_install_and_rollback() {
         "graph-rag-t37",
         "a shim through the symlink serves the real store"
     );
+
+    // A symlinked `.previous` would be renamed into the store path: rollback refuses it first.
+    let precious = temp.path().join("precious");
+    fs::create_dir_all(&precious).expect("precious directory");
+    fs::write(precious.join("keep.txt"), b"keep").expect("precious file");
+    let previous_link = temp.path().join("real-store.previous");
+    std::os::unix::fs::symlink(&precious, &previous_link).expect("previous symlink");
+    let output = Command::new(binary())
+        .arg("rollback")
+        .arg(&real)
+        .output()
+        .expect("rollback runs");
+    assert!(!output.status.success(), "a symlinked .previous is refused");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("is a symlink"), "{stderr}");
+    assert!(
+        precious.join("keep.txt").exists(),
+        "the refusal happens before any rename: the symlink target is untouched"
+    );
 }
 
 /// #85 review round 3: `stop` identifies the coordinator by the raw bytes of its argv path, so a

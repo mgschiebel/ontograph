@@ -795,8 +795,8 @@ proxy in front of this release must not be documented as remote support.
   mount point cannot be installed over (rename over a mount point is `EBUSY`). A store path that
   is a symlink is refused by `install` and `rollback`: the start lock is keyed by the canonical
   path while the rename acts on the literal one, so the two identities would split during the
-  swap. A symlinked parent directory is fine; `rollback` refuses a `.previous` that is a symlink
-  for the same reason.
+  swap. A symlinked parent directory is fine; `rollback` also refuses a `.previous` that is a
+  symlink, since the rename would put that link at the store path.
 - **Signals and EOF.** There are no signal handlers. SIGINT/SIGTERM terminate; stdio EOF exits 0;
   a coordinator's death fails the shim fast. There is no graceful drain guarantee.
 - **Diagnostics.** Protocol bytes go to stdout and nothing else; diagnostics go to stderr.
