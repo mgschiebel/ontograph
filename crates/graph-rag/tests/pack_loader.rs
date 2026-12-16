@@ -39,9 +39,11 @@ const PROV_VALUE: &str = "http://www.w3.org/ns/prov#value";
 /// #82: blank nodes are skolemised from the pinned bytes, not exposed as labels.
 #[test]
 fn blank_nodes_are_skolemised_and_stable_across_loads() {
+    // Two anonymous nodes, nested: oxttl emits the inner property list first, so the inner node
+    // is numbered :0 and the outer :1 (the stated rule: first occurrence in the parser's stream).
     let payload = concat!(
         "@prefix ex: <https://pack.example/ns#> .\n",
-        "ex:a ex:rel [ ex:label \"anonymous\" ] .\n",
+        "ex:a ex:rel [ ex:q [ ex:r \"v\" ] ] .\n",
     );
     let pack = build_pack(&[Entry::turtle(ONTOLOGY, "payloads/a.ttl", payload)], &[]);
     let entry_digest = sha256_hex(payload.as_bytes());
@@ -51,42 +53,101 @@ fn blank_nodes_are_skolemised_and_stable_across_loads() {
     let second = MemoryStore::open(Path::new("memory")).expect("store");
     load_ok(pack.dir(), &second);
 
-    let skolems = |store: &MemoryStore| -> std::collections::BTreeSet<String> {
-        store
-            .snapshot()
-            .expect("snapshot")
-            .quads()
-            .expect("quads")
-            .iter()
-            .flat_map(|quad| {
-                let subject = match Term::from(quad.subject.clone()) {
-                    Term::NamedNode(node) => Some(node.as_str().to_owned()),
-                    _ => None,
-                };
-                let object = match &quad.object {
-                    Term::NamedNode(node) => Some(node.as_str().to_owned()),
-                    _ => None,
-                };
-                [subject, object].into_iter().flatten()
-            })
-            .filter(|iri| iri.starts_with("urn:skolem:"))
-            .collect()
-    };
-
     let first_skolems = skolems(&first);
-    assert_eq!(first_skolems.len(), 1, "one blank node became one IRI");
+    let expected: std::collections::BTreeSet<String> = [
+        format!("urn:skolem:{entry_digest}:0"),
+        format!("urn:skolem:{entry_digest}:1"),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        first_skolems, expected,
+        "numbering starts at 0 and covers both nested nodes"
+    );
     assert_eq!(
         first_skolems,
         skolems(&second),
-        "the same pinned bytes mint the same Skolem IRI in another store"
+        "the same pinned bytes mint the same Skolem IRIs in another store"
     );
-    let iri = first_skolems.iter().next().expect("the Skolem IRI");
     assert!(
-        iri.starts_with(&format!("urn:skolem:{entry_digest}:")),
-        "the IRI is derived from the pinned entry bytes: {iri}"
+        !has_blank_terms(&first),
+        "no blank node reaches the data the store serves"
     );
+}
 
-    let blank_terms = first
+/// Two entries in one pack: each node is keyed by its own entry digest, so their `:0` cannot
+/// collide.
+#[test]
+fn skolem_iris_are_keyed_per_entry() {
+    let a = "@prefix ex: <https://pack.example/ns#> .\nex:a ex:rel [ ex:q 1 ] .\n";
+    let b = "@prefix ex: <https://pack.example/ns#> .\nex:b ex:rel [ ex:q 2 ] .\n";
+    let pack = build_pack(
+        &[
+            Entry::turtle(ONTOLOGY, "payloads/a.ttl", a),
+            Entry::turtle(DEPENDENCY, "payloads/b.ttl", b),
+        ],
+        &[],
+    );
+    let store = MemoryStore::open(Path::new("memory")).expect("store");
+    load_ok(pack.dir(), &store);
+    let skolems = skolems(&store);
+    assert_eq!(skolems.len(), 2, "{skolems:?}");
+    let prefixes: std::collections::BTreeSet<String> = skolems
+        .iter()
+        .filter_map(|iri| iri.strip_suffix(":0").map(str::to_owned))
+        .collect();
+    assert_eq!(
+        prefixes.len(),
+        2,
+        "each entry's `:0` carries its own digest: {skolems:?}"
+    );
+}
+
+/// #82: shapes entries are not skolemised, so an unsupported blank-node construct still refuses
+/// the install instead of compiling to an inert IRI.
+#[test]
+fn a_blank_shapes_construct_still_refuses_the_install() {
+    let shapes = concat!(
+        "@prefix ex: <https://pack.example/ns#> .\n",
+        "@prefix sh: <http://www.w3.org/ns/shacl#> .\n",
+        "ex:S a sh:NodeShape ; sh:targetClass ex:Thing ;\n",
+        "  sh:property [ sh:path [ sh:inversePath ex:p ] ] .\n",
+    );
+    let pack = build_pack(&[Entry::shapes(SHAPES, "payloads/shapes.ttl", shapes)], &[]);
+    let store = MemoryStore::open(Path::new("memory")).expect("store");
+    let error = load_err(pack.dir(), &store);
+    assert_eq!(error.kind(), PackErrorKind::Shapes);
+    assert_eq!(
+        store.commit_version().expect("head"),
+        0,
+        "nothing committed"
+    );
+}
+
+fn skolems(store: &MemoryStore) -> std::collections::BTreeSet<String> {
+    store
+        .snapshot()
+        .expect("snapshot")
+        .quads()
+        .expect("quads")
+        .iter()
+        .flat_map(|quad| {
+            let subject = match Term::from(quad.subject.clone()) {
+                Term::NamedNode(node) => Some(node.as_str().to_owned()),
+                _ => None,
+            };
+            let object = match &quad.object {
+                Term::NamedNode(node) => Some(node.as_str().to_owned()),
+                _ => None,
+            };
+            [subject, object].into_iter().flatten()
+        })
+        .filter(|iri| iri.starts_with("urn:skolem:"))
+        .collect()
+}
+
+fn has_blank_terms(store: &MemoryStore) -> bool {
+    store
         .snapshot()
         .expect("snapshot")
         .quads()
@@ -96,8 +157,7 @@ fn blank_nodes_are_skolemised_and_stable_across_loads() {
             matches!(&quad.object, Term::BlankNode(_))
                 || matches!(&quad.subject, oxrdf::NamedOrBlankNode::BlankNode(_))
                 || matches!(&quad.graph_name, GraphName::BlankNode(_))
-        });
-    assert!(!blank_terms, "no blank node reaches the store");
+        })
 }
 
 const CYCLE_A: &str = "https://pack.example/cycle-a.ttl";

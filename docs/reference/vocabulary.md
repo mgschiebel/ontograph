@@ -51,7 +51,6 @@ urn:tg:Violation
 | `urn:tg:extractionTrust` | semantic | One literal per assertion: `"curated"` or `"machine-extracted"`. |
 | `urn:tg:clientId` | record | Client-supplied idempotency key on the Transform activity. |
 | `urn:tg:baseVersion` | record | Commit version the Transform was based on, on the activity. |
-| `urn:skolem:<entry sha256>:<n>` | minted | A blank node's identity at ingest (#82): `n` is its first occurrence in the pinned entry bytes. Deterministic for those bytes; not a semantic term. |
 | `urn:tg:headVersion` | record | Commit version this activity's commit produced, on a Transform activity and on the pack-load activity (#56). |
 | `urn:tg:policy` | record | Effective transform violation policy, `"fail"`, `"warn"` or `"quarantine"`, after the installation floor is applied. |
 | `urn:tg:assertCount` | record | Number of asserted quads in the Transform. |
@@ -60,6 +59,16 @@ urn:tg:Violation
 | `urn:tg:shape` | record | Shape/rule name on a recorded violation. |
 | `urn:tg:detail` | record | Human-readable detail on a recorded violation. |
 | `urn:tg:Violation` | record | Class of a recorded policy violation. |
+
+### Skolem IRIs
+
+`urn:skolem:` is not a semantic vocabulary: ADR-0005's three `urn:tg:` terms are unchanged. The
+loader mints one IRI per blank node in an ingested **data** entry, `urn:skolem:<entry sha256>:<n>`,
+where `n` is the node's first occurrence in the parser's quad stream for that pinned entry (a
+nested property list emits its children first, so the inner node is `:0`). Shapes entries keep
+their blank nodes: the validator recognises unsupported shape constructs by node kind, and the
+shapes graph is service structure no tool can attach (#82).
+
 
 The service treats all of these as declared in every policy mode, so a strict install can still
 write and trace its own approval, validity and trust (ADR-0005 decision 6).

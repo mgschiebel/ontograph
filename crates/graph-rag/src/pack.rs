@@ -309,16 +309,6 @@ pub fn load_pack_with_policy<S: Store>(
             };
             imports[from].push(target.as_str().to_owned());
         }
-        // #82: blank nodes are internal labels, not identifiers. The parser's labels are random
-        // per parse, so the identity is the node's first occurrence in the pinned bytes: the same
-        // bytes yield the same IRIs on every load and restart, and a term returned to an agent is
-        // citable.
-        let sha256 = payload.entry.sha256.clone();
-        let mut labels: HashMap<String, String> = HashMap::new();
-        let quads = quads
-            .into_iter()
-            .map(|quad| skolemise(quad, &sha256, &mut labels))
-            .collect::<Result<Vec<_>, _>>()?;
         parsed.push(quads);
     }
 
@@ -331,9 +321,29 @@ pub fn load_pack_with_policy<S: Store>(
         .filter(|(payload, _)| payload.entry.role.as_deref() == Some("shapes"))
         .flat_map(|(_, quads)| quads.iter().cloned())
         .collect();
+    // #82: blank nodes in *data* are internal labels, not identifiers; skolemise them from the
+    // entry's pinned digest and their first occurrence in the parser's quad stream for those
+    // bytes. Shapes entries stay raw: the validator recognises unsupported constructs by node
+    // kind (a blank `sh:path` must refuse the install), and the shapes graph is service structure
+    // that no tool can attach, so its blanks are never agent-visible.
+    let mut prepared: Vec<Vec<Quad>> = Vec::with_capacity(parsed.len());
+    for (payload, quads) in verified.iter().zip(&parsed) {
+        if payload.entry.role.as_deref() == Some("shapes") {
+            prepared.push(quads.clone());
+            continue;
+        }
+        let mut labels: HashMap<String, String> = HashMap::new();
+        prepared.push(
+            quads
+                .iter()
+                .cloned()
+                .map(|quad| skolemise(quad, &payload.entry.sha256, &mut labels))
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+    }
     let data: Vec<Quad> = verified
         .iter()
-        .zip(&parsed)
+        .zip(&prepared)
         .filter(|(payload, _)| payload.entry.role.as_deref() != Some("shapes"))
         .flat_map(|(_, quads)| quads.iter().cloned())
         .collect();
@@ -467,7 +477,7 @@ pub fn load_pack_with_policy<S: Store>(
     let mut quads = Vec::new();
     for from in &order {
         let graph = entry_graph(&verified[*from].entry);
-        quads.extend(parsed[*from].iter().cloned().map(|mut quad| {
+        quads.extend(prepared[*from].iter().cloned().map(|mut quad| {
             quad.graph_name = graph.clone();
             quad
         }));
@@ -544,8 +554,9 @@ fn ingested_graphs(order: &[usize], verified: &[Verified], digest: &str) -> Vec<
 }
 
 /// #82: replace a quad's blank nodes (subject, object, graph) with deterministic Skolem IRIs
-/// under `urn:skolem:<entry-sha256>:<n>`. `n` is the node's first occurrence in the pinned bytes,
-/// so two loads of one pack agree and two packs cannot collide.
+/// under `urn:skolem:<entry-sha256>:<n>`. `n` is the node's first occurrence in the parser's quad
+/// stream for that pinned bytes: two loads of one pack agree, and two packs collide only when
+/// they share an entry digest (the same bytes are the same identity).
 fn skolemise(
     quad: Quad,
     sha256: &str,

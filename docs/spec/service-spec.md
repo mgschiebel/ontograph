@@ -423,12 +423,19 @@ is a build improvement, not a decision (#30).
 - **Service-minted terms**: approval, validity, extraction trust (#6); IRIs and shapes settled by
   #32 (§2.3, ADR-0005).
 - **Pack digest** recorded on every ingested graph (#28).
-- **Skolemised blank nodes** (#82, #20, #22): every blank node at ingest becomes
-  `urn:skolem:<entry sha256>:<n>`, with `n` its first occurrence in the pinned entry bytes. It is
-  deterministic for the same bytes (the same pack mints the same IRIs on reload and restart into
-  any store), string-compared like any IRI, and never leaves a `_:b0` label for an agent to cite.
-  Re-serialising a pack changes its entry digest and therefore its Skolem IRIs. The transform tool
-  cannot introduce blank nodes (its terms are IRIs or literals), so ingest is the only source.
+- **Skolemised blank nodes** (#82, #20, #22): every blank node in an ingested **data** entry
+  becomes `urn:skolem:<entry sha256>:<n>`, with `n` its first occurrence in the parser's quad
+  stream for that pinned entry (a nested property list emits its children first, so the inner
+  node is `:0`). It is deterministic for the same bytes — the same pack mints the same IRIs on
+  reload and restart into any store; two packs cannot collide unless they share an entry digest,
+  which is the same bytes and therefore the same identity — and it is string-compared like any
+  IRI. Re-serialising a pack changes its entry digest and therefore its Skolem IRIs. The transform
+  tool cannot introduce blank nodes (its terms are IRIs or literals), so ingest is the only
+  agent-visible source; shapes entries keep their blanks (the validator needs them to recognise
+  unsupported constructs, and the shapes graph is not attachable), and provenance violation
+  records may hold blank nodes that no tool exposes. A store installed by a build before #82 keeps
+  its blank data — reload is a no-op — so it must be re-installed to acquire Skolem IRIs; no
+  migration is promised.
 
 ### 4.4 SHACL, validation and ingestion
 
