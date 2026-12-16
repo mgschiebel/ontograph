@@ -9,11 +9,11 @@ record required by acceptance criterion 2 of #36 and by the purity axis in servi
 | Check | Result | Evidence |
 |---|---|---|
 | Purity tier | **pure Rust (tier 1)**: no C/C++ source compiled, no `cc`/`bindgen`/`cmake`/`-sys` build crate | `Cargo.lock` and `cargo tree -e normal,build` have no such package; poisoned-toolchain build below |
-| T1 size boundary | **≤ 8 MiB (T1)** | 4,432,808 bytes = **4.23 MiB**; 3,955,800 bytes = 3.77 MiB headroom |
+| T1 size boundary | **≤ 8 MiB (T1)** | 4,436,904 bytes = **4.23 MiB**; 3,951,704 bytes = 3.77 MiB headroom |
 | Binary shape | static, stripped | `file`: `ELF 64-bit LSB pie executable … static-pie linked … stripped` |
 | Binary digest | `sha256:b6d836d8b6fb0de847e61bebac45701a09e0681b78616ab9a74f702fce6b94a2` | `sha256sum` on the current artefact |
 | TLS provider | **none linked** | `Cargo.lock` has no `rustls`, `ring` or OpenSSL package. HTTP is plaintext and loopback-only. When TLS lands it must record `ring` (last tier) or a pure-Rust provider here. |
-| OCI image | follows the 4.23 MiB binary (`FROM scratch`); not republished after #82 | `scripts/build-image.sh`; see [operator/image.md](operator/image.md) |
+| OCI image | follows the 4.23 MiB binary (`FROM scratch`); not republished after #85's follow-ups | `scripts/build-image.sh`; see [operator/image.md](operator/image.md) |
 
 **Measurement method.** `scripts/check-static-musl.sh` runs
 `cargo build --release --bins --target x86_64-unknown-linux-musl --locked`, then `file -b` on
