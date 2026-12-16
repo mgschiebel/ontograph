@@ -7,10 +7,12 @@
 //! - `total_matches` counts returned rows and dedupe never crosses a graph boundary.
 //!
 //! Data is written through the served `transform` tool so every row has a real per-quad assertion
-//! and citation. The query subset has no `GRAPH` block, so all data graphs are in one union view;
-//! the rows' citations are what preserve the boundary.
+//! and citation. The query subset has no `GRAPH` block: a read attaches its graphs (#86), and the
+//! union of the attached graphs is the view. The rows' citations are what preserve the boundary.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
+use graph_rag::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
 use graph_rag::store::{MemoryStore, Store};
 use graph_rag::transport;
 use serde_json::{Value, json};
@@ -102,11 +104,19 @@ fn assert_quads(store: &MemoryStore, quads: Vec<Value>) {
             "reinstate": [],
         }),
     );
-    assert_eq!(envelope["status"], "ok", "the transform commits: {envelope}");
+    assert_eq!(
+        envelope["status"], "ok",
+        "the transform commits: {envelope}"
+    );
 }
 
+/// An attach-scoped read of both teams' graphs: the union view these tests are about (#86).
 fn query(store: &MemoryStore, sparql: &str) -> Value {
-    call(store, "query", json!({"sparql": sparql}))
+    call(
+        store,
+        "query",
+        json!({"sparql": sparql, "graphs": [G1, G2]}),
+    )
 }
 
 fn graph_of(citation: &Value) -> &str {
@@ -122,10 +132,7 @@ fn the_same_triple_in_two_graphs_returns_two_rows_with_their_own_graphs() {
     let store = MemoryStore::open(std::path::Path::new("memory")).expect("memory store");
     assert_quads(
         &store,
-        vec![
-            assertion(A, P, ONE, G1),
-            assertion(A, P, ONE, G2),
-        ],
+        vec![assertion(A, P, ONE, G1), assertion(A, P, ONE, G2)],
     );
 
     let read = query(&store, &format!("SELECT ?o WHERE {{ <{A}> <{P}> ?o }}"));
@@ -151,7 +158,10 @@ fn the_same_triple_in_two_graphs_returns_two_rows_with_their_own_graphs() {
         2,
         "each row is cited from the graph it came from: {read}"
     );
-    assert!(graphs.contains(&G1) && graphs.contains(&G2), "both graphs cite: {graphs:?}");
+    assert!(
+        graphs.contains(&G1) && graphs.contains(&G2),
+        "both graphs cite: {graphs:?}"
+    );
     assert!(
         read["completeness"]["complete"].as_bool().unwrap_or(false),
         "a two-row result is complete: {read}"
@@ -191,10 +201,7 @@ fn contradictory_current_assertions_are_returned_together_and_cited() {
     let store = MemoryStore::open(std::path::Path::new("memory")).expect("memory store");
     assert_quads(
         &store,
-        vec![
-            assertion(A, P, ONE, G1),
-            assertion(A, P, TWO, G1),
-        ],
+        vec![assertion(A, P, ONE, G1), assertion(A, P, TWO, G1)],
     );
 
     let read = query(&store, &format!("SELECT ?o WHERE {{ <{A}> <{P}> ?o }}"));
@@ -205,8 +212,12 @@ fn contradictory_current_assertions_are_returned_together_and_cited() {
     );
     let facts = read["facts"].as_array().expect("facts");
     assert!(
-        facts.iter().any(|fact| fact["text"] == format!("?o = <{ONE}>"))
-            && facts.iter().any(|fact| fact["text"] == format!("?o = <{TWO}>")),
+        facts
+            .iter()
+            .any(|fact| fact["text"] == format!("?o = <{ONE}>"))
+            && facts
+                .iter()
+                .any(|fact| fact["text"] == format!("?o = <{TWO}>")),
         "both values are visible, neither is merged away: {read}"
     );
     assert_eq!(
@@ -236,11 +247,17 @@ fn a_cross_graph_mapping_never_joins_the_graphs() {
         &store,
         &format!("SELECT ?o WHERE {{ <{A}> <{SKOS_EXACT_MATCH}> ?o }}"),
     );
-    assert_eq!(mapping["status"], "ok", "the mapping claim is a row: {mapping}");
+    assert_eq!(
+        mapping["status"], "ok",
+        "the mapping claim is a row: {mapping}"
+    );
     assert_eq!(graph_of(&mapping["citations"][0]), G1);
 
     // It does not make A's label B's label: no join, no inferred row.
-    let joined = query(&store, &format!("SELECT ?l WHERE {{ <{A}> <{RDFS_LABEL}> ?l }}"));
+    let joined = query(
+        &store,
+        &format!("SELECT ?l WHERE {{ <{A}> <{RDFS_LABEL}> ?l }}"),
+    );
     assert_eq!(
         joined["status"], "no_results",
         "a mapping claim is not used as a join: {joined}"

@@ -9,9 +9,11 @@
 use crate::describe::term_text;
 use crate::model::{GraphName, NamedNode, Quad, Term};
 use crate::query::{
-    AssertionStatus, QueryError, QueryErrorKind, citation_for, now_rfc3339, store_error,
+    AssertionStatus, QueryError, QueryErrorKind, citation_for, ensure_scope_citable, graph_text,
+    is_service_graph, now_rfc3339, store_error,
 };
 use crate::response::{Citation, Completeness, ExtractionTrust, Fact, Status, ToolResponse};
+use crate::scope::Scope;
 use crate::store::Store;
 use crate::trace;
 use crate::transform;
@@ -45,13 +47,25 @@ pub fn explain(
     iri: Option<&str>,
     from: Option<&str>,
 ) -> Result<ToolResponse, QueryError> {
+    explain_in(store, iri, from, &Scope::default())
+}
+
+/// `explain` over an explicit attach set (#86).
+pub fn explain_in(
+    store: &dyn Store,
+    iri: Option<&str>,
+    from: Option<&str>,
+    scope: &Scope,
+) -> Result<ToolResponse, QueryError> {
     match (iri, from) {
-        (Some(iri), None) => explain_iri(store, iri),
+        // A direct assertion IRI is a provenance record, read by IRI and not scoped by the attach
+        // set; #87 scopes provenance reads themselves.
+        (Some(iri), None) => explain_iri(store, iri, scope),
         (None, Some(from)) => {
-            let response = trace::trace(store, Some(from), None)?;
+            let response = trace::trace_in(store, Some(from), None, scope)?;
             // `trace` calls an existing entity with no sanctioned path `no_path`; `explain`
             // reserves that for a real gap and answers `no_results` when the entity is unknown.
-            if response.status == Status::NoPath && !has_entity(store, from)? {
+            if response.status == Status::NoPath && !has_entity(store, from, scope)? {
                 Ok(empty())
             } else {
                 Ok(response)
@@ -69,17 +83,18 @@ pub fn explain(
 }
 
 /// Whether any data graph mentions `iri` as a subject or object.
-fn has_entity(store: &dyn Store, iri: &str) -> Result<bool, QueryError> {
+fn has_entity(store: &dyn Store, iri: &str, scope: &Scope) -> Result<bool, QueryError> {
     let node = Term::NamedNode(named(iri));
     let snapshot = store.snapshot().map_err(store_error)?;
     let quads = snapshot.quads().map_err(store_error)?;
     Ok(quads.iter().any(|quad| {
-        !crate::query::is_service_graph(quad)
+        !is_service_graph(quad)
+            && scope.contains(&graph_text(&quad.graph_name))
             && (Term::from(quad.subject.clone()) == node || quad.object == node)
     }))
 }
 
-fn explain_iri(store: &dyn Store, iri: &str) -> Result<ToolResponse, QueryError> {
+fn explain_iri(store: &dyn Store, iri: &str, scope: &Scope) -> Result<ToolResponse, QueryError> {
     let Ok(name) = NamedNode::new(iri) else {
         return Ok(empty());
     };
@@ -104,7 +119,12 @@ fn explain_iri(store: &dyn Store, iri: &str) -> Result<ToolResponse, QueryError>
     if is_assertion(&provenance, &name) {
         return explain_assertion(&provenance, &assertions, iri);
     }
-    explain_node(&folded, &provenance, &assertions, &name)
+    let data: Vec<Quad> = all
+        .into_iter()
+        .filter(|quad| !is_service_graph(quad))
+        .collect();
+    ensure_scope_citable(scope, &data, &provenance, &assertions)?;
+    explain_node(&folded, &provenance, &assertions, &name, scope)
 }
 
 /// A managed assertion is a reified `rdf:Statement` in `urn:graph:provenance`.
@@ -281,9 +301,7 @@ fn approvals_for(provenance: &[Quad], approved: &str) -> Vec<String> {
     let statement_kind = Term::NamedNode(named(RDF_STATEMENT));
     provenance
         .iter()
-        .filter(|quad| {
-            quad.predicate.as_str() == RDF_TYPE && quad.object == statement_kind
-        })
+        .filter(|quad| quad.predicate.as_str() == RDF_TYPE && quad.object == statement_kind)
         .filter_map(|quad| match Term::from(quad.subject.clone()) {
             Term::NamedNode(assertion) => Some(assertion),
             _ => None,
@@ -308,6 +326,7 @@ fn explain_node(
     provenance: &[Quad],
     assertions: &AssertionStatus,
     node: &NamedNode,
+    scope: &Scope,
 ) -> Result<ToolResponse, QueryError> {
     let node_term = Term::NamedNode(node.clone());
     let provenance_graph =
@@ -319,6 +338,7 @@ fn explain_node(
             continue;
         };
         if quad.graph_name == provenance_graph
+            || !scope.contains(&graph_text(&quad.graph_name))
             || (Term::from(quad.subject.clone()) != node_term && quad.object != node_term)
         {
             continue;
@@ -384,16 +404,20 @@ fn validity_text(record: &Record) -> String {
         record
             .valid_from
             .as_deref()
-            .map(|from| term_text(&Term::Literal(
-                crate::model::Literal::new_simple_literal(from)
-            )))
+            .map(
+                |from| term_text(&Term::Literal(crate::model::Literal::new_simple_literal(
+                    from
+                )))
+            )
             .unwrap_or_else(|| "none".to_owned()),
         record
             .valid_to
             .as_deref()
-            .map(|to| term_text(&Term::Literal(
-                crate::model::Literal::new_simple_literal(to)
-            )))
+            .map(
+                |to| term_text(&Term::Literal(crate::model::Literal::new_simple_literal(
+                    to
+                )))
+            )
             .unwrap_or_else(|| "none".to_owned()),
     )
 }
@@ -423,11 +447,7 @@ fn named(iri: &str) -> NamedNode {
 }
 
 fn refusal(message: impl Into<String>, hint: &str) -> QueryError {
-    QueryError::new(
-        QueryErrorKind::Unsupported,
-        message,
-        Some(hint.to_owned()),
-    )
+    QueryError::new(QueryErrorKind::Unsupported, message, Some(hint.to_owned()))
 }
 
 fn empty() -> ToolResponse {

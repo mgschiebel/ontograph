@@ -27,12 +27,13 @@
 
 use graph_rag::discover::PolicyMode;
 use graph_rag::model::{GraphName, Literal, NamedNode, Quad, Term};
-use graph_rag::pack::{load_pack, LoadedPack};
+use graph_rag::pack::{LoadedPack, load_pack};
 use graph_rag::policy::{PolicyHook, PolicyOutcome};
-use graph_rag::query::{execute, parse, QueryConfig, QueryErrorKind, QueryResult};
+use graph_rag::query::{QueryConfig, QueryErrorKind, QueryResult, execute, execute_in, parse};
 use graph_rag::response::{Citation, ExtractionTrust, Validity};
+use graph_rag::scope::Scope;
 use graph_rag::store::{MemoryStore, RedbStore, Store, TransformRequest};
-use graph_rag::transform::{commit as commit_transform, Transform};
+use graph_rag::transform::{Transform, commit as commit_transform};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -402,12 +403,15 @@ fn a_graph_with_no_binding_is_uncited_and_named() {
         "t69-unbound",
     );
 
-    let error = execute(
+    // #86: the read must attach the graph; an attached graph that cannot be cited refuses.
+    let scope = Scope::parse(Some(vec![unbound.to_owned()])).expect("a valid attach set");
+    let error = execute_in(
         &store,
         &plan(&format!(
             "PREFIX fx: <{FX}>\nSELECT ?s WHERE {{ ?s a fx:Story }}"
         )),
         &config(PolicyMode::Lenient),
+        &scope,
     )
     .expect_err("a graph with no binding must be refused, not given an invented citation");
 

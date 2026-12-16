@@ -34,6 +34,10 @@ the exact wording and punctuation are not pinned by the contract. Read the serve
 | Query uses `SERVICE` or `FROM`/`FROM NAMED` | remove federation and query the installed graphs |
 | Result exceeds the 100-row cap | `add LIMIT 100 or fewer to choose a bound, or narrow the pattern with a FILTER` |
 | Row cannot be cited (no pack binding / digest) | `load the graph through the pack loader before querying it` (or the specific binding fault) |
+| `graphs` is an empty array | omit `graphs` to read `urn:graph:default`, or name at least one graph |
+| `graphs` names a service graph (`shapes`/`quarantine`/`provenance`) | attach data graphs; service graphs are read by the service, not attached |
+| Attached graph carries uncitable data | `load the graph through the pack loader, or attach only graphs with a pack binding or a current assertion` |
+| `graphs` entry is not an absolute IRI | name each graph with its absolute IRI |
 | Single fact larger than the usable page body | `narrow the request or use shorter text so one fact fits, or raise the page size` |
 | `explain` by `iri` larger than the page cap | `narrow the request: explain one assertion at a time` |
 | Page cap leaves no usable body | `raise the page size above the envelope reserve, or narrow the request` |

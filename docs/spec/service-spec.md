@@ -747,9 +747,22 @@ death it has to diagnose.
 A **bounded graph** is the sharing unit. A **workspace** is a client-side attach set, never a
 service concept: it may create its own graph, or live inside a larger shared graph, many-to-many.
 Attach is read-only by default; writes target `urn:graph:default` unless the client names a graph.
-The service sees graph names, not workspaces. Lazy graph creation and the attach-config shape are
-implementation details of the attach ticket and remain open (blocked by #34's named-graph
-identity).
+The service sees graph names, not workspaces.
+
+The attach set is **per call**: every read tool (`query`, `describe`, `trace`, `explain`) accepts
+`graphs: [<graph IRI>, …]`. Omitting it means `urn:graph:default` only. A read is scoped to the
+union of its attached graphs, results keep one citation per graph, and nothing ranks, joins or
+dedupes across the attached graphs. An empty set and a service graph (`urn:graph:shapes`,
+`urn:graph:quarantine`, `urn:graph:provenance`) are refused. `server/discover` reports the
+mechanism (`graphs.scope: "per-call"` and the default), never a set. The `as_of` interaction is
+#55; provenance scoping is #87.
+
+There is **no graph registry**: a graph exists iff it has quads. Attaching an unpopulated graph is
+not an error and creates nothing (`no_results`), and a `transform` write naming `graph: <iri>`
+creates the graph implicitly; there is no create verb. An attached graph that carries data but can
+be cited neither by a pack binding nor by a current per-quad assertion refuses the whole request,
+naming the graph, instead of answering from the graphs that remain. The default graph keeps its
+established row-level uncited refusal.
 
 Cross-graph relations are **explicit mapping claims**, not disagreements and not joins:
 `skos:exactMatch` and `owl:sameAs` are ordinary asserted quads, usable only when already installed

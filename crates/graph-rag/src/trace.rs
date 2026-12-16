@@ -13,9 +13,10 @@ use crate::describe::term_text;
 use crate::model::{GraphName, NamedNode, Quad, Term};
 use crate::query::{
     AssertionStatus, Declarations, QueryError, QueryErrorKind, citation_for, declarations,
-    is_service_graph, managed_quads, now_rfc3339, store_error,
+    ensure_scope_citable, is_service_graph, managed_quads, now_rfc3339, store_error,
 };
 use crate::response::{Citation, Completeness, Status, ToolResponse};
+use crate::scope::Scope;
 use crate::store::Store;
 use crate::transform;
 use std::collections::HashSet;
@@ -46,6 +47,16 @@ pub fn trace(
     from: Option<&str>,
     to: Option<&str>,
 ) -> Result<ToolResponse, QueryError> {
+    trace_in(store, from, to, &Scope::default())
+}
+
+/// `trace` over an explicit attach set (#86).
+pub fn trace_in(
+    store: &dyn Store,
+    from: Option<&str>,
+    to: Option<&str>,
+    scope: &Scope,
+) -> Result<ToolResponse, QueryError> {
     let (start, direction) = match (from, to) {
         (Some(from), None) => (
             NamedNode::new(from).map_err(|_| invalid_entity("from", from))?,
@@ -75,9 +86,8 @@ pub fn trace(
     let read_time = now_rfc3339();
     let snapshot = store.snapshot().map_err(store_error)?;
     let all = snapshot.quads().map_err(store_error)?;
-    let provenance_graph = GraphName::NamedNode(
-        NamedNode::new(PROVENANCE_GRAPH).expect("static IRI is absolute"),
-    );
+    let provenance_graph =
+        GraphName::NamedNode(NamedNode::new(PROVENANCE_GRAPH).expect("static IRI is absolute"));
     let provenance: Vec<Quad> = all
         .iter()
         .filter(|quad| quad.graph_name == provenance_graph)
@@ -115,6 +125,8 @@ pub fn trace(
         .filter(|quad| !is_service_graph(quad))
         .filter(|quad| !managed.contains(quad) || asserted.contains(quad))
         .collect();
+    ensure_scope_citable(scope, &data, &provenance, &assertions)?;
+    let data = scope.filter(data);
 
     let mut path = Vec::new();
     let mut citations = Vec::new();
@@ -295,11 +307,7 @@ fn envelope(
 }
 
 fn refusal(message: impl Into<String>, hint: &str) -> QueryError {
-    QueryError::new(
-        QueryErrorKind::Unsupported,
-        message,
-        Some(hint.to_owned()),
-    )
+    QueryError::new(QueryErrorKind::Unsupported, message, Some(hint.to_owned()))
 }
 
 fn invalid_entity(argument: &str, value: &str) -> QueryError {

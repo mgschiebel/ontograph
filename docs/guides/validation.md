@@ -31,7 +31,7 @@ batch under `fail` or `quarantine` is refused, so no store is swapped in.
 
 Validation runs over the single default data graph; shapes live in `urn:graph:shapes`, and
 `urn:graph:quarantine` (transform quarantine) and `urn:graph:provenance` are service graphs no
-default read sees. Graph boundaries arrive with attach sets (#86).
+default read sees. Graph boundaries arrive with attach sets (#86): a read names its graphs and sees only their union.
 
 ## Not built
 
@@ -39,7 +39,7 @@ default read sees. Graph boundaries arrive with attach sets (#86).
 |---|---|---|
 | **SHACL beyond the subset** | SHACL-SPARQL, SHACL 1.2, non-predicate paths (inverse, sequence, alternative, zero-or-more) and constraints outside §4.4's list are refused at load, not ignored. The `validate` tool named in the spec's eight-tool list is **not served**: validation runs at install and inside `transform`. | #44 |
 | **Reading quarantine** | `urn:graph:quarantine` is written but the bounded query subset has no `GRAPH` clause, so there is no query path to read it back; default reads never see it. | #86 |
-| **Per-graph validation** | The service has one data graph today; per-graph boundaries and scoping arrive with attach sets. | #86 |
+| **Per-graph validation** | Validation is install-time over the batch against `urn:graph:shapes`; reads are graph-scoped (#86), but validation is not yet run per attached graph. | #86, #33 |
 | **A validation pass for the ADR-0005 criterion** | The Transform writes one `urn:tg:validFrom`, at most one `urn:tg:validTo` and one `urn:tg:extractionTrust` per assertion, and does not check that `validTo >= validFrom`, that an approval object resolves, or that a client-supplied assertion follows the rule. The criterion is a future validation hook (#54 policy, #44 shapes), not an enforced gate today. | #44/#54 |
 | **Pack-build tooling** | There is no `pack build`, manifest generator or licence checker. Digests and sizes are computed by hand or by your own script; the loader only type-checks the licence field and flags unknown ids as accepted-unverified (#83). | — |
 

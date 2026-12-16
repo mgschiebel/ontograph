@@ -10,6 +10,7 @@ use crate::discover::PolicyMode;
 use crate::model::{GraphName, NamedNode, Quad, Term};
 use crate::ranking;
 use crate::response::{Citation, ExtractionTrust, Validity};
+use crate::scope::Scope;
 use crate::store::{Store, StoreError};
 use crate::transform;
 use spargebra::algebra as al;
@@ -48,12 +49,12 @@ const PROV_ATTRIBUTED_TO: &str = "http://www.w3.org/ns/prov#wasAttributedTo";
 const PROV_GENERATED_BY: &str = "http://www.w3.org/ns/prov#wasGeneratedBy";
 const PROV_STARTED: &str = "http://www.w3.org/ns/prov#startedAtTime";
 
-const PROVENANCE_GRAPH: &str = "urn:graph:provenance";
-const DEFAULT_GRAPH: &str = "urn:graph:default";
+pub(crate) const PROVENANCE_GRAPH: &str = "urn:graph:provenance";
+pub(crate) const DEFAULT_GRAPH: &str = "urn:graph:default";
 const PACK_IRI_PREFIX: &str = "urn:graph:pack:";
 /// #44/#54: service graphs are bookkeeping, never data a default read sees.
-const SHAPES_GRAPH: &str = "urn:graph:shapes";
-const QUARANTINE_GRAPH: &str = "urn:graph:quarantine";
+pub(crate) const SHAPES_GRAPH: &str = "urn:graph:shapes";
+pub(crate) const QUARANTINE_GRAPH: &str = "urn:graph:quarantine";
 
 // #32 owns the validity vocabulary; the `urn:tg:` spike terms are the interim stand-ins.
 const TG_VALID_FROM: &str = "urn:tg:validFrom";
@@ -503,7 +504,17 @@ pub fn execute<S: Store>(
     query: &Query,
     config: &QueryConfig,
 ) -> Result<QueryResult, QueryError> {
-    execute_dyn(store, query, config)
+    execute_dyn(store, query, config, &Scope::default())
+}
+
+/// `execute` over an explicit attach set (#86).
+pub fn execute_in<S: Store>(
+    store: &S,
+    query: &Query,
+    config: &QueryConfig,
+    scope: &Scope,
+) -> Result<QueryResult, QueryError> {
+    execute_dyn(store, query, config, scope)
 }
 
 /// `execute` over a trait object, for a dispatch table that holds `&dyn Store`.
@@ -511,6 +522,7 @@ pub(crate) fn execute_dyn(
     store: &dyn Store,
     query: &Query,
     config: &QueryConfig,
+    scope: &Scope,
 ) -> Result<QueryResult, QueryError> {
     let snapshot = store.snapshot().map_err(store_error)?;
     let all = snapshot.quads().map_err(store_error)?;
@@ -568,6 +580,10 @@ pub(crate) fn execute_dyn(
         .filter(|quad| !is_service_graph(quad))
         .filter(|quad| !managed.contains(quad) || current.contains(quad))
         .collect();
+    // #86: an attached graph with data must be citable before any row is evaluated, so a
+    // configuration mistake refuses the request instead of silently dropping a graph.
+    ensure_scope_citable(scope, &data, &provenance, &folded)?;
+    let data = scope.filter(data);
 
     // An explicit ORDER BY is the agent's instruction: evaluate and bound as written, then never
     // re-rank. A bare LIMIT/OFFSET instead bounds the ranked solution, so evaluate without the
@@ -1210,6 +1226,45 @@ fn cite(
         }));
     };
     Ok((primary, found, asserted_at, stale))
+}
+
+/// #86: every attached graph that carries data must be citable — a pack binding or a current
+/// per-quad assertion — before evaluation, so an attach-scoped read refuses a graph it could not
+/// cite instead of quietly answering from the rest. The default graph keeps its established
+/// row-level uncited refusal, so a single-graph store behaves exactly as before.
+pub(crate) fn ensure_scope_citable(
+    scope: &Scope,
+    data: &[Quad],
+    provenance: &[Quad],
+    assertions: &AssertionStatus,
+) -> Result<(), QueryError> {
+    for graph in scope.graphs() {
+        if graph == DEFAULT_GRAPH {
+            continue;
+        }
+        let citable = data
+            .iter()
+            .filter(|quad| graph_text(&quad.graph_name) == *graph)
+            .any(|quad| citation_for(quad, provenance, assertions).is_ok());
+        let has_data = data
+            .iter()
+            .any(|quad| graph_text(&quad.graph_name) == *graph);
+        if has_data && !citable {
+            return Err(QueryError::new(
+                QueryErrorKind::Uncited,
+                format!(
+                    "attached graph <{graph}> has data that cannot be cited: no pack binding in \
+                     <{PROVENANCE_GRAPH}> and no current per-quad assertion"
+                ),
+                Some(
+                    "load the graph through the pack loader, or attach only graphs with a pack \
+                     binding or a current assertion"
+                        .into(),
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn citation_for(

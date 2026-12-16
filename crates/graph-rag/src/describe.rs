@@ -9,10 +9,11 @@
 
 use crate::model::{GraphName, NamedNode, Quad, Term};
 use crate::query::{
-    AssertionStatus, QueryError, QueryErrorKind, citation_for, is_service_graph,
-    managed_quads, now_rfc3339, store_error,
+    AssertionStatus, QueryError, QueryErrorKind, citation_for, ensure_scope_citable,
+    is_service_graph, managed_quads, now_rfc3339, store_error,
 };
 use crate::response::{Citation, Completeness, ExtractionTrust, Fact, Status, ToolResponse};
+use crate::scope::Scope;
 use crate::store::Store;
 use crate::transform;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -40,6 +41,15 @@ const PROVENANCE_GRAPH: &str = "urn:graph:provenance";
 /// `QueryErrorKind::Store` when no snapshot can be read; `QueryErrorKind::Uncited` naming the
 /// graph when a fact comes from a graph the store cannot cite.
 pub fn describe(store: &dyn Store, term: &str) -> Result<ToolResponse, QueryError> {
+    describe_in(store, term, &Scope::default())
+}
+
+/// `describe` over an explicit attach set (#86).
+pub fn describe_in(
+    store: &dyn Store,
+    term: &str,
+    scope: &Scope,
+) -> Result<ToolResponse, QueryError> {
     let Ok(name) = NamedNode::new(term) else {
         return Ok(empty());
     };
@@ -72,6 +82,8 @@ pub fn describe(store: &dyn Store, term: &str) -> Result<ToolResponse, QueryErro
         .filter(|quad| !is_service_graph(quad))
         .filter(|quad| !managed.contains(quad) || current.contains(quad))
         .collect();
+    ensure_scope_citable(scope, &data, &provenance, &assertions)?;
+    let data = scope.filter(data);
     let term_node = Term::NamedNode(name.clone());
 
     let mut instances: Vec<Term> = data

@@ -16,6 +16,20 @@ transform
 Each call is `tools/call` with `{"name": "<tool>", "arguments": {...}}`. There is no session and
 no `initialize` handshake; the first call is `server/discover`. Arguments are ordinary JSON.
 
+## Attach scope (`graphs`)
+
+Every read — `query`, `describe`, `trace`, `explain` — accepts `graphs: ["<graph IRI>", …]`, the
+per-call attach set (spec §10.3). Omitting it reads `urn:graph:default` only. A read sees the union
+of its attached graphs; each row keeps the citation of the graph it came from, and nothing is
+ranked or joined across graphs. `urn:graph:shapes`, `urn:graph:quarantine` and
+`urn:graph:provenance` are service structure and cannot be attached, and an empty array is refused.
+There is no graph registry: attaching a graph with no quads is `no_results`, and a `transform`
+write with `graph: <iri>` creates it. An attached graph with data that can be cited neither by a
+pack binding nor by a current assertion refuses the whole read, naming the graph. `server/discover`
+reports the mechanism as `graphs.scope: "per-call"` with the default graph. A page continuation
+follows the page's own state and takes no `graphs`. An `explain` of a direct assertion IRI is a
+provenance record, read by IRI and not scoped by the attach set (#87 scopes provenance reads).
+
 ## `query`
 
 Bounded, read-only SPARQL. One of:
@@ -23,6 +37,7 @@ Bounded, read-only SPARQL. One of:
 | Argument | Type | Meaning |
 |---|---|---|
 | `sparql` | string | A `SELECT` query over the supported subset. |
+| `graphs` | string[] | Attach set: the graphs this read is scoped to (see above); omitted means `urn:graph:default`. |
 | `handle` + `cursor` | string, string | Continue a paged result; neither `sparql` nor the original query is sent. |
 
 The service refuses before reading the store: SPARQL Update, `SERVICE`, `FROM`/`FROM NAMED`
@@ -35,6 +50,7 @@ strict policy and answered-and-flagged under lenient policy, naming the term.
 | Argument | Type | Meaning |
 |---|---|---|
 | `iri` | string | Absolute IRI of one class or predicate. |
+| `graphs` | string[] | Attach set: the graphs this read is scoped to (see above); omitted means `urn:graph:default`. |
 
 Returns its instances/predicate uses and the properties or domain/range it carries, with
 graph-level pack citations. An unknown term is `no_results`.
@@ -44,6 +60,7 @@ graph-level pack citations. An unknown term is `no_results`.
 | Argument | Type | Meaning |
 |---|---|---|
 | `from` | string | Walk an outgoing path from this entity. |
+| `graphs` | string[] | Attach set: the graphs this read is scoped to (see above); omitted means `urn:graph:default`. |
 | `to` | string | Walk a reverse path into this entity. |
 | `handle` + `cursor` | string, string | Continue a paged path. |
 
@@ -56,6 +73,7 @@ a truncation. A stale or retracted edge stays in the path and is marked. No reac
 | Argument | Type | Meaning |
 |---|---|---|
 | `iri` | string | Provenance/derivation for a node or assertion. |
+| `graphs` | string[] | Attach set: the graphs this read is scoped to (see above); omitted means `urn:graph:default`. |
 | `from` | string | A path answer, the same walk as `trace`. |
 | `handle` + `cursor` | string, string | Continue a paged path explanation. |
 

@@ -404,6 +404,10 @@ fn manifest_value(manifest: &DiscoverManifest) -> Value {
             "trace": manifest.capabilities.trace,
             "transform": manifest.capabilities.transform,
         },
+        "graphs": {
+            "scope": manifest.graphs.scope,
+            "default": manifest.graphs.default,
+        },
         "validation": validation(manifest.validation),
         "refusals": manifest
             .refusals

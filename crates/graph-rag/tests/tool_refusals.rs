@@ -17,7 +17,9 @@
 //! as `tests/tool_dispatch.rs` exercises it. The tool argument shape is the one #51 pins:
 //! `query` takes `{"sparql": "..."}`.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
+use graph_rag::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
 use graph_rag::model::{GraphName, NamedNode, Quad};
 use graph_rag::pack::load_pack;
 use graph_rag::store::{Commit, MemoryStore, Snapshot, Store, StoreError, TransformRequest};
@@ -126,14 +128,12 @@ fn result_envelope(reply: &Value) -> Value {
 /// The ticket fixes `ontology_terms` as the carrier for the named term, but not the entry's
 /// spelling; accept the IRI as its own entry or embedded in one (e.g. `<iri>`).
 fn names_term(envelope: &Value, iri: &str) -> bool {
-    envelope["ontology_terms"]
-        .as_array()
-        .is_some_and(|terms| {
-            terms
-                .iter()
-                .filter_map(Value::as_str)
-                .any(|term| term == iri || term.contains(iri))
-        })
+    envelope["ontology_terms"].as_array().is_some_and(|terms| {
+        terms
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|term| term == iri || term.contains(iri))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -330,7 +330,9 @@ impl Store for FaultStore {
     }
 
     fn snapshot(&self) -> Result<Snapshot, StoreError> {
-        Err(StoreError::Backend("fault-store cannot snapshot".to_owned()))
+        Err(StoreError::Backend(
+            "fault-store cannot snapshot".to_owned(),
+        ))
     }
 }
 
@@ -339,7 +341,11 @@ fn unknown_tool_and_store_fault_stay_protocol_errors() {
     let (store, digest) = loaded_store();
     let frames = [
         tools_call(1, "no-such-tool", json!({})),
-        tools_call(2, "query", json!({"sparql": "SELECT ?s WHERE { ?s ?p ?o }"})),
+        tools_call(
+            2,
+            "query",
+            json!({"sparql": "SELECT ?s WHERE { ?s ?p ?o }"}),
+        ),
     ];
 
     let replies = serve_frames(
@@ -450,9 +456,18 @@ fn note_preserves_hint(envelope: &Value) -> bool {
 fn uncited_query_is_a_refusal_result_not_a_protocol_error() {
     let (store, digest) = uncited_store();
     let sparql = format!("PREFIX fx: <{FX}>\nSELECT ?s WHERE {{ ?s a fx:Story }}");
-    let frames = [tools_call(1, "query", json!({"sparql": sparql}))];
+    // #86: the uncitable graph must be attached, or the read would simply not see it.
+    let frames = [tools_call(
+        1,
+        "query",
+        json!({"sparql": sparql, "graphs": [UNBOUND_GRAPH]}),
+    )];
 
-    let replies = serve_frames(&store, &discover_config(&digest, PolicyMode::Strict), &frames);
+    let replies = serve_frames(
+        &store,
+        &discover_config(&digest, PolicyMode::Strict),
+        &frames,
+    );
     let reply = &replies[0];
     assert_ne!(
         reply["error"]["code"], -32603,
@@ -476,9 +491,17 @@ fn uncited_query_is_a_refusal_result_not_a_protocol_error() {
 #[test]
 fn uncited_describe_is_a_refusal_result_not_a_protocol_error() {
     let (store, digest) = uncited_store();
-    let frames = [tools_call(1, "describe", json!({"iri": format!("{FX}Story")}))];
+    let frames = [tools_call(
+        1,
+        "describe",
+        json!({"iri": format!("{FX}Story"), "graphs": [UNBOUND_GRAPH]}),
+    )];
 
-    let replies = serve_frames(&store, &discover_config(&digest, PolicyMode::Strict), &frames);
+    let replies = serve_frames(
+        &store,
+        &discover_config(&digest, PolicyMode::Strict),
+        &frames,
+    );
     let reply = &replies[0];
     assert_ne!(
         reply["error"]["code"], -32603,

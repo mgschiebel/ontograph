@@ -9,7 +9,9 @@
 //! binding. Data is written through the served `transform` tool so it carries real assertion
 //! provenance, not a raw commit.
 
-use graph_rag::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
+use graph_rag::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
 use graph_rag::model::{GraphName, NamedNode, Quad, Term};
 use graph_rag::store::{MemoryStore, Store, TransformRequest};
 use graph_rag::transport;
@@ -146,7 +148,10 @@ fn store_with_approved_story() -> (MemoryStore, String) {
         "t73-assert-story",
         json!([assertion(STORY_IRI, RDF_TYPE, STORY)]),
     );
-    assert_eq!(asserted["status"], "ok", "the story assertion commits: {asserted}");
+    assert_eq!(
+        asserted["status"], "ok",
+        "the story assertion commits: {asserted}"
+    );
     let story_assertion = assertion_for(&store, STORY_IRI, RDF_TYPE, STORY);
 
     let approved = transform(
@@ -155,7 +160,10 @@ fn store_with_approved_story() -> (MemoryStore, String) {
         "t73-approve",
         json!([assertion(ACTOR, TG_APPROVES, &story_assertion)]),
     );
-    assert_eq!(approved["status"], "ok", "the approval assertion commits: {approved}");
+    assert_eq!(
+        approved["status"], "ok",
+        "the approval assertion commits: {approved}"
+    );
 
     (store, story_assertion)
 }
@@ -230,7 +238,11 @@ fn ac2_approval_on_an_unbound_store_is_readable_and_cited_on_trace() {
     let citations = traced["citations"].as_array().expect("path citations");
     let index = path
         .iter()
-        .position(|entry| entry.as_str().is_some_and(|text| text.contains(TG_APPROVES)))
+        .position(|entry| {
+            entry
+                .as_str()
+                .is_some_and(|text| text.contains(TG_APPROVES))
+        })
         .unwrap_or_else(|| panic!("the approval edge is on the path: {traced}"));
     assert_eq!(
         citations[index]["assertor"], ACTOR,
@@ -263,10 +275,15 @@ fn ac3_data_with_neither_assertion_nor_binding_is_uncited_with_the_hint() {
         })
         .expect("seed data with neither citation source");
 
+    // #86: a read only sees the graphs it attaches, so the uncitable graph must be attached for
+    // the refusal to be about citation rather than about scope.
     let read = call(
         &store,
         "query",
-        json!({"sparql": format!("SELECT ?s WHERE {{ ?s <{RDF_TYPE}> <{STORY}> }}")}),
+        json!({
+            "sparql": format!("SELECT ?s WHERE {{ ?s <{RDF_TYPE}> <{STORY}> }}"),
+            "graphs": [UNBOUND_GRAPH],
+        }),
     );
     assert_eq!(
         read["status"], "refused",

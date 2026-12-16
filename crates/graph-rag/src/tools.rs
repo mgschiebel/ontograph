@@ -10,6 +10,7 @@ use crate::page::{PageError, PageStore};
 use crate::policy::PolicyChecks;
 use crate::query::{self, QueryConfig, QueryError, QueryErrorKind, QueryResult};
 use crate::response::{Completeness, ExtractionTrust, Fact, Status, ToolResponse};
+use crate::scope::Scope;
 use crate::store::{Store, StoreError};
 use crate::trace;
 use crate::transform::{self, Transform, TransformError};
@@ -102,6 +103,9 @@ struct QueryArguments {
     handle: Option<String>,
     #[serde(default)]
     cursor: Option<String>,
+    /// #86: the attach set; omitted means `urn:graph:default` only.
+    #[serde(default)]
+    graphs: Option<Vec<String>>,
 }
 
 impl ToolHandler for QueryTool<'_> {
@@ -126,12 +130,20 @@ impl ToolHandler for QueryTool<'_> {
                 "query arguments: missing `sparql` or a `handle` with `cursor`".to_owned(),
             ));
         };
+        let scope = match Scope::parse(arguments.graphs) {
+            Ok(scope) => scope,
+            Err(error) => return query_failure(error),
+        };
         let query = match query::parse(&sparql) {
             Ok(query) => query,
             Err(error) => return query_failure(error),
         };
-        let result = match query::execute_dyn(self.store, &query, &QueryConfig { mode: self.mode })
-        {
+        let result = match query::execute_dyn(
+            self.store,
+            &query,
+            &QueryConfig { mode: self.mode },
+            &scope,
+        ) {
             Ok(result) => result,
             Err(error) => return query_failure(error),
         };
@@ -158,6 +170,9 @@ struct DescribeTool<'a> {
 #[derive(serde::Deserialize)]
 struct DescribeArguments {
     iri: String,
+    /// #86: the attach set; omitted means `urn:graph:default` only.
+    #[serde(default)]
+    graphs: Option<Vec<String>>,
 }
 
 impl ToolHandler for DescribeTool<'_> {
@@ -167,7 +182,11 @@ impl ToolHandler for DescribeTool<'_> {
 
     fn handle(&self, request: &ToolRequest) -> Result<ToolResponse, ToolError> {
         let arguments: DescribeArguments = arguments(request)?;
-        match describe::describe(self.store, &arguments.iri) {
+        let scope = match Scope::parse(arguments.graphs) {
+            Ok(scope) => scope,
+            Err(error) => return query_failure(error),
+        };
+        match describe::describe_in(self.store, &arguments.iri, &scope) {
             Ok(response) => Ok(response),
             Err(error) => query_failure(error),
         }
@@ -191,6 +210,9 @@ struct TraceArguments {
     handle: Option<String>,
     #[serde(default)]
     cursor: Option<String>,
+    /// #86: the attach set; omitted means `urn:graph:default` only.
+    #[serde(default)]
+    graphs: Option<Vec<String>>,
 }
 
 impl ToolHandler for TraceTool<'_> {
@@ -208,10 +230,15 @@ impl ToolHandler for TraceTool<'_> {
                 .follow(handle, cursor, now_seconds())
                 .or_else(page_failure);
         }
-        match trace::trace(
+        let scope = match Scope::parse(arguments.graphs) {
+            Ok(scope) => scope,
+            Err(error) => return query_failure(error),
+        };
+        match trace::trace_in(
             self.store,
             arguments.from.as_deref(),
             arguments.to.as_deref(),
+            &scope,
         ) {
             Ok(response) => self
                 .pages
@@ -242,6 +269,9 @@ struct ExplainArguments {
     handle: Option<String>,
     #[serde(default)]
     cursor: Option<String>,
+    /// #86: the attach set; omitted means `urn:graph:default` only.
+    #[serde(default)]
+    graphs: Option<Vec<String>>,
 }
 
 impl ToolHandler for ExplainTool<'_> {
@@ -259,10 +289,15 @@ impl ToolHandler for ExplainTool<'_> {
                 .follow(handle, cursor, now_seconds())
                 .or_else(page_failure);
         }
-        match explain::explain(
+        let scope = match Scope::parse(arguments.graphs) {
+            Ok(scope) => scope,
+            Err(error) => return query_failure(error),
+        };
+        match explain::explain_in(
             self.store,
             arguments.iri.as_deref(),
             arguments.from.as_deref(),
+            &scope,
         ) {
             Ok(response) if arguments.from.is_some() => self
                 .pages

@@ -171,8 +171,19 @@ pub struct DiscoverManifest {
     pub limits: ManifestLimits,
     pub policies: ManifestPolicies,
     pub capabilities: ManifestCapabilities,
+    /// #86: how a read names its graphs. The mechanism, never a set: the workspace is
+    /// client-side.
+    pub graphs: ManifestGraphs,
     pub validation: Validation,
     pub refusals: Vec<Refusal>,
+}
+
+/// #86: the attach mechanism a client reads from `server/discover`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManifestGraphs {
+    /// The argument reads accept: `per-call` `graphs`, or `urn:graph:default` when omitted.
+    pub scope: &'static str,
+    pub default: &'static str,
 }
 
 /// A manifest-declared import refusal: a loadable caveat, reported by install and discover.
@@ -277,6 +288,10 @@ pub fn discover(store: &dyn Store, config: &DiscoverConfig) -> Result<DiscoverRe
                 as_of: false,
                 trace: true,
                 transform: writes_enabled,
+            },
+            graphs: ManifestGraphs {
+                scope: "per-call",
+                default: crate::query::DEFAULT_GRAPH,
             },
             validation: config.validation,
             refusals: config.refusals.clone(),
