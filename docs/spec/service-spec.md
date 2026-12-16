@@ -385,9 +385,9 @@ commit is `no_results`. History is retained indefinitely for v1: no pruning, no 
 documented. `as_of` covers this store's transform history; an install replacement is a new store
 directory, not an older version.
 
-Two edge semantics are named rather than hidden: (1) a transform assertion of a triple that was
-already present as install-era data **adopts** it into the transform history, so a pinned read
-before that commit no longer sees the install copy — the assertion record is the authority, and an
+Two edge semantics are named rather than hidden: (1) a transform assertion of a quad that was
+already present as install-era data **adopts** it into the transform history (same triple in the
+same graph, §4.2), so a pinned read before that commit no longer sees the install copy — the assertion record is the authority, and an
 install triple without any assertion stays visible at every version; (2) an `at` between the
 install and the first transform answers `no_results` until the pack-load activity records its
 version (#56). Cost: no storage beyond the provenance the service already keeps; replay is

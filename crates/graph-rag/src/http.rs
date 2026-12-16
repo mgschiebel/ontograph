@@ -44,7 +44,14 @@ pub fn serve(
         page_bytes: PAGE_CAP_BYTES,
         ttl_seconds: STATE_HANDLE_TTL_SECONDS,
     }));
-    let registry = tools::service_registry(store, config.mode, &pages, config.writes, config.violation_policy, config.validation);
+    let registry = tools::service_registry(
+        store,
+        config.mode,
+        &pages,
+        config.writes,
+        config.violation_policy,
+        config.validation,
+    );
     let port = address
         .rsplit_once(':')
         .and_then(|(_, port)| port.parse::<u16>().ok())
@@ -143,12 +150,7 @@ fn answer_post(
     }
 }
 
-fn respond(
-    stream: &mut TcpStream,
-    status: u16,
-    reason: &str,
-    body: &[u8],
-) -> std::io::Result<()> {
+fn respond(stream: &mut TcpStream, status: u16, reason: &str, body: &[u8]) -> std::io::Result<()> {
     let head = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()

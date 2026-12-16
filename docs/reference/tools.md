@@ -51,7 +51,7 @@ strict policy and answered-and-flagged under lenient policy, naming the term.
 
 ## `as_of`
 
-The bounded `query` over a pinned commit snapshot (spec §4.3).
+The bounded `query` over a pinned commit snapshot (spec §4.2).
 
 | Argument | Type | Meaning |
 |---|---|---|
@@ -62,10 +62,14 @@ The bounded `query` over a pinned commit snapshot (spec §4.3).
 | `handle` + `cursor` | string, string | Continue a paged pinned result. |
 
 Exactly one of `version`/`at`. Validity is evaluated at the pin's own instant, never at now, so
-commit N+1 is invisible; an instant resolves to the greatest commit at or before it, and a time
-before the first commit is `no_results`. A version the store does not have is refused. The
-resolved pin rides in the result's meta as `_meta["graph-rag/as_of"] = {"version": N,
-"committed_at": "..."}`; no other tool response carries `_meta`.
+commit N+1 is invisible; an instant resolves to the greatest commit version at or before it (spelled
+differently, the same instant compares equal), and a time before the first commit is `no_results`.
+A version the store does not have is refused. The resolved pin rides in the result's meta as
+`_meta["graph-rag/as_of"]`; no other tool response carries `_meta`. It carries `version` (the commit
+that answered), `committed_at` (that commit's own record time — never the request) and `validity_at`
+(the instant validity was read at: the commit's time for a `version` pin, the requested `at` for a
+time pin). An `at` between the install and the first transform answers `no_results` until #56
+records the pack-load version.
 
 ## `describe`
 

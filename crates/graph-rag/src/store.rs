@@ -21,7 +21,10 @@ pub enum StoreError {
     /// The backend cannot provide the requested capability (e.g. commit versions).
     Unsupported(&'static str),
     /// CAS lost: `expected_head` was not the current head.
-    Stale { expected: u64, actual: u64 },
+    Stale {
+        expected: u64,
+        actual: u64,
+    },
     /// A transform id was already committed.
     DuplicateTransform(String),
     Backend(String),
@@ -139,7 +142,9 @@ impl Store for MemoryStore {
             });
         }
         if state.transforms.contains(request.transform_id) {
-            return Err(StoreError::DuplicateTransform(request.transform_id.to_owned()));
+            return Err(StoreError::DuplicateTransform(
+                request.transform_id.to_owned(),
+            ));
         }
         // Retract before add, matching the durable adapter: a quad in both lists ends up present.
         for quad in request.retract {
@@ -152,7 +157,9 @@ impl Store for MemoryStore {
         }
         state.transforms.insert(request.transform_id.to_owned());
         state.head += 1;
-        Ok(Commit { version: state.head })
+        Ok(Commit {
+            version: state.head,
+        })
     }
 
     fn snapshot(&self) -> Result<Snapshot, StoreError> {
@@ -288,7 +295,10 @@ mod tests {
             .unwrap_err();
         assert!(matches!(duplicate, StoreError::DuplicateTransform(id) if id == "t1"));
         assert_eq!(store.commit_version().unwrap(), 1);
-        assert_eq!(store.snapshot().unwrap().quads().unwrap(), vec![quad("urn:ex:a")]);
+        assert_eq!(
+            store.snapshot().unwrap().quads().unwrap(),
+            vec![quad("urn:ex:a")]
+        );
     }
 
     #[test]
@@ -309,10 +319,8 @@ mod tests {
 
     #[test]
     fn redb_round_trips_and_enforces_cas_and_idempotency() {
-        let dir = std::env::temp_dir().join(format!(
-            "graph-rag-t36-store-unit-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("graph-rag-t36-store-unit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = RedbStore::open(&dir).unwrap();
         let a = quad("urn:ex:a");

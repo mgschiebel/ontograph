@@ -12,8 +12,9 @@
 
 use graph_rag::discover::{
     CacheScope, DiscoverConfig, DiscoverManifest, MANIFEST_KEY, ManifestCapabilities, PackCounts,
-    PackIdentity, PolicyMode, ResultType, SUPPORTED_VERSIONS, UndeclaredTerms, WritePolicy,
-    discover, Validation, ViolationPolicy, };
+    PackIdentity, PolicyMode, ResultType, SUPPORTED_VERSIONS, UndeclaredTerms, Validation,
+    ViolationPolicy, WritePolicy, discover,
+};
 use graph_rag::model::{GraphName, NamedNode, Quad};
 use graph_rag::response::PAGE_CAP_BYTES;
 use graph_rag::store::{MemoryStore, Store, TransformRequest};
@@ -79,7 +80,14 @@ fn seeded_store() -> MemoryStore {
 
 /// The tools the server actually serves (settled 2026-12-13 on #76, extended by #55): `discover`
 /// advertises only what the registry serves. `ask`/`validate` join the list with their slices.
-const SERVED_TOOLS: [&str; 6] = ["query", "as_of", "describe", "trace", "explain", "transform"];
+const SERVED_TOOLS: [&str; 6] = [
+    "query",
+    "as_of",
+    "describe",
+    "trace",
+    "explain",
+    "transform",
+];
 
 fn assert_manifest_advertises_served_tools(manifest: &DiscoverManifest) {
     let tools = &manifest.tools;
@@ -358,10 +366,8 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new(name: &str) -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "graph-rag-t76-{name}-{}-{n}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("graph-rag-t76-{name}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("temp dir");
         Self(dir)
@@ -468,7 +474,7 @@ fn tool_names(manifest: &Value) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 /// A minimal plausible argument per tool. Only `query`/`describe`/`trace`/`explain`/`transform`
-/// shapes are pinned by earlier slices; `ask`/`as_of`/`validate` field shapes are not settled,
+/// shapes are pinned by earlier slices; `ask`/`validate` field shapes are not settled,
 /// and the criterion tested here is narrower: `-32602` is reserved for an unknown tool name, so
 /// an argument fault (`-32603`) or a refusal still proves the tool is served.
 fn minimal_arguments(tool: &str) -> Value {
@@ -570,7 +576,10 @@ fn a_loaded_pack_reports_its_real_identity() {
         expected_digest,
         "the digest is sha256 of the pack manifest bytes (#41), not a constant: {manifest}"
     );
-    assert_ne!(pack["id"], "urn:graph-rag:store", "no placeholder id: {manifest}");
+    assert_ne!(
+        pack["id"], "urn:graph-rag:store",
+        "no placeholder id: {manifest}"
+    );
     assert_ne!(pack["version"], "0", "no placeholder version: {manifest}");
     assert_ne!(
         pack["digest"], "sha256:unconfigured",
@@ -699,7 +708,8 @@ fn manifest_fields_still_match_the_store() {
         }
     }
     assert_eq!(
-        capabilities["transform"], Value::Bool(false),
+        capabilities["transform"],
+        Value::Bool(false),
         "writes are disabled, so transform is not available: {loaded}"
     );
 
@@ -843,7 +853,10 @@ fn a_sidecar_digest_that_disagrees_with_the_binding_is_refused() {
         .result
         .expect("a reply carries either an error or a result");
     let manifest = &result["_meta"][MANIFEST_KEY];
-    assert!(!manifest.is_null(), "the manifest key survives a refusal: {result}");
+    assert!(
+        !manifest.is_null(),
+        "the manifest key survives a refusal: {result}"
+    );
     let pack = &manifest["pack"];
     let marked = |value: &Value, field: &str| {
         value[field]

@@ -413,7 +413,11 @@ pub fn load_pack_with_policy<S: Store>(
         }
     }
 
-    if let Some(unused) = manifest.refusals.iter().find(|iri| !used_refusals.contains(*iri)) {
+    if let Some(unused) = manifest
+        .refusals
+        .iter()
+        .find(|iri| !used_refusals.contains(*iri))
+    {
         return Err(PackError::new(
             PackErrorKind::Manifest,
             format!(

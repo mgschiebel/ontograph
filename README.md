@@ -1,7 +1,7 @@
 # graph-rag
 
 graph-rag is a local MCP service that owns an RDF graph and answers agent queries from it with
-citations. It loads a digest-pinned ontology pack, serves five tools over newline-delimited
+citations. It loads a digest-pinned ontology pack, serves six tools over newline-delimited
 JSON-RPC on stdio, and discloses the pack, counts and policies in `server/discover`.
 
 ## First ten minutes

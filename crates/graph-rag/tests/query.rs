@@ -95,8 +95,8 @@
 //!   recency. A quad whose every assertion is retracted is not in the current view, so it
 //!   yields no row and no citation.
 //! - **Read time.** `execute` folds at the read's `T`, never at a fixed `9999-12-31`. Future
-//!   assertion and invalidation entries do not apply at the read time. Proposed seam: the
-//!   #55 settled the seam instead: `as_of` is its own pinned-query tool (`execute_pinned`), and
+//!   assertion and invalidation entries do not apply at the read time. #55 settled the seam:
+//!   `as_of` is its own pinned-query tool (`execute_pinned`), and
 //!   `execute` keeps folding at the read's time. These tests pin the default against a 2000 past
 //!   entry and a 2999 future entry.
 

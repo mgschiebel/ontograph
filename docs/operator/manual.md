@@ -232,7 +232,7 @@ unknown licence id or an undocumented role installs and is listed under
 | Faults | Only genuine faults are JSON-RPC errors (`-32603` plus the parse/request/method/params codes). A bad frame never ends the stream. |
 | Coordinator cap | 64 connections per store and 10,000 requests per connection. A breach is `-32001` and ends that connection; the shim never reconnects, so the next shim starts a fresh session. |
 | Deletes | None. Assertions are retracted or reinstated through `transform`; the record is kept. |
-| Lapsed rows | A row whose validity window has closed is still returned with `[stale: validity closed]` in its text. |
+| Lapsed rows | A row whose validity window has closed is still returned with `[stale: validity closed]` in its text; one whose window has not opened yet says `[stale: not yet valid]`. |
 | Retracted rows | An assertion whose only support is retracted is not current evidence and does not appear in a query row. `trace` still reports the edge, marked `[retracted: prov:invalidated]`. |
 | Store stability | Each commit is one redb transaction with `Durability::Immediate`; readers see a pinned version and never a half commit. |
 

@@ -62,7 +62,8 @@ impl<'a> ToolRegistry<'a> {
     }
 }
 
-/// The tools this slice serves: `query`, `describe`, `trace` and `explain` (service spec §3.2).
+/// The tools this slice serves: `query`, `as_of`, `describe`, `trace`, `explain` and `transform`
+/// (service spec §3.2).
 /// `pages` is the server's one page store, shared by every transport so a handle minted on one
 /// connection can be followed on the next (§3.4).
 pub fn service_registry<'a>(
@@ -216,7 +217,8 @@ impl ToolHandler for AsOfTool<'_> {
         };
         let pin = match asof::resolve(self.store, arguments.version, arguments.at.as_deref()) {
             Ok(Some(pin)) => pin,
-            // A time before the first commit is an answer, not a fault (§4.3).
+            // A time before the first commit (or between the install and the first transform) is an
+            // answer, not a fault (§4.2).
             Ok(None) => {
                 return self
                     .pages

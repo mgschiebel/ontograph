@@ -1,4 +1,4 @@
-//! #55: `as_of` — the bounded query over a pinned commit snapshot (service spec §4.3).
+//! #55: `as_of` — the bounded query over a pinned commit snapshot (service spec §4.2).
 //!
 //! A version pins the whole dataset (all graphs at N), so commit N+1 is invisible; validity is
 //! evaluated at the pin's own instant, never at now. An RFC3339 instant resolves to the greatest
@@ -306,6 +306,102 @@ fn a_time_pin_reads_validity_at_the_requested_instant() {
             .any(|fact| fact.contains("future") && !fact.contains("[stale")),
         "at 14:00 the fact is current: {after_valid}"
     );
+}
+
+#[test]
+fn equal_instants_compare_across_spellings() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    // Committed at a whole second: the pin spells the same instant with a fraction.
+    assert_story(&store, &config, EARLY, 1, T1, T1);
+
+    let spelled = as_of(&store, &config, json!({"at": "2026-12-14T09:00:00.000Z"}));
+    assert_eq!(
+        spelled["status"], "ok",
+        "the same instant in another spelling includes the commit: {spelled}"
+    );
+    assert!(contains(&spelled, "early"), "{spelled}");
+
+    // Committed 515 ms into a second: a pin at the whole second must not see it.
+    assert_story(
+        &store,
+        &config,
+        LATE,
+        2,
+        "2026-12-14T11:00:00.515Z",
+        "2026-12-14T11:00:00.515Z",
+    );
+    let before = as_of(&store, &config, json!({"at": "2026-12-14T11:00:00Z"}));
+    assert!(
+        !contains(&before, "late"),
+        "a commit 515 ms later is not at or before the pin: {before}"
+    );
+}
+
+#[test]
+fn a_time_pin_reports_the_commit_time_and_the_read_instant_separately() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    assert_story(&store, &config, EARLY, 1, T1, T1);
+
+    let pinned = as_of(&store, &config, json!({"at": "2026-12-14T10:00:00Z"}));
+    assert_eq!(
+        pinned["_meta"]["graph-rag/as_of"]["committed_at"], T1,
+        "committed_at is the commit's own record time: {pinned}"
+    );
+    assert_eq!(
+        pinned["_meta"]["graph-rag/as_of"]["validity_at"], "2026-12-14T10:00:00Z",
+        "validity_at is the instant the read folded at: {pinned}"
+    );
+}
+
+#[test]
+fn as_of_takes_the_attach_set() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    let head = store.commit_version().expect("head");
+    let frames = [tools_call(
+        1,
+        "transform",
+        json!({
+            "actor": "urn:actor:alice",
+            "client_id": "asof-team",
+            "expected_head": head,
+            "policy": "fail",
+            "at": T1,
+            "valid_from": T1,
+            "assert": [{
+                "subject": "urn:ex:team-story",
+                "predicate": RDF_TYPE,
+                "object": STORY,
+                "graph": "urn:graph:team",
+            }],
+        }),
+    )];
+    let transformed = envelope(&serve(&store, &config, &frames)[0]);
+    assert_eq!(transformed["status"], "ok", "{transformed}");
+    let version = store.commit_version().expect("head");
+
+    let default = as_of(&store, &config, json!({"version": version}));
+    assert!(
+        !contains(&default, "team-story"),
+        "a pinned read is scoped like any other: {default}"
+    );
+
+    let team = as_of(
+        &store,
+        &config,
+        json!({"version": version, "graphs": ["urn:graph:team"]}),
+    );
+    assert_eq!(team["status"], "ok", "{team}");
+    assert!(contains(&team, "team-story"), "{team}");
+
+    let service = as_of(
+        &store,
+        &config,
+        json!({"version": version, "graphs": ["urn:graph:provenance"]}),
+    );
+    assert_eq!(service["status"], "refused", "{service}");
 }
 
 #[test]

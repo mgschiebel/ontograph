@@ -552,7 +552,7 @@ pub(crate) fn execute_pinned(
         .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
     // Validity is read at the pin's own instant: the commit's time for a version pin, the
     // requested instant for a time pin (spec §4.3).
-    let read_time = pin.committed_at.clone();
+    let read_time = pin.validity_at.clone();
     let provenance_graph = graph_name(PROVENANCE_GRAPH);
     let provenance: Vec<Quad> = physical
         .iter()
@@ -564,14 +564,20 @@ pub(crate) fn execute_pinned(
     // and an install-era copy is not a second row beside its assertion. First-seen order is kept.
     let mut seen: HashSet<Quad> = HashSet::new();
     let mut all: Vec<Quad> = Vec::new();
+    // Reconstructed quads in a stable order (commit order, then IRI): an `ORDER BY` tie must not
+    // depend on hash iteration order.
+    let mut current: Vec<&transform::FoldedAssertion> = folded
+        .iter()
+        .filter(|assertion| assertion.current)
+        .collect();
+    current.sort_by_key(|assertion| (assertion.order, assertion.iri.clone()));
     for quad in physical
         .iter()
         .filter(|quad| !is_service_graph(quad) && !managed.contains(quad))
         .cloned()
         .chain(
-            folded
-                .iter()
-                .filter(|assertion| assertion.current)
+            current
+                .into_iter()
                 .filter_map(|assertion| assertion.quad.clone()),
         )
     {
@@ -694,13 +700,20 @@ fn evaluate(
         ranked.push((
             Row {
                 stale,
-                // `stale` is decided over every supporting citation; so is "not yet valid".
+                // `stale` is decided over every supporting citation, and so is the label: a
+                // lapsed citation says "validity closed" even when another is still future.
                 not_yet_valid: citations.iter().any(|citation| {
                     citation
                         .validity
                         .from
                         .as_deref()
                         .is_some_and(|from| from > read_time)
+                }) && !citations.iter().any(|citation| {
+                    citation
+                        .validity
+                        .to
+                        .as_deref()
+                        .is_some_and(|to| to <= read_time)
                 }),
                 bindings: solution.bindings.into_iter().collect(),
                 citation,

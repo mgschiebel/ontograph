@@ -35,7 +35,8 @@ reports a retracted edge and marks it. Source: `GLOSSARY.md` *Current*; ADR-0003
 
 Closing an assertion's validity interval does not retract it. A lapsed assertion (`validTo` passed,
 not retracted) is still current, so it **stays in `query`'s view**, and its fact text is marked
-`[stale: validity closed]` (`query_response` in `src/tools.rs`). `trace` likewise keeps a stale
+`[stale: validity closed]`; a fact whose `validFrom` is still in the future is marked
+`[stale: not yet valid]` (`query_response` in `src/tools.rs`). `trace` likewise keeps a stale
 edge in the path and marks it, and marks a retracted edge separately. Source: `src/tools.rs`,
 `src/trace.rs`; ADR-0005 decision 2; spec §3.3.
 

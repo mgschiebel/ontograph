@@ -366,6 +366,7 @@ pub(crate) fn version_at(store: &dyn Store, at: &str) -> Result<Option<u64>, Tra
         .collect();
     // The greatest *version* whose commit time is at or before the instant — not the activity
     // with the latest timestamp: a backdated transform must not hide a later commit.
+    let canonical_at = crate::model::canonical_instant(at);
     let mut best: Option<(u64, String)> = None;
     for q in &quads {
         let Some(subject) = subject_iri(&q.subject) else {
@@ -387,7 +388,7 @@ pub(crate) fn version_at(store: &dyn Store, at: &str) -> Result<Option<u64>, Tra
                     _ => None,
                 });
             if let Some(version) = version
-                && started.as_str() <= at
+                && crate::model::canonical_instant(&started) <= canonical_at
                 && best.as_ref().is_none_or(|(known, _)| version > *known)
             {
                 best = Some((version, started));
@@ -405,7 +406,10 @@ struct FoldEntry<'a> {
 }
 
 fn fold_assertions(quads: &[&Quad], at: &str) -> Vec<FoldedAssertion> {
-    fold_assertions_by(quads, |entry| entry.since <= at)
+    let at = crate::model::canonical_instant(at);
+    fold_assertions_by(quads, |entry| {
+        crate::model::canonical_instant(entry.since) <= at
+    })
 }
 
 /// The shared fold: an entry applies when `applies` says so; the latest applicable entry decides

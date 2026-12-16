@@ -22,7 +22,7 @@ above is the `stat` byte count. The profile is `lto = "fat"`, `codegen-units = 1
 `panic = "abort"`.
 
 **Scope caveat.** This is the assembled first-release artefact: store, bounded query/describe/
-trace/explain, pack loader, stdio and loopback HTTP. It still has no TLS, auth or `as_of`, so it is
+trace/explain, pack loader, stdio and loopback HTTP. It still has no TLS or auth, so it is
 smaller than the spike's full-library 4.86 MiB figure in ADR-0001. The 8 MiB boundary (T1) is
 unchanged, and the remaining 3.87 MiB is the budget later slices must spend on TLS/pack growth.
 TLS purity is recorded in the table above: no provider is linked today.

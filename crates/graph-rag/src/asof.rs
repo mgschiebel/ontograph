@@ -1,9 +1,11 @@
-//! `as_of`: a pinned read (service spec §4.3, ticket #55).
+//! `as_of`: a pinned read (service spec §4.2, ticket #55).
 //!
 //! A pin is a commit version. A version pins the whole dataset, so an attach-set read at N sees
 //! every attached graph at N; validity is evaluated at that commit's time, never at "now", so
 //! commit N+1 is invisible. An RFC3339 instant resolves to the greatest commit at or before it.
 //! A time before the first commit is `no_results`; a version the store does not have is refused.
+//! An `at` between the install and the first transform also answers `no_results` until #56 records
+//! the pack-load version.
 
 use crate::query::{QueryError, QueryErrorKind, store_error};
 use crate::store::Store;
@@ -13,10 +15,13 @@ use crate::transform;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Pin {
     pub version: u64,
-    /// The instant a validity read folds at: the commit's own time for a version pin, the
-    /// requested instant for a time pin.
+    /// The resolved commit's own record time (`prov:startedAtTime` of the activity that recorded
+    /// the version), never the request.
     #[serde(rename = "committed_at")]
     pub committed_at: String,
+    /// The instant validity was read at: the commit's time for a version pin, the requested
+    /// instant for a time pin.
+    pub validity_at: String,
 }
 
 /// Resolve one pin request. `None` is "nothing had been committed yet" (`no_results`).
@@ -42,17 +47,10 @@ pub fn resolve(
                     }),
                 ));
             }
-            let (_, committed_at) = transform::folded_assertions_at_version(store, version)
-                .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
-            let committed_at = committed_at.ok_or_else(|| {
-                QueryError::new(
-                    QueryErrorKind::Store,
-                    format!("commit {version} records no provenance time"),
-                    None,
-                )
-            })?;
+            let committed_at = commit_time(store, version)?;
             Ok(Some(Pin {
                 version,
+                validity_at: committed_at.clone(),
                 committed_at,
             }))
         }
@@ -72,7 +70,8 @@ pub fn resolve(
             };
             Ok(Some(Pin {
                 version,
-                committed_at: at.to_owned(),
+                committed_at: commit_time(store, version)?,
+                validity_at: at.to_owned(),
             }))
         }
         (Some(_), Some(_)) => Err(QueryError::new(
@@ -85,6 +84,30 @@ pub fn resolve(
             "as_of needs a pin",
             Some("pass `version` (a commit number) or `at` (an RFC3339 UTC instant)".into()),
         )),
+    }
+}
+
+/// The resolved commit's record time.
+fn commit_time(store: &dyn Store, version: u64) -> Result<String, QueryError> {
+    let (_, committed_at) = transform::folded_assertions_at_version(store, version)
+        .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
+    committed_at.ok_or_else(|| {
+        QueryError::new(
+            QueryErrorKind::Store,
+            format!("commit {version} records no provenance time"),
+            None,
+        )
+    })
+}
+
+/// Days in a Gregorian month, so `2026-02-31` is not a date.
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(4) && !year.is_multiple_of(100) || year.is_multiple_of(400) => 29,
+        2 => 28,
+        _ => 0,
     }
 }
 
@@ -101,11 +124,15 @@ fn is_utc_rfc3339(text: &str) -> bool {
     };
     let number =
         |range: std::ops::Range<usize>| text.get(range).and_then(|slice| slice.parse::<u32>().ok());
+    let year = number(0..4).unwrap_or(0);
+    let month = number(5..7).unwrap_or(0);
+    let day = number(8..10).unwrap_or(0);
     let date_ok = digits(0..4)
         && bytes[4] == b'-'
-        && (1..=12).contains(&number(5..7).unwrap_or(0))
+        && (1..=12).contains(&month)
         && bytes[7] == b'-'
-        && (1..=31).contains(&number(8..10).unwrap_or(0));
+        && day >= 1
+        && day <= days_in_month(year, month);
     let time_ok = bytes[10] == b'T'
         && digits(11..13)
         && (0..=23).contains(&number(11..13).unwrap_or(99))
@@ -114,6 +141,7 @@ fn is_utc_rfc3339(text: &str) -> bool {
         && (0..=59).contains(&number(14..16).unwrap_or(99))
         && bytes[16] == b':'
         && digits(17..19)
+        // RFC3339 permits a leap second; this service never writes one.
         && (0..=60).contains(&number(17..19).unwrap_or(99));
     if !(date_ok && time_ok) {
         return false;
@@ -151,6 +179,8 @@ mod tests {
             "2026-12-14T10:60:00Z",
             "2026-13-01T00:00:00Z",
             "2026-12-32T00:00:00Z",
+            "2026-02-31T00:00:00Z",
+            "2025-02-29T00:00:00Z",
             "2026-12-14 10:00:00Z",
             "2026-12-14T10:00Z",
             "not a time",

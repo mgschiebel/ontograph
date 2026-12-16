@@ -537,7 +537,14 @@ mod tests {
             .map(|tool| tool["name"].as_str().expect("each tool has a name"))
             .collect();
         advertised.sort_unstable();
-        let mut served = ["query", "as_of", "describe", "trace", "explain", "transform"];
+        let mut served = [
+            "query",
+            "as_of",
+            "describe",
+            "trace",
+            "explain",
+            "transform",
+        ];
         served.sort_unstable();
         assert_eq!(
             advertised, served,
