@@ -800,12 +800,13 @@ proxy in front of this release must not be documented as remote support.
   coordinator caps concurrent connections (64) and requests per connection (10,000); a cap breach
   is a typed JSON-RPC error (`-32001`) and ends that connection. There is no built-in log rotation
   in v1.
-- **Runtime directory.** The coordinator's socket and start lock live in
+- **Runtime directory.** The coordinator's socket, its pid file and the start lock live in
   `$GRAPH_RAG_RUNTIME_DIR` (else `$XDG_RUNTIME_DIR`, else `/tmp`), in a `0700` directory per uid and
-  per store path. A path that is not a `0700` directory owned by the service uid — a symlink or a
-  squatted path — fails the start closed, never redirects the socket. With the `/tmp` fallback
-  another user can make a start fail, not take it over; set the variable explicitly when `/tmp` is
-  not appropriate.
+  per store path. `install` and `rollback` take that lock too, so they need the directory writable,
+  not only the shim. A path that is not a `0700` directory owned by the service uid — a symlink or
+  a squatted path — fails closed, never redirects the socket. With the `/tmp` fallback another
+  user can make a start fail, not take it over; set the variable explicitly when `/tmp` is not
+  appropriate.
 - **Harness conformance.** Newline-delimited JSON-RPC on stdio, one JSON object per line, no
   `initialize` handshake; `server/discover` is the first call. `tools/call` carries the §3.3
   envelope plus MCP's `content` and `structuredContent`. The HTTP transport is one self-contained

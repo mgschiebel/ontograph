@@ -23,7 +23,7 @@ store.rollback-<pid>   discarded directory, only while a rollback is running
 $GRAPH_RAG_RUNTIME_DIR/graph-rag-<uid>/<hash>/   (0700; $XDG_RUNTIME_DIR or /tmp if unset)
   coordinator.lock     start lock for this store (0600), keyed by the store path
   coordinator.sock     the store's coordinator socket (0600)
-  coordinator.pid      the running coordinator's pid, removed on a clean exit
+  coordinator.pid      the running coordinator's pid (diagnostic; a stop targets the socket)
 ```
 
 The coordinator's files live in the runtime directory, not in the store: an install renames the
@@ -65,6 +65,9 @@ imports to entries or refusals, parse, then one commit. Only a successful load i
 place; a failed load never touches the live graph. On success stdout is one JSON report line and
 the exit code is 0. On failure stdout is empty, stderr names the reason and the exit code is 1.
 A wrong command shape prints the usage and exits 2.
+
+The swap takes the store's start lock in the runtime directory (see *What an installation is*), so
+`install` and `rollback` need that directory writable as well as the store's own filesystem.
 
 Report fields:
 
@@ -136,11 +139,13 @@ A rollback succeeds silently (no stdout, exit 0). It restores the whole director
   makes it a replacement snapshot.
 - **A different pack with a different entry set replaces the snapshot.** The graph is rebuilt, not
   merged; no old data survives except in `.previous`.
-- **Install and rollback stop the store's coordinator before swapping.** A stdio session sees a
-  real EOF and exits non-zero; start a new shim for the new snapshot. A direct `--http` server is
-  not a coordinator: it keeps its open handle and serves the old snapshot until restarted, and an
-  idempotent reinstall fails on the redb lock while it runs. The store path is briefly absent
-  during the swap; a server started exactly in that window creates a fresh empty store.
+- **Install and rollback stop the store's coordinator before swapping, and hold the store's start
+  lock across the swap.** A stdio session sees a real EOF and exits non-zero; start a new shim for
+  the new snapshot. A direct `--http` server is not a coordinator: it keeps its open handle and
+  serves the old snapshot until restarted, and an idempotent reinstall fails on the redb lock while
+  it runs. A shim that starts during the swap waits for the lock and then starts on the new
+  snapshot; only a direct `--http` server started exactly in the window when the path is renamed
+  creates a fresh empty store.
 - **Concurrent installs on one path are not serialised.** Each uses a pid-keyed staging directory,
   but the rename sequence interleaves and the last writer wins; `.previous` can be clobbered. Run
   one install at a time. A **replacement** install stops the coordinator at the swap; a direct
@@ -275,6 +280,9 @@ arguments in [tools](../reference/tools.md).
 | Row text ends `[stale: validity closed]` | The assertion's validity window has closed. | The value is historical; do not treat it as current support. |
 | A query row that used to exist is gone | Its assertion was retracted. | Current view excludes it; `trace` still marks the retracted edge. |
 | `-32601` for `initialize` | No handshake in this revision. | Send `server/discover` first; configure the harness accordingly. |
+| `coordinator exited before the handshake` | The coordinator died as this shim joined it, for example a concurrent install stopped it. | Start a new shim; nothing is replayed. |
+| `runtime directory … is not a directory` / `is not owned by uid` | A squatted, symlinked or foreign-owned runtime path, usually under `/tmp`. | Remove the path or set `GRAPH_RAG_RUNTIME_DIR` to a directory you own (`0700`). |
+| `-32001` from the shim | The store's coordinator was at its connection or request cap. | Reopen the session; the cap sheds a connection, it does not lose data. |
 | `.installing-<pid>` directory left behind | An install was killed. | Remove it once no install is running. |
 | `transform` is listed but refuses | Writes are disabled in this build; `discover` reports `capabilities.transform: false`. | Do not plan writes on this release. |
 

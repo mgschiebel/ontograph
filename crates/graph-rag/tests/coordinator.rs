@@ -7,6 +7,7 @@
 //! fail-fast daemon death, the permission boundary, and stdout/stderr discipline.
 
 use graph_rag::transport::StdioClient;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -54,8 +55,12 @@ fn install(store: &Path) {
 }
 
 fn install_with_runtime(store: &Path, runtime: Option<&Path>) {
+    install_pack(store, &fixture_pack(), runtime);
+}
+
+fn install_pack(store: &Path, pack: &Path, runtime: Option<&Path>) {
     let mut command = Command::new(binary());
-    command.arg("install").arg(store).arg(fixture_pack());
+    command.arg("install").arg(store).arg(pack);
     if let Some(runtime) = runtime {
         command.env("GRAPH_RAG_RUNTIME_DIR", runtime);
     }
@@ -65,6 +70,70 @@ fn install_with_runtime(store: &Path, runtime: Option<&Path>) {
         "install failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+const SECOND_PACK_ID: &str = "graph-rag-t64-second";
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("copy dir");
+    for entry in fs::read_dir(from).expect("read fixture pack") {
+        let entry = entry.expect("dir entry");
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("copy file");
+        }
+    }
+}
+
+/// A replacement snapshot: the fixture with a different entry set, so install swaps the graph
+/// instead of refusing a same-entries rebind (ADR-0002).
+fn second_pack(base: &Path) -> PathBuf {
+    let dir = base.join("pack-second");
+    copy_tree(&fixture_pack(), &dir);
+
+    let facts_path = dir.join("payloads/facts.ttl");
+    let facts = fs::read_to_string(&facts_path)
+        .expect("fixture facts")
+        .replace(
+            "fx:satisfies fx:requirement-1",
+            "fx:satisfies fx:requirement-2",
+        );
+    fs::write(&facts_path, &facts).expect("rewrite facts");
+
+    let manifest_path = dir.join("manifest.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_path).expect("fixture manifest"))
+            .expect("manifest JSON");
+    manifest["pack"] = serde_json::json!(SECOND_PACK_ID);
+    manifest["packVersion"] = serde_json::json!("2");
+    for entry in manifest["entries"]
+        .as_array_mut()
+        .expect("manifest entries")
+    {
+        let iri = entry["iri"]
+            .as_str()
+            .expect("entry IRI")
+            .replace("t37", "t64-second");
+        entry["iri"] = serde_json::json!(iri);
+        if entry["path"] == "payloads/facts.ttl" {
+            entry["sha256"] = serde_json::json!(sha256_hex(facts.as_bytes()));
+            entry["size"] = serde_json::json!(facts.len());
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&manifest).expect("manifest bytes");
+    fs::write(&manifest_path, &bytes).expect("write manifest");
+    dir
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    hex
 }
 
 fn shim_command(store: &Path, runtime: &Path) -> Command {
@@ -408,6 +477,153 @@ fn a_start_behind_the_held_lock_spawns_no_owner() {
     let mut client = starter.join().expect("the starter thread joins");
     let manifest = discover(&mut client);
     assert_eq!(manifest["pack"]["id"], "graph-rag-t37");
+}
+
+/// #85 residual 1, replacement path: the swap itself holds the start lock, stops the live owner and
+/// serves the new snapshot. An install that only idempotently reinstalled would not reach this code.
+#[test]
+fn a_replacement_install_waits_for_the_start_lock_and_swaps_under_it() {
+    let temp = TempDir::new("replacement");
+    let store = temp.path().join("store");
+    install(&store);
+    let runtime = temp.path().join("run");
+    let mut command = shim_command(&store, &runtime);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("shim spawns");
+    let stdin = child.stdin.take().expect("stdin");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut client = StdioClient::new(BufReader::new(stdout), stdin);
+    let manifest = discover(&mut client);
+    assert_eq!(manifest["pack"]["id"], "graph-rag-t37");
+
+    let second = second_pack(temp.path());
+    let held = graph_rag::coordinator::lock_start_in(&store, &runtime).expect("the start lock");
+    let store_for_install = store.clone();
+    let runtime_for_install = runtime.clone();
+    let installer = std::thread::spawn(move || {
+        install_pack(&store_for_install, &second, Some(&runtime_for_install));
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(
+        !installer.is_finished(),
+        "a replacement install waits for the start lock before it stops the owner"
+    );
+
+    drop(held);
+    installer.join().expect("install thread joins");
+
+    let reply = client.request("server/discover", serde_json::json!({}));
+    assert!(reply.is_err(), "the old session does not survive the swap");
+    drop(client);
+    let _ = child.wait();
+
+    let mut fresh = shim(&store, &runtime);
+    let manifest = discover(&mut fresh);
+    assert_eq!(
+        manifest["pack"]["id"], SECOND_PACK_ID,
+        "a shim started after the swap serves the new snapshot"
+    );
+    assert!(
+        store.with_file_name("store.previous").exists(),
+        "the replacement keeps the previous snapshot"
+    );
+}
+
+/// #85 residual 1, rollback path: it holds the same lock across its renames.
+#[test]
+fn a_rollback_waits_for_the_start_lock_and_restores_the_previous_snapshot() {
+    let temp = TempDir::new("rollback");
+    let store = temp.path().join("store");
+    install(&store);
+    let runtime = temp.path().join("run");
+    install_pack(&store, &second_pack(temp.path()), Some(&runtime));
+
+    let mut command = shim_command(&store, &runtime);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("shim spawns");
+    let stdin = child.stdin.take().expect("stdin");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut client = StdioClient::new(BufReader::new(stdout), stdin);
+    let manifest = discover(&mut client);
+    assert_eq!(manifest["pack"]["id"], SECOND_PACK_ID);
+
+    let held = graph_rag::coordinator::lock_start_in(&store, &runtime).expect("the start lock");
+    let mut rollback = Command::new(binary());
+    rollback
+        .arg("rollback")
+        .arg(&store)
+        .env("GRAPH_RAG_RUNTIME_DIR", &runtime)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut rollback = rollback.spawn().expect("rollback spawns");
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(
+        rollback.try_wait().expect("poll rollback").is_none(),
+        "a rollback waits for the start lock before it renames the store"
+    );
+
+    drop(held);
+    let output = rollback.wait_with_output().expect("rollback exits");
+    assert!(
+        output.status.success(),
+        "rollback failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let reply = client.request("server/discover", serde_json::json!({}));
+    assert!(
+        reply.is_err(),
+        "the old session does not survive the rollback"
+    );
+    drop(client);
+    let _ = child.wait();
+
+    let mut fresh = shim(&store, &runtime);
+    let manifest = discover(&mut fresh);
+    assert_eq!(
+        manifest["pack"]["id"], "graph-rag-t37",
+        "the rollback restored the previous snapshot"
+    );
+}
+
+/// #85 residual 1, stop path: the daemon binds its socket before it writes `coordinator.pid`, so a
+/// pid-file lookup can miss a live owner. `stop` targets the socket's peer instead.
+#[test]
+fn install_stops_a_live_coordinator_whose_pid_file_is_missing() {
+    let temp = TempDir::new("stop-no-pid");
+    let store = temp.path().join("store");
+    install(&store);
+    let runtime = temp.path().join("run");
+    let mut client = shim(&store, &runtime);
+    discover(&mut client);
+    assert_eq!(daemon_pids(&store).len(), 1, "a coordinator is running");
+
+    // Reproduce the bind→write-pid window, or an owner whose pid file was removed.
+    let pid_path = find_socket(&runtime).with_file_name("coordinator.pid");
+    fs::remove_file(&pid_path).expect("remove the pid file");
+
+    // An idempotent reinstall still has to stop the owner; with a pid-file lookup it would fail on
+    // the live redb handle instead.
+    install_with_runtime(&store, Some(&runtime));
+    let reply = client.request("server/discover", serde_json::json!({}));
+    assert!(reply.is_err(), "the owner was stopped without a pid file");
+    for _ in 0..100 {
+        if daemon_pids(&store).is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        daemon_pids(&store).is_empty(),
+        "no owner survives the install"
+    );
 }
 
 /// #85 residual 2: a symlink where the runtime directory belongs is refused, never followed.

@@ -58,6 +58,13 @@ pub fn shim(store: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut line = String::new();
     reader.read_line(&mut line)?;
     stream.set_read_timeout(None)?;
+    if line.is_empty() {
+        // The peer died before saying anything: a death, not a version mismatch.
+        return Err(
+            "coordinator exited before the handshake; the session is over and will not be replayed"
+                .into(),
+        );
+    }
     if line.trim_end() != HANDSHAKE {
         return Err(format!(
             "coordinator handshake mismatch: expected {HANDSHAKE:?}, got {:?}",
@@ -135,7 +142,10 @@ pub fn daemon(store: &Path) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Stop the store's coordinator before the store directory is swapped (install/rollback).
-/// Same-uid same-filesystem boundary: this is a local operator action, not a sandbox.
+///
+/// The target is whoever owns the socket, not the pid file: a daemon that has bound the socket but
+/// not yet written its pid file is still stopped, and a socket with no listener is a stale file we
+/// remove. Same-uid same-filesystem boundary: this is a local operator action, not a sandbox.
 pub fn stop(store: &Path) -> io::Result<()> {
     if !store.exists() {
         return Ok(());
@@ -143,33 +153,39 @@ pub fn stop(store: &Path) -> io::Result<()> {
     let store = store.canonicalize()?;
     let socket = socket_path(&store).map_err(|error| io::Error::other(error.to_string()))?;
     let pid_path = socket.with_file_name(PID_FILE);
-    if let Ok(text) = fs::read_to_string(&pid_path)
-        && let Ok(pid) = text.trim().parse::<i32>()
-    {
-        if process_exists(pid) {
-            if !process_is_coordinator(pid, &store) {
-                return Err(io::Error::other(
-                    "coordinator pid file names a process that is not this store's coordinator",
-                ));
-            }
-            // SAFETY: a plain signal number; ESRCH is handled by the liveness poll.
-            unsafe {
-                libc::kill(pid, libc::SIGTERM);
-            }
-            for _ in 0..100 {
-                if !process_exists(pid) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            if process_exists(pid) {
-                return Err(io::Error::other("coordinator did not stop after SIGTERM"));
-            }
-        }
-        // Only unlink after the process is confirmed gone.
+    let Ok(stream) = UnixStream::connect(&socket) else {
+        // Nothing answers: a stale socket and pid are ours to remove.
         let _ = fs::remove_file(&pid_path);
         let _ = fs::remove_file(&socket);
+        return Ok(());
+    };
+    let Some(pid) = peer_pid(&stream) else {
+        return Err(io::Error::other(
+            "coordinator socket peer has no credentials; refusing to swap the store under it",
+        ));
+    };
+    drop(stream);
+    if !process_is_coordinator(pid, &store) {
+        return Err(io::Error::other(
+            "coordinator socket names a process that is not this store's coordinator",
+        ));
     }
+    // SAFETY: a plain signal number; ESRCH is handled by the liveness poll.
+    unsafe {
+        libc::kill(pid, libc::SIGTERM);
+    }
+    for _ in 0..100 {
+        if !process_exists(pid) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if process_exists(pid) {
+        return Err(io::Error::other("coordinator did not stop after SIGTERM"));
+    }
+    // Only unlink after the process is confirmed gone.
+    let _ = fs::remove_file(&pid_path);
+    let _ = fs::remove_file(&socket);
     Ok(())
 }
 
@@ -450,7 +466,7 @@ fn idle_timeout() -> Duration {
 }
 
 #[cfg(target_os = "linux")]
-fn same_uid(stream: &UnixStream) -> bool {
+fn peer_credentials(stream: &UnixStream) -> Option<libc::ucred> {
     // SAFETY: `ucred` is a plain C struct of integers; zero is a valid initial value.
     let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
     let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
@@ -464,14 +480,29 @@ fn same_uid(stream: &UnixStream) -> bool {
             &mut length,
         )
     };
-    if result != 0 {
-        return false;
-    }
-    credentials.uid == unsafe { libc::geteuid() }
+    (result == 0).then_some(credentials)
+}
+
+#[cfg(target_os = "linux")]
+fn same_uid(stream: &UnixStream) -> bool {
+    peer_credentials(stream)
+        .is_some_and(|credentials| credentials.uid == unsafe { libc::geteuid() })
 }
 
 #[cfg(not(target_os = "linux"))]
 fn same_uid(_stream: &UnixStream) -> bool {
     // The release targets Linux; other Unix builds keep the filesystem boundary only.
     true
+}
+
+/// The pid of the process on the other end of the socket (#85): what `stop` targets, so a daemon
+/// that has bound but not yet written its pid file is still stopped.
+#[cfg(target_os = "linux")]
+fn peer_pid(stream: &UnixStream) -> Option<i32> {
+    peer_credentials(stream).map(|credentials| credentials.pid)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peer_pid(_stream: &UnixStream) -> Option<i32> {
+    None
 }
