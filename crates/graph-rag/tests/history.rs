@@ -286,8 +286,10 @@ fn the_replay_cost_is_recorded_at_two_sizes() {
              {provenance}/{} quads are provenance",
             quads.len()
         );
+        // A size-scaled sanity bound: past the linear mechanism this is an order of magnitude
+        // away, so a quadratic regression would blow it.
         assert!(
-            elapsed.as_secs() < 10,
+            elapsed.as_millis() < 2000,
             "a {commits}-commit replay stays interactive: {elapsed:?}"
         );
     }

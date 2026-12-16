@@ -88,7 +88,7 @@ pub fn resolve(
 
 /// The resolved commit's record time.
 fn commit_time(store: &dyn Store, version: u64) -> Result<String, QueryError> {
-    let (_, committed_at) = transform::folded_assertions_at_version(store, version)
+    let committed_at = transform::commit_time_at_version(store, version)
         .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
     committed_at.ok_or_else(|| {
         QueryError::new(

@@ -385,11 +385,12 @@ commit is `no_results`. History is retained indefinitely for v1: no pruning, no 
 documented. `as_of` covers this store's transform history; an install replacement is a new store
 directory, not an older version. The load activity records its commit version, so the install is a
 pinnable commit and the history survives a restart. A store installed by a build before #56 has no
-load-version record: its install is time-unpinnable until its first transform, and no migration is
-promised (the version pin still reads it). Measured in #56 on the development host: one pinned
+load-version record: its install is time-unpinnable (an `at` pin at the install stays `no_results`),
+and no migration is promised; a version pin still reads it. Measured in #56 on the development host: one pinned
 read replays a 100-commit store in about 20 ms and a 400-commit store in about 130 ms; provenance is
-about 95% of stored quads at ~20 quads per assertion. The fold is a single pass over the provenance
-entries, so cost grows with those entries, not with a log table.
+about 95% of stored quads at ~20 quads per assertion. History reads are linear passes over the
+provenance entries — activities and statements are grouped in one pass, and nothing rescans the
+store per assertion — so cost grows with those entries, not with a log table.
 
 One edge semantic is named rather than hidden: a transform assertion of a quad that was already
 present as install-era data **adopts** it into the transform history (same triple in the same graph,

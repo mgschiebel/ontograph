@@ -289,22 +289,15 @@ pub(crate) fn folded_assertions(
     Ok(fold_assertions(&quads, at))
 }
 
-/// #55: the same fold pinned by commit version instead of time. An entry applies when its
-/// activity's `urn:tg:headVersion` is at or below `version`, so commit N+1 is invisible. The
-/// returned string is that version's commit time (the activity that recorded it), which a pinned
-/// read uses for validity, so nothing folds at "now".
-pub(crate) fn folded_assertions_at_version(
+/// #55: the commit time of a pinned version, without folding the dataset.
+pub(crate) fn commit_time_at_version(
     store: &dyn Store,
     version: u64,
-) -> Result<(Vec<FoldedAssertion>, Option<String>), TransformError> {
+) -> Result<Option<String>, TransformError> {
     let snapshot = store.snapshot().map_err(TransformError::Store)?;
     let quads = snapshot.quads().map_err(TransformError::Store)?;
     let quads: Vec<&Quad> = quads.iter().filter(|q| in_prov_graph(q)).collect();
-    let committed_at = commit_time(&quads, version);
-    Ok((
-        fold_assertions_by(&quads, |entry| entry.order <= version),
-        committed_at,
-    ))
+    Ok(commit_time(&quads, version))
 }
 
 /// One activity's recorded fields, grouped in a single pass over the provenance quads.
