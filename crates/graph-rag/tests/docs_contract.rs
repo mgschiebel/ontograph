@@ -252,6 +252,7 @@ fn documented_envelope_keys_match_an_emitted_envelope() {
 
 fn paged_response() -> ToolResponse {
     ToolResponse {
+        meta: None,
         status: Status::Ok,
         facts: vec![Fact {
             text: "one fact".to_owned(),

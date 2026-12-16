@@ -289,7 +289,129 @@ pub(crate) fn folded_assertions(
     Ok(fold_assertions(&quads, at))
 }
 
+/// #55: the same fold pinned by commit version instead of time. An entry applies when its
+/// activity's `urn:tg:headVersion` is at or below `version`, so commit N+1 is invisible. The
+/// returned string is that version's commit time (the activity that recorded it), which a pinned
+/// read uses for validity, so nothing folds at "now".
+pub(crate) fn folded_assertions_at_version(
+    store: &dyn Store,
+    version: u64,
+) -> Result<(Vec<FoldedAssertion>, Option<String>), TransformError> {
+    let snapshot = store.snapshot().map_err(TransformError::Store)?;
+    let quads = snapshot.quads().map_err(TransformError::Store)?;
+    let quads: Vec<&Quad> = quads.iter().filter(|q| in_prov_graph(q)).collect();
+    let committed_at = commit_time(&quads, version);
+    Ok((
+        fold_assertions_by(&quads, |entry| entry.order <= version),
+        committed_at,
+    ))
+}
+
+/// The commit time of `version`: the `prov:startedAtTime` of the activity that recorded it, or the
+/// latest activity at or below it (a version with no activity of its own — an install-era commit —
+/// reads at the nearest recorded time).
+fn commit_time(quads: &[&Quad], version: u64) -> Option<String> {
+    let activities: HashSet<&str> = quads
+        .iter()
+        .filter(|q| {
+            q.predicate.as_str() == RDF_TYPE
+                && matches!(&q.object, Term::NamedNode(n) if n.as_str() == PROV_ACTIVITY)
+        })
+        .filter_map(|q| subject_iri(&q.subject))
+        .collect();
+    let mut best: Option<(u64, String)> = None;
+    for q in quads {
+        let Some(subject) = subject_iri(&q.subject) else {
+            continue;
+        };
+        if !activities.contains(subject) {
+            continue;
+        }
+        let order = quads
+            .iter()
+            .filter(|candidate| subject_iri(&candidate.subject) == Some(subject))
+            .filter(|candidate| candidate.predicate.as_str() == TG_HEAD_VERSION)
+            .find_map(|candidate| match &candidate.object {
+                Term::Literal(literal) => literal.value().parse::<u64>().ok(),
+                _ => None,
+            })
+            .unwrap_or(0);
+        if order > version {
+            continue;
+        }
+        if q.predicate.as_str() == PROV_STARTED
+            && let Term::Literal(literal) = &q.object
+        {
+            let started = literal.value().to_owned();
+            if best.as_ref().is_none_or(|(known, _)| order > *known) {
+                best = Some((order, started));
+            }
+        }
+    }
+    best.map(|(_, started)| started)
+}
+
+/// #55: the greatest committed version at or before an RFC3339 instant.
+pub(crate) fn version_at(store: &dyn Store, at: &str) -> Result<Option<u64>, TransformError> {
+    let snapshot = store.snapshot().map_err(TransformError::Store)?;
+    let quads = snapshot.quads().map_err(TransformError::Store)?;
+    let quads: Vec<&Quad> = quads.iter().filter(|q| in_prov_graph(q)).collect();
+    let activities: HashSet<&str> = quads
+        .iter()
+        .filter(|q| {
+            q.predicate.as_str() == RDF_TYPE
+                && matches!(&q.object, Term::NamedNode(n) if n.as_str() == PROV_ACTIVITY)
+        })
+        .filter_map(|q| subject_iri(&q.subject))
+        .collect();
+    let mut best: Option<(String, u64)> = None;
+    for q in &quads {
+        let Some(subject) = subject_iri(&q.subject) else {
+            continue;
+        };
+        if !activities.contains(subject) {
+            continue;
+        }
+        if q.predicate.as_str() == PROV_STARTED
+            && let Term::Literal(literal) = &q.object
+        {
+            let started = literal.value().to_owned();
+            let version = quads
+                .iter()
+                .filter(|candidate| subject_iri(&candidate.subject) == Some(subject))
+                .filter(|candidate| candidate.predicate.as_str() == TG_HEAD_VERSION)
+                .find_map(|candidate| match &candidate.object {
+                    Term::Literal(literal) => literal.value().parse::<u64>().ok(),
+                    _ => None,
+                });
+            if let Some(version) = version
+                && started.as_str() <= at
+                && best.as_ref().is_none_or(|(known, _)| &started > known)
+            {
+                best = Some((started, version));
+            }
+        }
+    }
+    Ok(best.map(|(_, version)| version))
+}
+
+/// One activity entry in the fold: when it applies, its commit order, and whether it asserts.
+struct FoldEntry<'a> {
+    since: &'a str,
+    order: u64,
+    generated: bool,
+}
+
 fn fold_assertions(quads: &[&Quad], at: &str) -> Vec<FoldedAssertion> {
+    fold_assertions_by(quads, |entry| entry.since <= at)
+}
+
+/// The shared fold: an entry applies when `applies` says so; the latest applicable entry decides
+/// current/order. Time reads filter on the record lifetime, version reads on the commit order.
+fn fold_assertions_by(
+    quads: &[&Quad],
+    applies: impl Fn(&FoldEntry<'_>) -> bool,
+) -> Vec<FoldedAssertion> {
     let activities: HashSet<&str> = quads
         .iter()
         .filter(|q| {
@@ -377,22 +499,16 @@ fn fold_assertions(quads: &[&Quad], at: &str) -> Vec<FoldedAssertion> {
         }
     }
 
-    struct Entry<'a> {
-        since: &'a str,
-        order: u64,
-        generated: bool,
-    }
-
     // Every entry, creation or modification, applies from the activity's record lifetime
     // (`prov:startedAtTime`). The activity's `urn:tg:validFrom`/`validTo` copy is the
     // assertion's truth interval, never the entry's applicability (ADR-0005 item 2).
-    let mut entries: HashMap<&str, Vec<Entry<'_>>> = HashMap::new();
+    let mut entries: HashMap<&str, Vec<FoldEntry<'_>>> = HashMap::new();
     for info in activity_info.values() {
         for (target, generated) in &info.entries {
             let Some(since) = info.started else {
                 continue;
             };
-            entries.entry(target).or_default().push(Entry {
+            entries.entry(target).or_default().push(FoldEntry {
                 since,
                 order: info.order,
                 generated: *generated,
@@ -407,7 +523,7 @@ fn fold_assertions(quads: &[&Quad], at: &str) -> Vec<FoldedAssertion> {
         };
         let latest = entries
             .iter()
-            .filter(|entry| entry.since <= at)
+            .filter(|entry| applies(entry))
             .max_by_key(|entry| (entry.since, entry.order));
         let (current, order) = latest.map_or((false, 0), |entry| (entry.generated, entry.order));
         let quad = match (

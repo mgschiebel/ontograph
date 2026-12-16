@@ -1,0 +1,138 @@
+//! `as_of`: a pinned read (service spec §4.3, ticket #55).
+//!
+//! A pin is a commit version. A version pins the whole dataset, so an attach-set read at N sees
+//! every attached graph at N; validity is evaluated at that commit's time, never at "now", so
+//! commit N+1 is invisible. An RFC3339 instant resolves to the greatest commit at or before it.
+//! A time before the first commit is `no_results`; a version the store does not have is refused.
+
+use crate::query::{QueryError, QueryErrorKind, store_error};
+use crate::store::Store;
+use crate::transform;
+
+/// A resolved pin: the version and the instant validity is read at.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Pin {
+    pub version: u64,
+    /// The instant a validity read folds at: the commit's own time for a version pin, the
+    /// requested instant for a time pin.
+    #[serde(rename = "committed_at")]
+    pub committed_at: String,
+}
+
+/// Resolve one pin request. `None` is "nothing had been committed yet" (`no_results`).
+///
+/// # Errors
+/// A version the store does not have, a malformed instant, or a store failure.
+pub fn resolve(
+    store: &dyn Store,
+    version: Option<u64>,
+    at: Option<&str>,
+) -> Result<Option<Pin>, QueryError> {
+    match (version, at) {
+        (Some(version), None) => {
+            let head = store.commit_version().map_err(store_error)?;
+            if version == 0 || version > head {
+                return Err(QueryError::new(
+                    QueryErrorKind::Unsupported,
+                    format!("version {version} is not a commit in this store"),
+                    Some(if head == 0 {
+                        "the store has no commit yet".to_owned()
+                    } else {
+                        format!("use a version between 1 and {head}")
+                    }),
+                ));
+            }
+            let (_, committed_at) = transform::folded_assertions_at_version(store, version)
+                .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
+            let committed_at = committed_at.ok_or_else(|| {
+                QueryError::new(
+                    QueryErrorKind::Store,
+                    format!("commit {version} records no provenance time"),
+                    None,
+                )
+            })?;
+            Ok(Some(Pin {
+                version,
+                committed_at,
+            }))
+        }
+        (None, Some(at)) => {
+            // v1 compares instants as UTC strings; an offset would sort wrongly.
+            if !is_utc_rfc3339(at) {
+                return Err(QueryError::new(
+                    QueryErrorKind::Unsupported,
+                    format!("{at:?} is not an RFC3339 UTC instant"),
+                    Some("write the instant as YYYY-MM-DDTHH:MM:SS(.fff)Z".into()),
+                ));
+            }
+            let Some(version) = transform::version_at(store, at)
+                .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(Pin {
+                version,
+                committed_at: at.to_owned(),
+            }))
+        }
+        (Some(_), Some(_)) => Err(QueryError::new(
+            QueryErrorKind::Unsupported,
+            "as_of takes either `version` or `at`, not both",
+            Some("pin one: a commit version or an RFC3339 instant".into()),
+        )),
+        (None, None) => Err(QueryError::new(
+            QueryErrorKind::Unsupported,
+            "as_of needs a pin",
+            Some("pass `version` (a commit number) or `at` (an RFC3339 UTC instant)".into()),
+        )),
+    }
+}
+
+/// `YYYY-MM-DDTHH:MM:SS` with an optional fractional part, UTC `Z`, and a real calendar date.
+fn is_utc_rfc3339(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20 || !text.ends_with('Z') {
+        return false;
+    }
+    let digits = |range: std::ops::Range<usize>| {
+        text.get(range)
+            .is_some_and(|slice| slice.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    digits(0..4)
+        && bytes[4] == b'-'
+        && digits(5..7)
+        && bytes[7] == b'-'
+        && digits(8..10)
+        && bytes[10] == b'T'
+        && digits(11..13)
+        && bytes[13] == b':'
+        && digits(14..16)
+        && bytes[16] == b':'
+        && digits(17..19)
+        && (bytes[19] == b'Z' || bytes[19] == b'.')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utc_instants_are_accepted_and_anything_else_is_not() {
+        for good in [
+            "2026-12-14T10:00:00Z",
+            "2026-12-14T10:00:00.000Z",
+            "2026-12-14T10:00:00.123456Z",
+        ] {
+            assert!(is_utc_rfc3339(good), "{good}");
+        }
+        for bad in [
+            "2026-12-14T10:00:00+01:00",
+            "2026-12-14 10:00:00Z",
+            "2026-12-14T10:00Z",
+            "not a time",
+            "",
+        ] {
+            assert!(!is_utc_rfc3339(bad), "{bad}");
+        }
+    }
+}

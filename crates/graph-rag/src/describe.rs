@@ -261,6 +261,7 @@ fn envelope(
 ) -> ToolResponse {
     let returned = facts.len();
     ToolResponse {
+        meta: None,
         status,
         facts,
         citations,

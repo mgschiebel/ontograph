@@ -38,6 +38,9 @@ the exact wording and punctuation are not pinned by the contract. Read the serve
 | `graphs` names a service graph (`shapes`/`quarantine`/`provenance`) | attach data graphs; service graphs are read by the service, not attached |
 | Attached graph carries uncitable data | `attach only a graph with a pack binding or a current per-quad assertion, or write it through transform` |
 | `graphs` entry is not an absolute IRI | name each graph with its absolute IRI |
+| `as_of` with both `version` and `at`, or neither | pin one: a commit version or an RFC3339 instant |
+| `as_of` version the store does not have | use a version between 1 and the current head |
+| `as_of` instant with an offset or not RFC3339 | write the instant as YYYY-MM-DDTHH:MM:SS(.fff)Z |
 | Single fact larger than the usable page body | `narrow the request or use shorter text so one fact fits, or raise the page size` |
 | `explain` by `iri` larger than the page cap | `narrow the request: explain one assertion at a time` |
 | Page cap leaves no usable body | `raise the page size above the envelope reserve, or narrow the request` |

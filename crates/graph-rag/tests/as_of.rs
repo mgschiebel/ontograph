@@ -1,0 +1,305 @@
+//! #55: `as_of` — the bounded query over a pinned commit snapshot (service spec §4.3).
+//!
+//! A version pins the whole dataset (all graphs at N), so commit N+1 is invisible; validity is
+//! evaluated at the pin's own instant, never at now. An RFC3339 instant resolves to the greatest
+//! commit at or before it; a time before the first commit is `no_results`; a version the store
+//! does not have is refused. The resolved pin is reported as `_meta["graph-rag/as_of"]`.
+
+use graph_rag::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
+use graph_rag::model::Term;
+use graph_rag::pack::load_pack;
+use graph_rag::store::{MemoryStore, RedbStore, Store};
+use graph_rag::transport;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+const FX: &str = "https://graph-rag.example/t37/pack#";
+const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+const RDF_SUBJECT: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#subject";
+const STORY: &str = "https://graph-rag.example/t37/pack#Story";
+const EARLY: &str = "urn:ex:early";
+const LATE: &str = "urn:ex:late";
+const FUTURE: &str = "urn:ex:future";
+const T1: &str = "2026-12-14T09:00:00.000Z";
+const T2: &str = "2026-12-14T11:00:00.000Z";
+const T3: &str = "2026-12-14T13:00:00.000Z";
+const T4: &str = "2026-12-14T14:00:00.000Z";
+
+fn fixture_pack_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/test-pack")
+}
+
+fn loaded_memory() -> (MemoryStore, String) {
+    let store = MemoryStore::open(Path::new("memory")).expect("in-memory store");
+    let loaded = load_pack(&fixture_pack_dir(), &store).expect("the fixture pack loads");
+    (store, loaded.pack_digest)
+}
+
+fn config(digest: &str) -> DiscoverConfig {
+    DiscoverConfig {
+        pack: PackIdentity {
+            id: "https://graph-rag.example/t37/pack".to_owned(),
+            version: "1".to_owned(),
+            digest: format!("sha256:{digest}"),
+        },
+        writes: WritePolicy::Enabled,
+        mode: PolicyMode::Lenient,
+        refusals: Vec::new(),
+        validation: Validation::Unvalidated,
+        violation_policy: ViolationPolicy::Fail,
+    }
+}
+
+fn tools_call(id: u64, name: &str, arguments: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    })
+}
+
+fn serve(
+    store: &(dyn Store + Send + Sync),
+    config: &DiscoverConfig,
+    frames: &[Value],
+) -> Vec<Value> {
+    let mut input = String::new();
+    for frame in frames {
+        input.push_str(&frame.to_string());
+        input.push('\n');
+    }
+    let mut output = Vec::new();
+    transport::serve(store, config, input.as_bytes(), &mut output)
+        .expect("the transport answers every frame it is given");
+    String::from_utf8(output)
+        .expect("replies are UTF-8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one JSON frame per line"))
+        .collect()
+}
+
+fn envelope(reply: &Value) -> Value {
+    reply["result"]["structuredContent"].clone()
+}
+
+/// One assertion through the served transform tool, at `at` with `valid_from`.
+fn assert_story(
+    store: &(dyn Store + Send + Sync),
+    config: &DiscoverConfig,
+    subject: &str,
+    id: u64,
+    at: &str,
+    valid_from: &str,
+) {
+    let head = store.commit_version().expect("head version");
+    let frames = [tools_call(
+        id,
+        "transform",
+        json!({
+            "actor": "urn:actor:alice",
+            "client_id": format!("asof-{id}"),
+            "expected_head": head,
+            "policy": "fail",
+            "at": at,
+            "valid_from": valid_from,
+            "assert": [{"subject": subject, "predicate": RDF_TYPE, "object": STORY}],
+        }),
+    )];
+    let transformed = envelope(&serve(store, config, &frames)[0]);
+    assert_eq!(transformed["status"], "ok", "{transformed}");
+}
+
+fn as_of(store: &(dyn Store + Send + Sync), config: &DiscoverConfig, arguments: Value) -> Value {
+    let mut arguments = arguments;
+    arguments["sparql"] = json!(format!(
+        "PREFIX fx: <{FX}>\nSELECT ?s WHERE {{ ?s a fx:Story }}"
+    ));
+    let frames = [tools_call(1, "as_of", arguments)];
+    envelope(&serve(store, config, &frames)[0])
+}
+
+fn facts(envelope: &Value) -> Vec<String> {
+    envelope["facts"]
+        .as_array()
+        .expect("facts")
+        .iter()
+        .map(|fact| fact["text"].as_str().expect("fact text").to_owned())
+        .collect()
+}
+
+fn contains(envelope: &Value, needle: &str) -> bool {
+    facts(envelope).iter().any(|fact| fact.contains(needle))
+}
+
+/// The assertion IRI whose record names `subject`.
+fn assertion_for(store: &dyn Store, subject: &str) -> String {
+    let quads = store.snapshot().expect("snapshot").quads().expect("quads");
+    quads
+        .iter()
+        .filter(|quad| quad.predicate.as_str() == RDF_SUBJECT)
+        .find(|quad| {
+            quad.object == Term::NamedNode(graph_rag::model::NamedNode::new(subject).unwrap())
+        })
+        .map(|quad| match Term::from(quad.subject.clone()) {
+            Term::NamedNode(node) => node.as_str().to_owned(),
+            other => panic!("an assertion subject is an IRI: {other:?}"),
+        })
+        .expect("the transform wrote a provenance record")
+}
+
+#[test]
+fn a_version_pin_sees_exactly_that_snapshot() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    let install = store.commit_version().expect("head after install");
+    assert_story(&store, &config, EARLY, 1, T1, T1);
+    assert_story(&store, &config, LATE, 2, T2, T2);
+    let head = store.commit_version().expect("head after two commits");
+    assert_eq!(head, install + 2);
+
+    let pinned = as_of(&store, &config, json!({"version": install + 1}));
+    assert_eq!(pinned["status"], "ok", "{pinned}");
+    assert!(contains(&pinned, "early"), "commit N is visible: {pinned}");
+    assert!(
+        !contains(&pinned, "late"),
+        "commit N+1 is invisible: {pinned}"
+    );
+    assert_eq!(
+        pinned["_meta"]["graph-rag/as_of"]["version"],
+        json!(install + 1),
+        "the resolved pin rides in the meta: {pinned}"
+    );
+    assert_eq!(pinned["_meta"]["graph-rag/as_of"]["committed_at"], T1);
+
+    let at_install = as_of(&store, &config, json!({"version": install}));
+    assert!(!contains(&at_install, "early"), "{at_install}");
+    assert!(!contains(&at_install, "late"), "{at_install}");
+    assert!(
+        contains(&at_install, "story-1"),
+        "install-era data is present at every version of this store: {at_install}"
+    );
+
+    let at_head = as_of(&store, &config, json!({"version": head}));
+    assert!(contains(&at_head, "late"), "{at_head}");
+}
+
+#[test]
+fn a_time_pin_resolves_to_the_greatest_commit_at_or_before_it() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    assert_story(&store, &config, EARLY, 1, T1, T1);
+    assert_story(&store, &config, LATE, 2, T2, T2);
+
+    let between = as_of(&store, &config, json!({"at": "2026-12-14T10:00:00Z"}));
+    assert_eq!(between["status"], "ok", "{between}");
+    assert!(contains(&between, "early"), "{between}");
+    assert!(!contains(&between, "late"), "{between}");
+
+    let at_t2 = as_of(&store, &config, json!({"at": T2}));
+    assert!(
+        contains(&at_t2, "late"),
+        "an instant equal to a commit time includes that commit: {at_t2}"
+    );
+
+    let before = as_of(&store, &config, json!({"at": "2026-12-13T00:00:00Z"}));
+    assert_eq!(
+        before["status"], "no_results",
+        "a time before the first commit is an answer: {before}"
+    );
+}
+
+#[test]
+fn a_pinned_read_filters_not_yet_valid_and_retracted_facts() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    // Asserted at T1, valid only from T3.
+    assert_story(&store, &config, FUTURE, 1, T1, T3);
+    // A retraction commits at T2.
+    let head = store.commit_version().expect("head");
+    let assertion = assertion_for(&store, FUTURE);
+    let frames = [tools_call(
+        2,
+        "transform",
+        json!({
+            "actor": "urn:actor:alice",
+            "client_id": "asof-retract",
+            "expected_head": head,
+            "policy": "fail",
+            "at": T2,
+            "valid_from": T2,
+            "retract": [assertion],
+        }),
+    )];
+    let retracted = envelope(&serve(&store, &config, &frames)[0]);
+    assert_eq!(retracted["status"], "ok", "{retracted}");
+
+    // install = 1, the assertion = 2, the retraction = 3.
+    let at_retraction = as_of(&store, &config, json!({"version": 3}));
+    assert!(
+        !contains(&at_retraction, "future"),
+        "a retracted assertion is not current evidence at a later commit: {at_retraction}"
+    );
+
+    // The assertion's own commit: the fact exists but is not yet valid, so it is marked, not
+    // presented as current evidence.
+    let at_assertion = as_of(&store, &config, json!({"version": 2}));
+    assert!(contains(&at_assertion, "future"), "{at_assertion}");
+    assert!(
+        facts(&at_assertion)
+            .iter()
+            .any(|fact| fact.contains("future") && fact.contains("[stale: not yet valid]")),
+        "a not-yet-valid fact is marked stale at the pin: {at_assertion}"
+    );
+}
+
+#[test]
+fn redb_and_memory_answer_the_same_pinned_snapshot() {
+    let temp = std::env::temp_dir().join(format!("graph-rag-asof-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp).expect("store dir");
+    let redb = RedbStore::open(&temp).expect("redb store");
+    let loaded = load_pack(&fixture_pack_dir(), &redb).expect("the fixture pack loads");
+    let redb_config = config(&loaded.pack_digest);
+    let (memory, memory_digest) = loaded_memory();
+    let memory_config = config(&memory_digest);
+    let stores: [&(dyn Store + Send + Sync); 2] = [&redb, &memory];
+    for (index, store) in stores.into_iter().enumerate() {
+        assert_story(store, &redb_config, EARLY, 10 + index as u64, T1, T1);
+        assert_story(store, &redb_config, LATE, 20 + index as u64, T2, T2);
+    }
+
+    let pinned_redb = as_of(&redb, &redb_config, json!({"version": 2}));
+    let pinned_memory = as_of(&memory, &memory_config, json!({"version": 2}));
+    assert_eq!(pinned_redb["status"], "ok", "{pinned_redb}");
+    assert_eq!(
+        facts(&pinned_redb),
+        facts(&pinned_memory),
+        "the backends answer the same pinned snapshot"
+    );
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn the_pin_is_validated_and_unreadable_pins_are_answered() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    assert_story(&store, &config, EARLY, 1, T1, T1);
+
+    let beyond = as_of(&store, &config, json!({"version": 99}));
+    assert_eq!(beyond["status"], "refused", "{beyond}");
+    assert!(
+        beyond["completeness"]["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("version"))
+    );
+
+    let both = as_of(&store, &config, json!({"version": 1, "at": T1}));
+    assert_eq!(both["status"], "refused", "{both}");
+    let neither = as_of(&store, &config, json!({}));
+    assert_eq!(neither["status"], "refused", "{neither}");
+    let offset = as_of(&store, &config, json!({"at": "2026-12-14T10:00:00+01:00"}));
+    assert_eq!(offset["status"], "refused", "{offset}");
+}

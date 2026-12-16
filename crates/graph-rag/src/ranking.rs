@@ -86,8 +86,12 @@ pub(crate) fn specificity(quads: &[Quad], hierarchy: &Hierarchy) -> usize {
 }
 
 /// A cited interval is current until its `to` bound is reached; an absent `to` never lapses.
+/// A citation is current at `at` when `at` is inside its truth interval: not before `from`
+/// (not yet valid) and not at/after `to` (lapsed). #55: a pinned read at a commit before a fact's
+/// `validFrom` must not present it as current evidence.
 pub(crate) fn is_current(validity: &Validity, at: &str) -> bool {
-    validity.to.as_deref().is_none_or(|to| at < to)
+    validity.from.as_deref().is_none_or(|from| from <= at)
+        && validity.to.as_deref().is_none_or(|to| at < to)
 }
 
 /// Validity first, then recency, then specificity. Callers append their own row tiebreak.

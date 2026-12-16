@@ -218,6 +218,13 @@ Eight tools (#8). The spike in #15 exercised `ask`, `query`, `describe`, `trace`
 | `validate` | Conformance against supplied shapes/policy; reports violations under the configured policy (#8, #18). |
 | `transform` | Opt-in write: assertions + retractions + actor + validity + policy; approval is a separate dated assertion (#8). |
 
+`as_of` is served: it is the bounded `query` evaluated against a pinned commit snapshot, and takes
+`sparql`, the §10.3 attach set, and exactly one of `version` or `at` (an RFC3339 **UTC** instant;
+v1 compares instants as strings, so an offset is refused). The resolved pin is reported as
+`_meta["graph-rag/as_of"]`. Validity is evaluated at the pin's own instant, never at now; a version
+the store does not have is refused and a time before the first commit is `no_results` (#55).
+`ask` and `validate` are not served.
+
 No general assistant, no domain judgement, no Update, no crawl, no file/rendering (#2, #8). The exact
 SPARQL grammar (which operators and property paths are exposed) is `UNRESOLVED`; the settled
 constraints are read-only, bounded, no `SERVICE`, no Update, and refusal of unpinned/federated access

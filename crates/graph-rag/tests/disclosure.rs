@@ -284,12 +284,11 @@ fn install_report_reports_write_mode_and_capabilities_honestly() {
     assert_eq!(
         report.capabilities,
         ManifestCapabilities {
-            as_of: false,
+            as_of: true,
             trace: true,
             transform: false,
         },
-        "trace is served read-only, as_of waits for #55, and transform is advertised only with \
-         writes on"
+        "as_of and trace are served read-only, and transform is advertised only with writes on"
     );
 
     let writable = DiscoverConfig {

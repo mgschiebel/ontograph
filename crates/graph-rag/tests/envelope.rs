@@ -44,6 +44,7 @@ fn empty_completeness() -> Completeness {
 
 fn empty_response(status: Status) -> ToolResponse {
     ToolResponse {
+        meta: None,
         status,
         facts: vec![],
         citations: vec![],
@@ -56,6 +57,7 @@ fn empty_response(status: Status) -> ToolResponse {
 /// The richest envelope: partial, cited, two facts with different extraction trust.
 fn rich_response() -> ToolResponse {
     ToolResponse {
+        meta: None,
         status: Status::Ok,
         facts: vec![
             Fact {
@@ -284,6 +286,7 @@ fn citations_carry_graph_assertor_validity_and_pack_digest() {
 #[test]
 fn extraction_trust_is_per_fact_on_the_wire() {
     let response = ToolResponse {
+        meta: None,
         facts: vec![
             Fact {
                 text: "curated fact".into(),

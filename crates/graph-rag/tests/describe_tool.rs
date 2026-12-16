@@ -60,7 +60,9 @@ const T0: &str = "2026-01-01T00:00:00Z";
 const T1: &str = "2026-01-02T00:00:00Z";
 /// The tools the server actually serves (settled 2026-12-13 on #76); the manifest advertises
 /// these and no others.
-const SERVED_TOOLS: [&str; 5] = ["query", "describe", "trace", "explain", "transform"];
+const SERVED_TOOLS: [&str; 6] = [
+    "query", "as_of", "describe", "trace", "explain", "transform",
+];
 
 // ---------------------------------------------------------------------------
 // Fixtures and helpers
@@ -584,7 +586,7 @@ fn discover_manifest_stays_compact_after_a_pack_load() {
             "the tool list is missing {served}: {names:?}"
         );
     }
-    for unserved in ["ask", "as_of", "validate"] {
+    for unserved in ["ask", "validate"] {
         assert!(
             !names.contains(&unserved),
             "{unserved} is not served yet, so the manifest must not advertise it: {names:?}"
@@ -598,8 +600,8 @@ fn discover_manifest_stays_compact_after_a_pack_load() {
         );
     }
     assert!(
-        !manifest.manifest.capabilities.as_of,
-        "capabilities.as_of is true only once `as_of` is advertised and served (#55)"
+        manifest.manifest.capabilities.as_of,
+        "capabilities.as_of is true now that `as_of` is advertised and served (#55)"
     );
     assert!(
         manifest

@@ -1,12 +1,13 @@
 # Tools
 
-The service serves five tools today: `query`, `describe`, `trace`, `explain` and `transform`.
-`ask`, `as_of` and `validate` are named in the spec's eight-tool list but are **not served** and
+The service serves six tools today: `query`, `as_of`, `describe`, `trace`, `explain` and
+`transform`. `ask` and `validate` are named in the spec's eight-tool list but are **not served** and
 are not documented here as available. There is no Update tool. Source: `src/tools.rs`
 (`service_registry`); spec §3.2; ticket #80's served-set rule.
 
 <!-- docs-contract:served-tools -->
 query
+as_of
 describe
 trace
 explain
@@ -47,6 +48,24 @@ The service refuses before reading the store: SPARQL Update, `SERVICE`, `FROM`/`
 federation, and constructs outside the bounded subset. `LIMIT` may ask for fewer rows but never
 more than 100. The exact grammar is not frozen (spec §3.2). Undeclared terms are refused under
 strict policy and answered-and-flagged under lenient policy, naming the term.
+
+## `as_of`
+
+The bounded `query` over a pinned commit snapshot (spec §4.3).
+
+| Argument | Type | Meaning |
+|---|---|---|
+| `sparql` | string | A `SELECT` query over the same supported subset as `query`. |
+| `version` | integer | Pin a commit version. A version is the whole dataset at that commit. |
+| `at` | string | Pin an RFC3339 **UTC** instant (a `Z` suffix; v1 compares instants as strings, so an offset is refused). |
+| `graphs` | string[] | Attach set, as on every read; omitted means `urn:graph:default`. |
+| `handle` + `cursor` | string, string | Continue a paged pinned result. |
+
+Exactly one of `version`/`at`. Validity is evaluated at the pin's own instant, never at now, so
+commit N+1 is invisible; an instant resolves to the greatest commit at or before it, and a time
+before the first commit is `no_results`. A version the store does not have is refused. The
+resolved pin rides in the result's meta as `_meta["graph-rag/as_of"] = {"version": N,
+"committed_at": "..."}`; no other tool response carries `_meta`.
 
 ## `describe`
 

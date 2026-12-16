@@ -537,13 +537,13 @@ mod tests {
             .map(|tool| tool["name"].as_str().expect("each tool has a name"))
             .collect();
         advertised.sort_unstable();
-        let mut served = ["query", "describe", "trace", "explain", "transform"];
+        let mut served = ["query", "as_of", "describe", "trace", "explain", "transform"];
         served.sort_unstable();
         assert_eq!(
             advertised, served,
             "discover advertises exactly the served tool set"
         );
-        for unserved in ["ask", "as_of", "validate"] {
+        for unserved in ["ask", "validate"] {
             assert!(
                 !advertised.contains(&unserved),
                 "unserved tool {unserved} must not be advertised"

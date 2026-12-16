@@ -925,6 +925,7 @@ fn unpaged_response(
     entries: usize,
 ) -> ToolResponse {
     ToolResponse {
+        meta: None,
         status: Status::Ok,
         facts,
         citations,

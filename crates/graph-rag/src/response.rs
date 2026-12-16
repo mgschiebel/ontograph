@@ -122,6 +122,16 @@ pub struct ToolResponse {
     pub path: Vec<String>,
     pub ontology_terms: Vec<String>,
     pub completeness: Completeness,
+    /// #55: a pinned read reports the pin it resolved as `_meta["graph-rag/as_of"]`; no other
+    /// response carries `_meta`.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "_meta")]
+    pub meta: Option<ResponseMeta>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResponseMeta {
+    #[serde(rename = "graph-rag/as_of")]
+    pub as_of: crate::asof::Pin,
 }
 
 /// Server-side page cap, in bytes (service spec §3.3/§3.4).

@@ -77,9 +77,9 @@ fn seeded_store() -> MemoryStore {
     store
 }
 
-/// The tools the server actually serves (settled 2026-12-13 on #76): `discover` advertises only
-/// what the registry serves. `ask`/`as_of`/`validate` join the list with their slices.
-const SERVED_TOOLS: [&str; 5] = ["query", "describe", "trace", "explain", "transform"];
+/// The tools the server actually serves (settled 2026-12-13 on #76, extended by #55): `discover`
+/// advertises only what the registry serves. `ask`/`validate` join the list with their slices.
+const SERVED_TOOLS: [&str; 6] = ["query", "as_of", "describe", "trace", "explain", "transform"];
 
 fn assert_manifest_advertises_served_tools(manifest: &DiscoverManifest) {
     let tools = &manifest.tools;
@@ -100,7 +100,7 @@ fn assert_manifest_advertises_served_tools(manifest: &DiscoverManifest) {
         );
     }
 
-    for unserved in ["ask", "as_of", "validate"] {
+    for unserved in ["ask", "validate"] {
         assert!(
             !names.contains(&unserved),
             "{unserved} is not served yet, so the manifest must not advertise it: {names:?}"
@@ -111,8 +111,8 @@ fn assert_manifest_advertises_served_tools(manifest: &DiscoverManifest) {
         "there is no Update tool (service spec §3.2)"
     );
     assert!(
-        !manifest.capabilities.as_of,
-        "capabilities.as_of is true only once `as_of` is advertised and served (#55)"
+        manifest.capabilities.as_of,
+        "capabilities.as_of is true now that `as_of` is advertised and served (#55)"
     );
 }
 
@@ -253,12 +253,12 @@ fn manifest_capabilities_follow_the_served_tools() {
     assert_eq!(
         disabled.manifest.capabilities,
         ManifestCapabilities {
-            as_of: false,
+            as_of: true,
             trace: true,
             transform: false,
         },
-        "a capability is true only while its tool is advertised and served: as_of waits for #55, \
-         trace is served, and transform is unavailable while writes are off"
+        "a capability is true only while its tool is advertised and served: as_of and trace are \
+         served, and transform is unavailable while writes are off"
     );
 
     let writes_on = DiscoverConfig {

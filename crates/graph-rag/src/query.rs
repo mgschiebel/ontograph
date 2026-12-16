@@ -157,6 +157,8 @@ pub struct Row {
     pub citations: Vec<Citation>,
     /// Any supporting citation's validity has lapsed at the read time.
     pub stale: bool,
+    /// #55: a supporting citation is not yet inside its validity window at the read time.
+    pub not_yet_valid: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -526,7 +528,62 @@ pub(crate) fn execute_dyn(
 ) -> Result<QueryResult, QueryError> {
     let snapshot = store.snapshot().map_err(store_error)?;
     let all = snapshot.quads().map_err(store_error)?;
+    // The read's own `T`: future-dated entries are not yet applicable. `#55`/`#56` add the
+    // explicit as-of seam through `execute_pinned`.
+    let read_time = now_rfc3339();
+    let folded = transform::folded_assertions(store, &read_time)
+        .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
+    evaluate(query, config, scope, all, folded, &read_time)
+}
 
+/// #55: a pinned read. The dataset is the install-era unmanaged data plus every assertion current
+/// at `version`, reconstructed from its provenance record; validity is read at that commit's time,
+/// so nothing folds at `now` and commit N+1 is invisible.
+pub(crate) fn execute_pinned(
+    store: &dyn Store,
+    query: &Query,
+    config: &QueryConfig,
+    scope: &Scope,
+    pin: &crate::asof::Pin,
+) -> Result<QueryResult, QueryError> {
+    let snapshot = store.snapshot().map_err(store_error)?;
+    let physical = snapshot.quads().map_err(store_error)?;
+    let (folded, committed_at) = transform::folded_assertions_at_version(store, pin.version)
+        .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
+    let read_time = committed_at
+        .as_deref()
+        .unwrap_or(&pin.committed_at)
+        .to_owned();
+    let provenance_graph = graph_name(PROVENANCE_GRAPH);
+    let provenance: Vec<Quad> = physical
+        .iter()
+        .filter(|quad| quad.graph_name == provenance_graph)
+        .cloned()
+        .collect();
+    let managed = managed_quads(&provenance);
+    let mut all: Vec<Quad> = physical
+        .iter()
+        .filter(|quad| !is_service_graph(quad) && !managed.contains(quad))
+        .cloned()
+        .collect();
+    all.extend(
+        folded
+            .iter()
+            .filter(|assertion| assertion.current)
+            .filter_map(|assertion| assertion.quad.clone()),
+    );
+    all.extend(provenance);
+    evaluate(query, config, scope, all, folded, &read_time)
+}
+
+fn evaluate(
+    query: &Query,
+    config: &QueryConfig,
+    scope: &Scope,
+    all: Vec<Quad>,
+    folded: Vec<transform::FoldedAssertion>,
+    read_time: &str,
+) -> Result<QueryResult, QueryError> {
     let declared = declarations(&all);
     let mut undeclared = Vec::new();
     for (term, usage) in &query.used_terms {
@@ -559,11 +616,6 @@ pub(crate) fn execute_dyn(
         .filter(|quad| quad.graph_name == provenance_graph)
         .cloned()
         .collect();
-    // The read's own `T`: future-dated entries are not yet applicable. `#55`/`#56` add the
-    // explicit as-of seam; until then every read folds at now.
-    let read_time = now_rfc3339();
-    let folded = transform::folded_assertions(store, &read_time)
-        .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
     let current: HashSet<Quad> = folded
         .iter()
         .filter(|assertion| assertion.current)
@@ -626,15 +678,21 @@ pub(crate) fn execute_dyn(
     for solution in solutions {
         let specificity = ranking::specificity(&solution.support, &hierarchy);
         let (citation, citations, asserted_at, stale) =
-            cite(&solution.support, &data, &provenance, &folded, &read_time)?;
+            cite(&solution.support, &data, &provenance, &folded, read_time)?;
         let key = ranking::RankKey {
-            current: ranking::is_current(&citation.validity, &read_time),
+            current: ranking::is_current(&citation.validity, read_time),
             asserted_at,
             specificity,
         };
         ranked.push((
             Row {
                 stale,
+                not_yet_valid: citation
+                    .validity
+                    .from
+                    .as_deref()
+                    .zip(Some(read_time))
+                    .is_some_and(|(from, at)| from > at),
                 bindings: solution.bindings.into_iter().collect(),
                 citation,
                 citations,

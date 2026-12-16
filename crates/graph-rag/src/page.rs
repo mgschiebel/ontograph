@@ -326,6 +326,8 @@ fn page(
         ),
     };
     ToolResponse {
+        // #55: a pinned result keeps reporting its pin on every page it produces.
+        meta: full.meta.clone(),
         status: full.status,
         facts,
         citations,
@@ -416,6 +418,7 @@ mod tests {
             .collect();
         let remaining = total_matches - offset - facts.len();
         ToolResponse {
+            meta: None,
             status: Status::Ok,
             completeness: Completeness {
                 returned: facts.len(),

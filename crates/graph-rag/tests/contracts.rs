@@ -33,6 +33,7 @@ impl ToolHandler for NoopHandler {
 
     fn handle(&self, _request: &ToolRequest) -> Result<ToolResponse, ToolError> {
         Ok(ToolResponse {
+            meta: None,
             status: Status::NoResults,
             facts: vec![],
             citations: vec![],
@@ -73,6 +74,7 @@ fn tool_handler_is_usable_as_a_trait_object() {
 #[test]
 fn every_fact_carries_extraction_trust() {
     let response = ToolResponse {
+        meta: None,
         status: Status::Ok,
         facts: vec![
             Fact {

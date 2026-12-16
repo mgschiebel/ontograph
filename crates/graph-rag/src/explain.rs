@@ -453,6 +453,7 @@ fn empty() -> ToolResponse {
 fn envelope(status: Status, facts: Vec<Fact>, citations: Vec<Citation>) -> ToolResponse {
     let returned = facts.len().max(citations.len());
     ToolResponse {
+        meta: None,
         status,
         facts,
         citations,

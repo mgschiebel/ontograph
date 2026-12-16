@@ -798,13 +798,14 @@ fn local_stdio_is_unchanged_and_http_is_operator_configuration() {
     );
     let mut advertised = manifest_tool_names(&stdio_discover);
     advertised.sort();
-    let mut served = ["query", "describe", "trace", "explain", "transform"].map(str::to_owned);
+    let mut served =
+        ["query", "as_of", "describe", "trace", "explain", "transform"].map(str::to_owned);
     served.sort();
     assert_eq!(
         advertised, served,
         "stdio discover advertises exactly the served tool set"
     );
-    for unserved in ["ask", "as_of", "validate"] {
+    for unserved in ["ask", "validate"] {
         assert!(
             !advertised.iter().any(|tool| tool == unserved),
             "unserved tool {unserved} must not be advertised: {advertised:?}"

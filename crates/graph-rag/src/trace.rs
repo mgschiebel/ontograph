@@ -293,6 +293,7 @@ fn envelope(
 ) -> ToolResponse {
     let total = path.len();
     ToolResponse {
+        meta: None,
         status,
         facts: Vec::new(),
         citations,

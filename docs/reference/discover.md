@@ -34,7 +34,7 @@ Published under `_meta["graph-rag/manifest"]`. It is compact, not a full ontolog
 | `policies.writes` | `disabled` or `enabled`; write mode is reported, not inferred. |
 | `policies.undeclared_terms` | `refused` under strict, `flagged` under lenient. |
 | `policies.violation_policy` | `fail`, `warn` or `quarantine`: the installation's policy for a batch that violates the shapes (default `fail`). A transform's request is bounded by this floor. |
-| `capabilities.as_of` | True only when `as_of` is served. It is not served today. |
+| `capabilities.as_of` | True when `as_of` is served. See [tools.md](tools.md). |
 | `capabilities.trace` | True when `trace` is served. |
 | `capabilities.transform` | True only when writes are enabled; `transform` is served but refuses while writes are off. |
 | `graphs.scope` | `per-call`: every read takes a `graphs` attach set; the service holds no workspace. See [tools.md](tools.md). |

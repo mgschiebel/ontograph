@@ -218,10 +218,14 @@ pub struct DiscoverResult {
 
 /// The served tools (settled 2026-12-13 on #76); there is no Update tool. `ask`/`as_of`/`validate`
 /// join the list with their slices.
-const TOOLS: [ToolDescriptor; 5] = [
+const TOOLS: [ToolDescriptor; 6] = [
     ToolDescriptor {
         name: "query",
         semantics: "Bounded, read-only SPARQL query; no Update.",
+    },
+    ToolDescriptor {
+        name: "as_of",
+        semantics: "The bounded query over a pinned commit version or RFC3339 instant.",
     },
     ToolDescriptor {
         name: "describe",
@@ -285,7 +289,7 @@ pub fn discover(store: &dyn Store, config: &DiscoverConfig) -> Result<DiscoverRe
                 violation_policy: config.violation_policy,
             },
             capabilities: ManifestCapabilities {
-                as_of: false,
+                as_of: true,
                 trace: true,
                 transform: writes_enabled,
             },

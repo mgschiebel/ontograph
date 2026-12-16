@@ -2,6 +2,7 @@
 //! implement [`ToolHandler`]; the `query`, `describe` and `trace` adapters are registered here so
 //! a transport can answer `tools/call` without knowing about any of those modules (ticket #70).
 
+use crate::asof;
 use crate::describe;
 use crate::discover::{PolicyMode, Validation, ViolationPolicy, WritePolicy};
 use crate::explain;
@@ -9,7 +10,7 @@ use crate::model::{GraphName, Literal, NamedNode, Quad, Term};
 use crate::page::{PageError, PageStore};
 use crate::policy::PolicyChecks;
 use crate::query::{self, QueryConfig, QueryError, QueryErrorKind, QueryResult};
-use crate::response::{Completeness, ExtractionTrust, Fact, Status, ToolResponse};
+use crate::response::{Completeness, ExtractionTrust, Fact, ResponseMeta, Status, ToolResponse};
 use crate::scope::Scope;
 use crate::store::{Store, StoreError};
 use crate::trace;
@@ -74,6 +75,7 @@ pub fn service_registry<'a>(
 ) -> ToolRegistry<'a> {
     let mut registry = ToolRegistry::new();
     registry.register(QueryTool { store, mode, pages });
+    registry.register(AsOfTool { store, mode, pages });
     registry.register(DescribeTool { store });
     registry.register(TraceTool { store, pages });
     registry.register(ExplainTool { store, pages });
@@ -160,6 +162,115 @@ fn now_seconds() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+/// `as_of` is the pinned query (#55): `{"sparql", "graphs"?, "version" xor "at"}`, or a follow-up
+/// page's `{"handle", "cursor"}`. It evaluates the bounded subset against a commit snapshot and
+/// reports the resolved pin as `_meta["graph-rag/as_of"]`.
+struct AsOfTool<'a> {
+    store: &'a (dyn Store + Send + Sync),
+    mode: PolicyMode,
+    pages: &'a Mutex<PageStore>,
+}
+
+#[derive(serde::Deserialize)]
+struct AsOfArguments {
+    #[serde(default)]
+    sparql: Option<String>,
+    #[serde(default)]
+    version: Option<u64>,
+    #[serde(default)]
+    at: Option<String>,
+    #[serde(default)]
+    handle: Option<String>,
+    #[serde(default)]
+    cursor: Option<String>,
+    /// #86: the attach set; omitted means `urn:graph:default` only.
+    #[serde(default)]
+    graphs: Option<Vec<String>>,
+}
+
+impl ToolHandler for AsOfTool<'_> {
+    fn name(&self) -> &'static str {
+        "as_of"
+    }
+
+    fn handle(&self, request: &ToolRequest) -> Result<ToolResponse, ToolError> {
+        let arguments: AsOfArguments = arguments(request)?;
+        if let (Some(handle), Some(cursor)) = (&arguments.handle, &arguments.cursor) {
+            return self
+                .pages
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .follow(handle, cursor, now_seconds())
+                .or_else(page_failure);
+        }
+        let Some(sparql) = arguments.sparql else {
+            return Err(ToolError(
+                "as_of arguments: missing `sparql` or a `handle` with `cursor`".to_owned(),
+            ));
+        };
+        let scope = match Scope::parse(arguments.graphs) {
+            Ok(scope) => scope,
+            Err(error) => return query_failure(error),
+        };
+        let pin = match asof::resolve(self.store, arguments.version, arguments.at.as_deref()) {
+            Ok(Some(pin)) => pin,
+            // A time before the first commit is an answer, not a fault (§4.3).
+            Ok(None) => {
+                return self
+                    .pages
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .first(no_results(), now_seconds())
+                    .or_else(page_failure);
+            }
+            Err(error) => return query_failure(error),
+        };
+        let query = match query::parse(&sparql) {
+            Ok(query) => query,
+            Err(error) => return query_failure(error),
+        };
+        let result = match query::execute_pinned(
+            self.store,
+            &query,
+            &QueryConfig { mode: self.mode },
+            &scope,
+            &pin,
+        ) {
+            Ok(result) => result,
+            Err(error) => return query_failure(error),
+        };
+        let mut response = query_response(result);
+        response.meta = Some(ResponseMeta { as_of: pin });
+        self.pages
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .first(response, now_seconds())
+            .or_else(page_failure)
+    }
+}
+
+fn no_results() -> ToolResponse {
+    ToolResponse {
+        status: Status::NoResults,
+        facts: Vec::new(),
+        citations: Vec::new(),
+        path: Vec::new(),
+        ontology_terms: Vec::new(),
+        completeness: Completeness {
+            returned: 0,
+            offset: 0,
+            total_matches: 0,
+            remaining: 0,
+            complete: true,
+            handle: None,
+            next_cursor: None,
+            full_result_bytes: None,
+            note: None,
+        },
+        meta: None,
+    }
 }
 
 /// `describe` takes the pinned `{"iri": "..."}` arguments (#51, research #22).
@@ -551,6 +662,7 @@ fn refusal_response(error: &QueryError) -> ToolResponse {
 
 fn refusal(hint: Option<&str>, ontology_terms: Vec<String>) -> ToolResponse {
     ToolResponse {
+        meta: None,
         status: Status::Refused,
         facts: Vec::new(),
         citations: Vec::new(),
@@ -605,6 +717,7 @@ fn validate_iri(value: &str) -> Result<NamedNode, ToolError> {
 /// A committed transform is an `ok` with no facts; the activity record carries its provenance.
 fn write_response() -> ToolResponse {
     ToolResponse {
+        meta: None,
         status: Status::Ok,
         facts: Vec::new(),
         citations: Vec::new(),
@@ -638,7 +751,11 @@ fn query_response(result: QueryResult) -> ToolResponse {
                     .collect::<Vec<_>>()
                     .join(" ; ");
                 if row.stale {
-                    text.push_str(" [stale: validity closed]");
+                    text.push_str(if row.not_yet_valid {
+                        " [stale: not yet valid]"
+                    } else {
+                        " [stale: validity closed]"
+                    });
                 }
                 Fact {
                     // ADR-0005 item 5: any machine-extracted support makes the row so.
@@ -661,6 +778,7 @@ fn query_response(result: QueryResult) -> ToolResponse {
     let total_matches = result.rows.len();
     let returned = facts.len();
     ToolResponse {
+        meta: None,
         status: if returned == 0 {
             Status::NoResults
         } else {
