@@ -165,13 +165,24 @@ pub fn stop(store: &Path) -> io::Result<()> {
     };
     drop(stream);
     if process_gone(pid) {
-        // The peer exited after we connected: nothing owns the store, clean up and stop here.
+        // The peer exited after we connected: nothing owns the store. Wait for it to be reaped
+        // before we report the stop done — see `wait_reaped`.
+        if !wait_reaped(pid, STOP_WAIT) {
+            return Err(io::Error::other(
+                "coordinator exited but was not reaped; refusing to reuse the store",
+            ));
+        }
         cleanup(&pid_path, &socket);
         return Ok(());
     }
     if !process_is_coordinator(pid, &store) {
         // It may have exited between the liveness and identity checks: re-check before refusing.
         if process_gone(pid) {
+            if !wait_reaped(pid, STOP_WAIT) {
+                return Err(io::Error::other(
+                    "coordinator exited but was not reaped; refusing to reuse the store",
+                ));
+            }
             cleanup(&pid_path, &socket);
             return Ok(());
         }
@@ -183,18 +194,31 @@ pub fn stop(store: &Path) -> io::Result<()> {
     unsafe {
         libc::kill(pid, libc::SIGTERM);
     }
-    for _ in 0..100 {
-        if process_gone(pid) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    if !process_gone(pid) {
+    if !wait_reaped(pid, STOP_WAIT) {
         return Err(io::Error::other("coordinator did not stop after SIGTERM"));
     }
     // Only unlink after the process is confirmed gone.
     cleanup(&pid_path, &socket);
     Ok(())
+}
+
+/// Bounded wait for the daemon's socket and pid files to be cleaned up after a stop.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+
+/// Wait until `pid` has left the process table entirely: reaped, not merely a zombie. A zombie's
+/// open files can still be closing, and the store's lock with them, so reopening the store the
+/// instant it becomes one races the kernel's teardown (#85 flake: "Database already open").
+fn wait_reaped(pid: i32, bound: Duration) -> bool {
+    let deadline = Instant::now() + bound;
+    loop {
+        if !process_exists(pid) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn cleanup(pid_path: &Path, socket: &Path) {
