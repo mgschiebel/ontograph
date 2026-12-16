@@ -73,6 +73,7 @@ fn install_pack(store: &Path, pack: &Path, runtime: Option<&Path>) {
 }
 
 const SECOND_PACK_ID: &str = "graph-rag-t64-second";
+const THIRD_PACK_ID: &str = "graph-rag-t64-third";
 
 fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir_all(to).expect("copy dir");
@@ -90,7 +91,11 @@ fn copy_tree(from: &Path, to: &Path) {
 /// A replacement snapshot: the fixture with a different entry set, so install swaps the graph
 /// instead of refusing a same-entries rebind (ADR-0002).
 fn second_pack(base: &Path) -> PathBuf {
-    let dir = base.join("pack-second");
+    variant_pack(base, "second")
+}
+
+fn variant_pack(base: &Path, tag: &str) -> PathBuf {
+    let dir = base.join(format!("pack-{tag}"));
     copy_tree(&fixture_pack(), &dir);
 
     let facts_path = dir.join("payloads/facts.ttl");
@@ -106,7 +111,7 @@ fn second_pack(base: &Path) -> PathBuf {
     let mut manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(&manifest_path).expect("fixture manifest"))
             .expect("manifest JSON");
-    manifest["pack"] = serde_json::json!(SECOND_PACK_ID);
+    manifest["pack"] = serde_json::json!(format!("graph-rag-t64-{tag}"));
     manifest["packVersion"] = serde_json::json!("2");
     for entry in manifest["entries"]
         .as_array_mut()
@@ -115,7 +120,7 @@ fn second_pack(base: &Path) -> PathBuf {
         let iri = entry["iri"]
             .as_str()
             .expect("entry IRI")
-            .replace("t37", "t64-second");
+            .replace("t37", &format!("t64-{tag}"));
         entry["iri"] = serde_json::json!(iri);
         if entry["path"] == "payloads/facts.ttl" {
             entry["sha256"] = serde_json::json!(sha256_hex(facts.as_bytes()));
@@ -798,4 +803,83 @@ fn a_connection_over_the_cap_gets_a_typed_limit_error() {
         reply.contains("-32001"),
         "the shed connection gets a typed limit error: {reply:?}"
     );
+}
+
+fn pack_id_of(store_dir: &Path) -> String {
+    let bytes = fs::read(store_dir.join("pack.json")).expect("pack.json");
+    let value: serde_json::Value = serde_json::from_slice(&bytes).expect("pack.json JSON");
+    value["id"].as_str().expect("pack id").to_owned()
+}
+
+/// #85 follow-up: install finds the coordinator through the pointer the daemon leaves in the
+/// store, so a different runtime-dir environment than the shim's still stops the owner.
+#[test]
+fn install_stops_a_coordinator_started_under_another_runtime_dir() {
+    let temp = TempDir::new("other-runtime");
+    let store = temp.path().join("store");
+    install(&store);
+    let runtime_a = temp.path().join("run-a");
+    let runtime_b = temp.path().join("run-b");
+    let mut command = shim_command(&store, &runtime_a);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("shim spawns");
+    let stdin = child.stdin.take().expect("stdin");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut client = StdioClient::new(BufReader::new(stdout), stdin);
+    assert_eq!(discover(&mut client)["pack"]["id"], "graph-rag-t37");
+
+    // Same pack (idempotent reinstall) under a different runtime dir: it must still stop the owner.
+    install_with_runtime(&store, Some(&runtime_b));
+    let reply = client.request("server/discover", serde_json::json!({}));
+    assert!(
+        reply.is_err(),
+        "the daemon under run-a was stopped although install ran with run-b"
+    );
+    drop(client);
+    let _ = child.wait();
+
+    let mut fresh = shim(&store, &runtime_a);
+    assert_eq!(discover(&mut fresh)["pack"]["id"], "graph-rag-t37");
+}
+
+/// #85 follow-up: two installs racing each other serialise on the start lock; the second sees the
+/// first's result and the snapshots line up (store and `.previous` are the two packs, never mixed).
+#[test]
+fn concurrent_installs_serialise_on_the_start_lock() {
+    let temp = TempDir::new("install-race");
+    let store = temp.path().join("store");
+    install(&store);
+    let runtime = temp.path().join("run");
+    let pack_two = variant_pack(temp.path(), "second");
+    let pack_three = variant_pack(temp.path(), "third");
+
+    let handles: Vec<_> = [pack_two, pack_three]
+        .into_iter()
+        .map(|pack| {
+            let store = store.clone();
+            let runtime = runtime.clone();
+            std::thread::spawn(move || install_pack(&store, &pack, Some(&runtime)))
+        })
+        .collect();
+    for handle in handles {
+        handle.join().expect("install thread joins");
+    }
+
+    let store_id = pack_id_of(&store);
+    let previous_id = pack_id_of(&store.with_file_name("store.previous"));
+    assert_ne!(
+        store_id, previous_id,
+        "the two installs are distinct snapshots"
+    );
+    for id in [&store_id, &previous_id] {
+        assert!(
+            id == SECOND_PACK_ID || id == THIRD_PACK_ID,
+            "store and .previous are the two racing packs: {store_id} / {previous_id}"
+        );
+    }
+    let mut fresh = shim(&store, &runtime);
+    assert_eq!(discover(&mut fresh)["pack"]["id"], store_id);
 }

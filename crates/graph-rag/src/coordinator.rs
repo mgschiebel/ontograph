@@ -33,6 +33,10 @@ const SOCKET_FILE: &str = "coordinator.sock";
 /// directory is renamed by an install swap.
 const LOCK_FILE: &str = "coordinator.lock";
 const PID_FILE: &str = "coordinator.pid";
+/// Transient pointer in the store: the socket this store's coordinator is serving on. It lets
+/// install/rollback find the owner even when they were not started with the same runtime-dir
+/// environment as the shim (#85 follow-up). Removed on clean exit.
+const RUNTIME_FILE: &str = "coordinator.runtime";
 /// Bumped when the shim/daemon framing changes; a mismatch is a hard error, never a fallback.
 const HANDSHAKE: &str = "graph-rag-coordinator 1";
 const MAX_CONNECTIONS: usize = 64;
@@ -96,6 +100,9 @@ pub fn daemon(store: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let pid_path = socket.with_file_name(PID_FILE);
     fs::write(&pid_path, std::process::id().to_string())?;
     fs::set_permissions(&pid_path, fs::Permissions::from_mode(0o600))?;
+    let runtime_pointer = store.join(RUNTIME_FILE);
+    fs::write(&runtime_pointer, socket.to_string_lossy().as_bytes())?;
+    fs::set_permissions(&runtime_pointer, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     let pages = Arc::new(Mutex::new(PageStore::new(PageConfig {
         page_bytes: PAGE_CAP_BYTES,
@@ -131,6 +138,7 @@ pub fn daemon(store: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     // this point creates its own socket and must not lose it to this process.
                     let _ = fs::remove_file(&socket);
                     let _ = fs::remove_file(&pid_path);
+                    let _ = fs::remove_file(&runtime_pointer);
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -151,11 +159,16 @@ pub fn stop(store: &Path) -> io::Result<()> {
         return Ok(());
     }
     let store = store.canonicalize()?;
-    let socket = socket_path(&store).map_err(|error| io::Error::other(error.to_string()))?;
+    let socket = match recorded_socket(&store) {
+        Some(socket) => socket,
+        None => socket_path(&store).map_err(|error| io::Error::other(error.to_string()))?,
+    };
     let pid_path = socket.with_file_name(PID_FILE);
+    let runtime_pointer = store.join(RUNTIME_FILE);
     let Ok(stream) = UnixStream::connect(&socket) else {
         // Nothing answers: a stale socket and pid are ours to remove.
         cleanup(&pid_path, &socket);
+        let _ = fs::remove_file(&runtime_pointer);
         return Ok(());
     };
     let Some(pid) = peer_pid(&stream) else {
@@ -173,6 +186,7 @@ pub fn stop(store: &Path) -> io::Result<()> {
             ));
         }
         cleanup(&pid_path, &socket);
+        let _ = fs::remove_file(&runtime_pointer);
         return Ok(());
     }
     if !process_is_coordinator(pid, &store) {
@@ -184,6 +198,7 @@ pub fn stop(store: &Path) -> io::Result<()> {
                 ));
             }
             cleanup(&pid_path, &socket);
+            let _ = fs::remove_file(&runtime_pointer);
             return Ok(());
         }
         return Err(io::Error::other(
@@ -199,6 +214,7 @@ pub fn stop(store: &Path) -> io::Result<()> {
     }
     // Only unlink after the process is confirmed gone.
     cleanup(&pid_path, &socket);
+    let _ = fs::remove_file(&runtime_pointer);
     Ok(())
 }
 
@@ -219,6 +235,13 @@ fn wait_reaped(pid: i32, bound: Duration) -> bool {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// The socket the store's live coordinator records for itself, if any.
+fn recorded_socket(store: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(store.join(RUNTIME_FILE)).ok()?;
+    let path = PathBuf::from(text.trim());
+    (path.is_absolute() && path.file_name().is_some()).then_some(path)
 }
 
 fn cleanup(pid_path: &Path, socket: &Path) {

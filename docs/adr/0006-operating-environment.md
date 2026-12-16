@@ -11,8 +11,10 @@ service spec §10; this page is the decision and its consequences.
    releasing it. The socket and the start lock live in a short, `0700` runtime directory keyed by
    the canonical store path, not inside the store directory (the 107-byte `sun_path` limit fails
    closed for many real paths). The lock is keyed by the store **path**, not the directory inode,
-   and install/rollback hold it across the stop-and-swap, so a start racing a swap cannot spawn a
-   daemon for the directory being renamed to `.previous`.
+   and install/rollback hold it for the whole install/rollback (installs therefore serialise), so a
+   start racing a swap cannot spawn a daemon for the directory being renamed to `.previous`. The
+   daemon records its socket path in a transient `coordinator.runtime` file in the store so
+   install/rollback find the live owner regardless of the runtime-dir environment they inherited.
 2. **The shim never silently recovers.** A protocol-version handshake runs on connect. Daemon
    death or an idle exit is a real EOF: the shim exits non-zero with a diagnostic and does not
    reconnect or replay an in-flight write. The daemon never inherits the starter's stdio.

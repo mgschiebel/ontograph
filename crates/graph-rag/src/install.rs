@@ -130,6 +130,11 @@ pub fn install_with_policy(
 ) -> Result<InstallReport, Box<dyn std::error::Error>> {
     let store_dir = &normalize_store(store_dir);
     refuse_symlinked_store(store_dir)?;
+    // Serialise installs on the store's start lock for the whole operation: the existing record is
+    // read and acted on under the lock, so a second install sees the first's result instead of
+    // interleaving renames and clobbering `.previous`. A shim that wants to start a coordinator
+    // waits on the same lock while an install runs (a running one is unaffected).
+    let _start_lock = crate::coordinator::lock_start(store_dir)?;
     let (mut record, manifest_digest) = read_manifest(pack_dir)?;
     record.violation_policy = policy;
     let config = config_for(&record);
@@ -150,9 +155,8 @@ pub fn install_with_policy(
             // Idempotent: the loader still verifies every pin, then sees the same binding and
             // commits nothing. It still validates, so a sidecar from before #44 learns the state.
             // The live coordinator holds a redb handle and the old sidecar; stop it only now,
-            // after the manifest proved this is a real, matching reinstall, and hold the start lock
-            // so no shim starts an owner in the middle of this rewrite.
-            let _start = crate::coordinator::lock_start(store_dir)?;
+            // after the manifest proved this is a real, matching reinstall. The start lock is
+            // already held for the whole install, so no shim starts an owner during this rewrite.
             crate::coordinator::stop(store_dir)?;
             let store = RedbStore::open(store_dir)?;
             let loaded = load_pack_with_policy(pack_dir, &store, record.violation_policy)?;
@@ -206,6 +210,9 @@ pub fn install_with_policy(
 pub fn rollback(store_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let store_dir = &normalize_store(store_dir);
     refuse_symlinked_store(store_dir)?;
+    // Same path-keyed lock as install, held from the snapshot check through the renames: a start
+    // or an install that races a rollback waits for it.
+    let _start_lock = crate::coordinator::lock_start(store_dir)?;
     let previous = sibling(store_dir, ".previous")?;
     if !previous.exists() {
         return Err(format!("no previous snapshot at {}", previous.display()).into());
@@ -213,8 +220,6 @@ pub fn rollback(store_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     // A `.previous` that is a symlink would be renamed *into* the store path, recreating the state
     // install now refuses (#85 review).
     refuse_symlinked_store(&previous)?;
-    // Same path-keyed lock as install: a start that races the rollback waits for the renames.
-    let _start = crate::coordinator::lock_start(store_dir)?;
     crate::coordinator::stop(store_dir)?;
     let discarded = sibling(store_dir, &format!(".rollback-{}", std::process::id()))?;
     let _ = fs::remove_dir_all(&discarded);
@@ -268,10 +273,9 @@ fn stage_and_swap(
     // §10.2: the store directory is 0700; filesystem permissions are the access boundary.
     fs::set_permissions(staging, fs::Permissions::from_mode(0o700))?;
 
-    // The replacement is about to rename the store, and the start lock is keyed by the store
-    // *path*, not the directory inode: hold it across stop+swap so a starting shim waits and then
-    // starts on the new snapshot, never on the directory that is being renamed to `.previous`.
-    let _start = crate::coordinator::lock_start(store_dir)?;
+    // The start lock is held by the caller for the whole install (it is keyed by the store
+    // *path*, not the directory inode), so a starting shim waits and then starts on the new
+    // snapshot, never on the directory renamed to `.previous`.
     crate::coordinator::stop(store_dir)?;
 
     let previous = sibling(store_dir, ".previous")?;

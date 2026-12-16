@@ -16,6 +16,7 @@ sharing between store directories.
 store/                 the directory you pass to every command (0700)
   store.redb           the graph and provenance (redb)
   pack.json            install sidecar: pack id, version, digest, entries, refusals, validation, policy
+  coordinator.runtime  transient: the socket of the store's live coordinator (0600); removed on exit
 store.previous         previous snapshot, kept by the last replacement install
 store.installing-<pid> staging directory, only while an install is running
 store.rollback-<pid>   discarded directory, only while a rollback is running
@@ -146,11 +147,17 @@ A rollback succeeds silently (no stdout, exit 0). It restores the whole director
   it runs. A shim that starts during the swap waits for the lock and then starts on the new
   snapshot; only a direct `--http` server started exactly in the window when the path is renamed
   creates a fresh empty store.
-- **Concurrent installs on one path are not serialised.** Each stages and loads on its own, and
-  although the swap phase takes the store's start lock, the later install still wins and `.previous`
-  can be clobbered. Run one install at a time. A **replacement** install stops the coordinator at the swap; a direct
-  `--http` server is not stopped and must be restarted. An **idempotent reinstall** stops the
-  coordinator, but a direct `--http` server still makes the live-store open fail on the lock.
+- **Concurrent installs on one path are serialised** on the store's start lock, held for the whole
+  install: the second reads the store record after the first finishes, so it either replaces the
+  first's snapshot or refuses (rebind). `.previous` is therefore the penultimate snapshot, never a
+  mix. A shim that wants to start a coordinator waits while an install runs; a running coordinator
+  is unaffected until the swap stops it. A **replacement** install stops the coordinator at the
+  swap; a direct `--http` server is not stopped and must be restarted. An **idempotent reinstall**
+  stops the coordinator, but a direct `--http` server still makes the live-store open fail on the
+  lock.
+- **Install/rollback find the coordinator through the store**, not only through the environment:
+  the daemon writes its socket path to `store/coordinator.runtime`, so a different
+  `GRAPH_RAG_RUNTIME_DIR` on the install side still stops the live owner.
 - **A killed install leaves `<store-dir>.installing-<pid>`.** The live store is untouched. Delete
   the directory once no install is running; the pid in the name may have been reused.
 

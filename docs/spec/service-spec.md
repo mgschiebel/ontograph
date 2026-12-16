@@ -761,8 +761,12 @@ by a re-probe under the lock; the socket is bound and listening before the lock 
 socket and the lock live in a short, `0700` runtime directory keyed by the canonical store path
 (runtime dir `0700`, lock `0600`); `sun_path` is 107 bytes and a failed bind is a failure, never a
 silent fallback. The lock is keyed by the store **path**, not by the directory inode, and install
-and rollback hold it across their stop-and-swap, so a start that races a swap waits and then starts
-on the new snapshot instead of on the directory being renamed to `.previous`.
+and rollback hold it for the whole operation — installs are serialised on it and the second reads
+the first's store record — so a start that races a swap waits and then starts on the new snapshot
+instead of on the directory being renamed to `.previous`. The daemon writes its socket path to a
+transient `coordinator.runtime` in the store (removed on clean exit), so install and rollback find
+the live owner even when they were started with a different runtime-directory environment than the
+shim.
 
 A version handshake runs on every connect. Daemon death and idle exit are real EOFs: the shim
 exits non-zero with a diagnostic and never silently reconnects or replays an in-flight write. The
