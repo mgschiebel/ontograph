@@ -219,8 +219,8 @@ Eight tools (#8). The spike in #15 exercised `ask`, `query`, `describe`, `trace`
 | `transform` | Opt-in write: assertions + retractions + actor + validity + policy; approval is a separate dated assertion (#8). |
 
 `as_of` is served: it is the bounded `query` evaluated against a pinned commit snapshot, and takes
-`sparql`, the §10.3 attach set, and exactly one of `version` or `at` (an RFC3339 **UTC** instant;
-v1 compares instants as strings, so an offset is refused). The resolved pin is reported as
+`sparql`, the §10.3 attach set, and exactly one of `version` or `at` (an RFC3339 **UTC** instant; instants are compared in a
+canonical fixed-width form, and an offset or any non-UTC spelling is refused). The resolved pin is reported as
 `_meta["graph-rag/as_of"]`. Validity is evaluated at the pin's own instant, never at now; a version
 the store does not have is refused and a time before the first commit is `no_results` (#55).
 `ask` and `validate` are not served.
@@ -375,8 +375,8 @@ every graph together, so an attach-set read at version N sees each attached grap
 time filters *within* that snapshot; it is not a second pin. The provenance graph is the durable
 history — no separate log table: every activity already records `prov:startedAtTime` and
 `urn:tg:headVersion`, and every assertion is an append-only record with its graph and
-generated/invalidated entries. The pack-load activity must record the version of its commit; today
-it records only the load time (#56). To read version N, fold entries with `headVersion ≤ N`; a quad
+generated/invalidated entries. The pack-load activity records the version of its commit (#56), so
+the install is a pinnable commit. To read version N, fold entries with `headVersion ≤ N`; a quad
 physically absent now is reconstructed from its assertion record, and one quad is one row (RDF set
 semantics, §10.3). To read a validity time, resolve the greatest commit **version** whose
 `committed_at ≤ t` — not the activity with the latest timestamp, so a backdated transform cannot
@@ -388,13 +388,13 @@ pinnable commit and the history survives a restart (measured in #56: a 200-commi
 pinned read in about 0.2 s on the development host; provenance is about 95% of stored quads at
 ~20 quads per assertion, and the replay is linear in those entries).
 
-Two edge semantics are named rather than hidden: (1) a transform assertion of a quad that was
-already present as install-era data **adopts** it into the transform history (same triple in the
-same graph, §4.2), so a pinned read before that commit no longer sees the install copy — the assertion record is the authority, and an
-install triple without any assertion stays visible at every version; (2) an `at` between the
-install and the first transform answers `no_results` until the pack-load activity records its
-version (#56). Cost: no storage beyond the provenance the service already keeps; replay is
-linear in the provenance entries, measured by #56, with checkpoints as the fallback if it is slow.
+One edge semantic is named rather than hidden: a transform assertion of a quad that was already
+present as install-era data **adopts** it into the transform history (same triple in the same graph,
+§4.2), so a pinned read before that commit no longer sees the install copy — the assertion record is
+the authority, and an install triple without any assertion stays visible at every version.
+
+Cost: no storage beyond the provenance the service already keeps; replay is linear in the
+provenance entries, measured by #56, with checkpoints as the fallback if it is slow.
 
 The service-facing contract is:
 

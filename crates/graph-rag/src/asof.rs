@@ -4,8 +4,7 @@
 //! every attached graph at N; validity is evaluated at that commit's time, never at "now", so
 //! commit N+1 is invisible. An RFC3339 instant resolves to the greatest commit at or before it.
 //! A time before the first commit is `no_results`; a version the store does not have is refused.
-//! An `at` between the install and the first transform also answers `no_results` until #56 records
-//! the pack-load version.
+//! The install is itself a pinnable commit: the pack-load activity records its version.
 
 use crate::query::{QueryError, QueryErrorKind, store_error};
 use crate::store::Store;
@@ -113,7 +112,7 @@ fn days_in_month(year: u32, month: u32) -> u32 {
 
 /// `YYYY-MM-DDTHH:MM:SS` with an optional fractional part and exactly one trailing UTC `Z`, with
 /// in-range fields. An offset is not accepted: v1 compares instants as strings.
-fn is_utc_rfc3339(text: &str) -> bool {
+pub(crate) fn is_utc_rfc3339(text: &str) -> bool {
     let bytes = text.as_bytes();
     if bytes.len() < 20 {
         return false;
@@ -141,8 +140,11 @@ fn is_utc_rfc3339(text: &str) -> bool {
         && (0..=59).contains(&number(14..16).unwrap_or(99))
         && bytes[16] == b':'
         && digits(17..19)
-        // RFC3339 permits a leap second; this service never writes one.
-        && (0..=60).contains(&number(17..19).unwrap_or(99));
+        // RFC3339 permits a leap second only at 23:59:60.
+        && (number(17..19).unwrap_or(99) < 60
+            || (number(17..19) == Some(60)
+                && number(11..13) == Some(23)
+                && number(14..16) == Some(59)));
     if !(date_ok && time_ok) {
         return false;
     }
@@ -177,6 +179,7 @@ mod tests {
             "2026-12-14T10:00:00.1234567890Z",
             "2026-12-14T24:00:00Z",
             "2026-12-14T10:60:00Z",
+            "2026-12-14T10:00:60Z",
             "2026-13-01T00:00:00Z",
             "2026-12-32T00:00:00Z",
             "2026-02-31T00:00:00Z",

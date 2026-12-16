@@ -112,7 +112,9 @@ pub(crate) fn compare(left: &RankKey, right: &RankKey) -> Ordering {
 
 fn recency(left: &Option<String>, right: &Option<String>) -> Ordering {
     match (left, right) {
-        (Some(left), Some(right)) => right.cmp(left),
+        (Some(left), Some(right)) => {
+            crate::model::canonical_instant(right).cmp(&crate::model::canonical_instant(left))
+        }
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None) => Ordering::Equal,

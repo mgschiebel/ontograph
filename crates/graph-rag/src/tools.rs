@@ -560,6 +560,23 @@ impl ToolHandler for TransformTool<'_> {
                 ));
             }
         }
+        // #55: stored instants are compared and canonicalised as UTC; an offset-bearing time
+        // would sort wrongly, so it is refused at the boundary.
+        for (name, instant) in [
+            ("at", Some(arguments.at.as_str())),
+            ("valid_from", Some(arguments.valid_from.as_str())),
+            ("valid_to", arguments.valid_to.as_deref()),
+        ] {
+            let Some(instant) = instant else { continue };
+            if !crate::asof::is_utc_rfc3339(instant) {
+                return Ok(refusal(
+                    Some(&format!(
+                        "`{name}` {instant:?} is not an RFC3339 UTC instant"
+                    )),
+                    Vec::new(),
+                ));
+            }
+        }
         validate_iri(&arguments.actor)?;
         for iri in arguments.retract.iter().chain(arguments.reinstate.iter()) {
             validate_iri(iri)?;

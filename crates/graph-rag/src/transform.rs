@@ -530,7 +530,7 @@ fn fold_assertions_by(
         let latest = entries
             .iter()
             .filter(|entry| applies(entry))
-            .max_by_key(|entry| (entry.since, entry.order));
+            .max_by_key(|entry| (crate::model::canonical_instant(entry.since), entry.order));
         let (current, order) = latest.map_or((false, 0), |entry| (entry.generated, entry.order));
         let quad = match (
             record.subject.as_ref(),

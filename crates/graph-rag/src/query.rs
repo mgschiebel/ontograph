@@ -690,7 +690,7 @@ fn evaluate(
     let mut ranked = Vec::new();
     for solution in solutions {
         let specificity = ranking::specificity(&solution.support, &hierarchy);
-        let (citation, citations, asserted_at, stale) =
+        let (citation, citations, asserted_at, stale, not_yet_valid) =
             cite(&solution.support, &data, &provenance, &folded, read_time)?;
         let key = ranking::RankKey {
             current: ranking::is_current(&citation.validity, read_time),
@@ -700,21 +700,7 @@ fn evaluate(
         ranked.push((
             Row {
                 stale,
-                // `stale` is decided over every supporting citation, and so is the label: a
-                // lapsed citation says "validity closed" even when another is still future.
-                not_yet_valid: citations.iter().any(|citation| {
-                    citation
-                        .validity
-                        .from
-                        .as_deref()
-                        .is_some_and(|from| from > read_time)
-                }) && !citations.iter().any(|citation| {
-                    citation
-                        .validity
-                        .to
-                        .as_deref()
-                        .is_some_and(|to| to <= read_time)
-                }),
+                not_yet_valid,
                 bindings: solution.bindings.into_iter().collect(),
                 citation,
                 citations,
@@ -1260,13 +1246,18 @@ pub(crate) type AssertionStatus = HashMap<String, (bool, u64)>;
 /// Selection is the first support quad the store can cite; the split is the same one `describe`
 /// makes (ADR-0005 item 5). The lapsed flag is folded over every citable support citation before
 /// that split, so a current citation sorting first cannot hide a lapsed one behind it.
+/// One row's citation: the primary citation, one per `(graph, extractionTrust)`, the assert
+/// time, whether any support is out of its validity window, and whether every out-of-window
+/// support is still future.
+type Cited = (Citation, Vec<Citation>, Option<String>, bool, bool);
+
 fn cite(
     support: &[Quad],
     data: &[Quad],
     provenance: &[Quad],
     assertions: &AssertionStatus,
     read_time: &str,
-) -> Result<(Citation, Vec<Citation>, Option<String>, bool), QueryError> {
+) -> Result<Cited, QueryError> {
     let mut support = support.to_vec();
     if support.is_empty() {
         support = data.to_vec();
@@ -1276,10 +1267,23 @@ fn cite(
     let mut found: Vec<Citation> = Vec::new();
     let mut asserted_at = None;
     let mut stale = false;
+    let mut any_future = false;
+    let mut any_lapsed = false;
+    let canonical_read = crate::model::canonical_instant(read_time);
     for quad in &support {
         match citation_with_time(quad, provenance, assertions) {
             Ok((citation, time)) => {
                 stale |= !ranking::is_current(&citation.validity, read_time);
+                any_future |= citation
+                    .validity
+                    .from
+                    .as_deref()
+                    .is_some_and(|from| crate::model::canonical_instant(from) > canonical_read);
+                any_lapsed |= citation
+                    .validity
+                    .to
+                    .as_deref()
+                    .is_some_and(|to| crate::model::canonical_instant(to) <= canonical_read);
                 if found.is_empty() {
                     asserted_at = time;
                 }
@@ -1306,7 +1310,10 @@ fn cite(
             )
         }));
     };
-    Ok((primary, found, asserted_at, stale))
+    // "Not yet valid" is a label for a row whose every out-of-window support is still future;
+    // a lapsed support wins the wording, exactly as it decides `stale`.
+    let not_yet_valid = any_future && !any_lapsed;
+    Ok((primary, found, asserted_at, stale, not_yet_valid))
 }
 
 /// #86: every attached graph that carries data must be citable — a pack binding or a current
@@ -1421,11 +1428,25 @@ fn citation_with_time(
             to: literal_at(provenance, statement, TG_VALID_TO),
         };
         let order = assertions.get(statement).map_or(0, |(_, order)| *order);
-        let key = (validity.from.as_deref(), validity.to.as_deref(), order, statement);
+        let key = (
+            validity
+                .from
+                .as_deref()
+                .map(crate::model::canonical_instant),
+            validity.to.as_deref().map(crate::model::canonical_instant),
+            order,
+            statement,
+        );
         if selected.as_ref().is_none_or(|(existing, existing_order, _, existing_validity)| {
             (
-                existing_validity.from.as_deref(),
-                existing_validity.to.as_deref(),
+                existing_validity
+                    .from
+                    .as_deref()
+                    .map(crate::model::canonical_instant),
+                existing_validity
+                    .to
+                    .as_deref()
+                    .map(crate::model::canonical_instant),
                 *existing_order,
                 *existing,
             ) < key

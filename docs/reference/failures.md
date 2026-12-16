@@ -52,6 +52,7 @@ the exact wording and punctuation are not pinned by the contract. Read the serve
 | `transform` while writes are disabled | `writes are disabled for this deployment` |
 | `transform` carrying an `approval` field | `approval is not a transform field; assert approval as its own dated assertion` |
 | Unsupported transform policy | `unsupported policy "...": use "fail", "warn" or "quarantine"` |
+| `transform` instant with an offset or not RFC3339 | write `at`/`valid_from`/`valid_to` as YYYY-MM-DDTHH:MM:SS(.fff)Z |
 | Unsupported extraction trust | `unsupported extraction trust "...": use "curated" or "machine-extracted"` |
 | Transform rejected by policy | the recorded violations, zero state committed |
 | Duplicate transform id | `duplicate transform id <id>: replay rejected without effects` |

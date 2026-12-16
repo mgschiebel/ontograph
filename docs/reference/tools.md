@@ -57,7 +57,7 @@ The bounded `query` over a pinned commit snapshot (spec §4.2).
 |---|---|---|
 | `sparql` | string | A `SELECT` query over the same supported subset as `query`. |
 | `version` | integer | Pin a commit version. A version is the whole dataset at that commit. |
-| `at` | string | Pin an RFC3339 **UTC** instant (a `Z` suffix; v1 compares instants as strings, so an offset is refused). |
+| `at` | string | Pin an RFC3339 **UTC** instant (a `Z` suffix; instants compare in a canonical fixed-width form, so an offset or any non-UTC spelling is refused). |
 | `graphs` | string[] | Attach set, as on every read; omitted means `urn:graph:default`. |
 | `handle` + `cursor` | string, string | Continue a paged pinned result. |
 
@@ -68,8 +68,8 @@ A version the store does not have is refused. The resolved pin rides in the resu
 `_meta["graph-rag/as_of"]`; no other tool response carries `_meta`. It carries `version` (the commit
 that answered), `committed_at` (that commit's own record time — never the request) and `validity_at`
 (the instant validity was read at: the commit's time for a `version` pin, the requested `at` for a
-time pin). An `at` between the install and the first transform answers `no_results` until #56
-records the pack-load version.
+time pin). The install is itself a pinnable commit, so an `at` between the install and the first
+transform resolves to the install snapshot.
 
 ## `describe`
 
@@ -124,6 +124,10 @@ Opt-in write. Disabled by default; when disabled the call returns a `refused` re
 | `at` | string (`xsd:dateTime`) | Activity `prov:startedAtTime`. |
 | `valid_from` | string (`xsd:dateTime`) | Truth interval start. |
 | `valid_to` | string (`xsd:dateTime`), optional | Truth interval end; absent means open-ended. |
+
+`at`, `valid_from` and `valid_to` must be RFC3339 **UTC** instants (a `Z` suffix): instants are
+compared in a canonical fixed-width form, so an offset or any non-UTC spelling is refused rather
+than sorted wrongly.
 | `assert` | array | Assertions to add; each `{subject, predicate, object, graph?}`. |
 | `retract` | array of string | Assertion IRIs to invalidate. |
 | `reinstate` | array of string | Assertion IRIs to reverse. |

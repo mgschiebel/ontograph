@@ -154,11 +154,10 @@ pub fn trace_in(
         for node in &frontier {
             for quad in edges(&data, node, direction, &declared) {
                 let citation = citation_for(quad, &provenance, &assertions)?;
-                let stale = citation
-                    .validity
-                    .to
-                    .as_deref()
-                    .is_some_and(|to| to <= read_time.as_str());
+                let stale = citation.validity.to.as_deref().is_some_and(|to| {
+                    crate::model::canonical_instant(to)
+                        <= crate::model::canonical_instant(&read_time)
+                });
                 path.push(entry(quad, stale, retracted.contains(quad)));
                 citations.push(citation);
                 let target = match direction {

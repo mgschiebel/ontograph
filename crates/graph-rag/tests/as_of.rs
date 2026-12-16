@@ -462,6 +462,183 @@ fn two_assertions_of_one_quad_are_one_row_in_a_pinned_read() {
     );
 }
 
+/// One transform frame with an explicit truth interval.
+#[allow(clippy::too_many_arguments)]
+fn transform_with_window(
+    store: &(dyn Store + Send + Sync),
+    config: &DiscoverConfig,
+    subject: &str,
+    predicate: &str,
+    object: &str,
+    id: u64,
+    at: &str,
+    valid_from: &str,
+    valid_to: Option<&str>,
+) -> Value {
+    let head = store.commit_version().expect("head version");
+    let frames = [tools_call(
+        id,
+        "transform",
+        json!({
+            "actor": "urn:actor:alice",
+            "client_id": format!("asof-window-{id}"),
+            "expected_head": head,
+            "policy": "fail",
+            "at": at,
+            "valid_from": valid_from,
+            "valid_to": valid_to,
+            "assert": [{"subject": subject, "predicate": predicate, "object": object}],
+        }),
+    )];
+    envelope(&serve(store, config, &frames)[0])
+}
+
+#[test]
+fn a_retraction_with_a_finer_fraction_still_retracts() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    // Assert at .5Z, retract at .55Z: later in time, but a plain string sort says `.5Z` > `.55Z`.
+    assert_story(
+        &store,
+        &config,
+        FUTURE,
+        1,
+        "2026-12-14T09:00:00.5Z",
+        "2026-12-14T09:00:00.5Z",
+    );
+    let assertion = assertion_for(&store, FUTURE);
+    let head = store.commit_version().expect("head");
+    let frames = [tools_call(
+        2,
+        "transform",
+        json!({
+            "actor": "urn:actor:alice",
+            "client_id": "asof-fine-retract",
+            "expected_head": head,
+            "policy": "fail",
+            "at": "2026-12-14T09:00:00.55Z",
+            "valid_from": "2026-12-14T09:00:00.55Z",
+            "retract": [assertion],
+        }),
+    )];
+    let retracted = envelope(&serve(&store, &config, &frames)[0]);
+    assert_eq!(retracted["status"], "ok", "{retracted}");
+
+    let pinned = as_of(&store, &config, json!({"version": 3}));
+    assert!(
+        !contains(&pinned, "future"),
+        "the later retraction wins whatever the fraction width: {pinned}"
+    );
+}
+
+#[test]
+fn a_mixed_lapsed_and_future_row_reports_the_lapse() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    let satisfies = format!("{FX}satisfies");
+    let requirement = format!("{FX}requirement-1");
+    // One support is still future, another has already lapsed.
+    let future = transform_with_window(
+        &store,
+        &config,
+        "urn:ex:mix",
+        RDF_TYPE,
+        STORY,
+        1,
+        T1,
+        "2027-01-01T00:00:00Z",
+        None,
+    );
+    assert_eq!(future["status"], "ok", "{future}");
+    let lapsed = transform_with_window(
+        &store,
+        &config,
+        "urn:ex:mix",
+        &satisfies,
+        &requirement,
+        2,
+        T1,
+        T1,
+        Some("2026-12-14T12:00:00Z"),
+    );
+    assert_eq!(lapsed["status"], "ok", "{lapsed}");
+
+    let frames = [tools_call(
+        3,
+        "query",
+        json!({
+            "sparql": format!(
+                "PREFIX fx: <{FX}>\nSELECT ?s WHERE {{ ?s a fx:Story . ?s fx:satisfies fx:requirement-1 }}"
+            )
+        }),
+    )];
+    let row = envelope(&serve(&store, &config, &frames)[0]);
+    let text = facts(&row).join("\n");
+    assert!(text.contains("mix"), "{row}");
+    assert!(
+        text.contains("[stale: validity closed]") && !text.contains("not yet valid"),
+        "a lapsed support decides the label, even beside a future one: {row}"
+    );
+}
+
+#[test]
+fn an_unpinned_read_marks_a_not_yet_valid_fact() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    let asserted = transform_with_window(
+        &store,
+        &config,
+        "urn:ex:pending",
+        RDF_TYPE,
+        STORY,
+        1,
+        T1,
+        "2027-01-01T00:00:00Z",
+        None,
+    );
+    assert_eq!(asserted["status"], "ok", "{asserted}");
+
+    let frames = [tools_call(
+        2,
+        "query",
+        json!({"sparql": format!("PREFIX fx: <{FX}>\nSELECT ?s WHERE {{ ?s a fx:Story }}")}),
+    )];
+    let read = envelope(&serve(&store, &config, &frames)[0]);
+    assert!(
+        facts(&read)
+            .iter()
+            .any(|fact| fact.contains("pending") && fact.contains("[stale: not yet valid]")),
+        "the unpinned read marks a future-dated fact: {read}"
+    );
+}
+
+#[test]
+fn an_ordered_pinned_read_is_deterministic() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    for id in 1..=5 {
+        assert_story(&store, &config, &format!("urn:ex:o-{id}"), id, T1, T1);
+    }
+    let head = store.commit_version().expect("head");
+    let ordered = || {
+        as_of(
+            &store,
+            &config,
+            json!({
+                "version": head,
+                "sparql": format!(
+                    "PREFIX fx: <{FX}>\nSELECT ?s WHERE {{ ?s a fx:Story }} ORDER BY ?s"
+                ),
+            }),
+        )
+    };
+    assert_eq!(
+        facts(&ordered()),
+        facts(&ordered()),
+        "an ORDER BY tie cannot depend on hash iteration order"
+    );
+}
+
 #[test]
 fn the_pin_is_validated_and_unreadable_pins_are_answered() {
     let (store, digest) = loaded_memory();
