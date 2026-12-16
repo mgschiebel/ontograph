@@ -119,11 +119,7 @@ fn explain_iri(store: &dyn Store, iri: &str, scope: &Scope) -> Result<ToolRespon
     if is_assertion(&provenance, &name) {
         return explain_assertion(&provenance, &assertions, iri);
     }
-    let data: Vec<Quad> = all
-        .into_iter()
-        .filter(|quad| !is_service_graph(quad))
-        .collect();
-    ensure_scope_citable(scope, &data, &provenance, &assertions)?;
+    ensure_scope_citable(scope, &all, &provenance, &assertions)?;
     explain_node(&folded, &provenance, &assertions, &name, scope)
 }
 

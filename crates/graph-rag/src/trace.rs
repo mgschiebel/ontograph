@@ -120,13 +120,19 @@ pub fn trace_in(
     // A trace walks the declared ontology's edges (§3.3: a sanctioned path), so retain a reified
     // quad when it still has an assertion — current or retracted — to report.
     let declared = declarations(&all);
+    // #86: the attach set is decided over the snapshot, so the same set refuses the same way in
+    // every read; the walk then uses the scoped current/retracted view.
+    ensure_scope_citable(scope, &all, &provenance, &assertions)?;
     let data: Vec<Quad> = all
         .into_iter()
         .filter(|quad| !is_service_graph(quad))
         .filter(|quad| !managed.contains(quad) || asserted.contains(quad))
         .collect();
-    ensure_scope_citable(scope, &data, &provenance, &assertions)?;
     let data = scope.filter(data);
+    if data.is_empty() {
+        // An attach set whose graphs carry no data is an answer, not a path gap (spec §10.3).
+        return Ok(envelope(Status::NoResults, Vec::new(), Vec::new(), None));
+    }
 
     let mut path = Vec::new();
     let mut citations = Vec::new();
@@ -241,7 +247,7 @@ fn no_path_note(
         (None, None) if exists => {
             format!("no declared predicate {word} the entity")
         }
-        (None, None) => "the store has no entity at that IRI".to_owned(),
+        (None, None) => "no entity at that IRI in the attached graphs".to_owned(),
     };
     format!(
         "no sanctioned path {preposition} <{}>: {gap}; call describe on <{}> to inspect its declared terms",

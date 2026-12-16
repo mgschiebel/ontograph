@@ -18,11 +18,13 @@ use std::path::{Path, PathBuf};
 
 const FX: &str = "https://graph-rag.example/t37/pack#";
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+const RDFS_LABEL: &str = "http://www.w3.org/2000/01/rdf-schema#label";
 const STORY: &str = "https://graph-rag.example/t37/pack#Story";
 const ACTOR: &str = "urn:actor:alice";
-const AT: &str = "2026-12-16T10:00:00.000Z";
+const AT: &str = "2026-12-14T10:00:00.000Z";
 const DOCS: &str = "urn:graph:docs";
 const TEAM: &str = "urn:graph:team";
+const STORY_ONE: &str = "https://graph-rag.example/t37/pack#story-1";
 
 fn fixture_pack_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/test-pack")
@@ -201,6 +203,76 @@ fn an_unpopulated_attached_graph_is_no_results_not_an_error() {
 }
 
 #[test]
+fn trace_on_an_empty_attach_set_is_no_results() {
+    let (store, digest) = loaded_store();
+    let config = discover_config(&digest);
+    let frames = [tools_call(
+        1,
+        "trace",
+        json!({"from": STORY_ONE, "graphs": ["urn:graph:never-written"]}),
+    )];
+    let traced = envelope(&serve_frames(&store, &config, &frames)[0]);
+    assert_eq!(
+        traced["status"], "no_results",
+        "an attach set with no data is an answer, not a path gap: {traced}"
+    );
+}
+
+#[test]
+fn the_default_graph_keeps_its_row_level_uncited_refusal() {
+    // A bare store: the default graph has raw data and no pack binding, and the query matches
+    // nothing. Decision 4 exempts the default graph from the scope pre-check, so this is
+    // `no_results`; a matching query (citation_priority.rs) still refuses at row level.
+    let store = MemoryStore::open(Path::new("memory")).expect("in-memory store");
+    store
+        .commit_transform(&TransformRequest {
+            add: &[Quad::new(
+                NamedNode::new("urn:ex:raw").expect("subject"),
+                NamedNode::new(RDFS_LABEL).expect("predicate"),
+                NamedNode::new("urn:ex:label").expect("object"),
+                GraphName::DefaultGraph,
+            )],
+            retract: &[],
+            expected_head: None,
+            transform_id: "attach-default-raw",
+        })
+        .expect("seed raw default data");
+    let config = DiscoverConfig {
+        pack: PackIdentity {
+            id: "unconfigured".to_owned(),
+            version: "unconfigured".to_owned(),
+            digest: "sha256:unconfigured".to_owned(),
+        },
+        writes: WritePolicy::Enabled,
+        mode: PolicyMode::Lenient,
+        refusals: Vec::new(),
+        validation: Validation::Unvalidated,
+        violation_policy: ViolationPolicy::Fail,
+    };
+    let envelope = query(&store, &config, None);
+    assert_eq!(
+        envelope["status"], "no_results",
+        "the default graph is not refused by the scope pre-check: {envelope}"
+    );
+}
+
+#[test]
+fn discover_reports_the_attach_mechanism_not_a_set() {
+    let (store, digest) = loaded_store();
+    let frame = json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {}});
+    let reply = &serve_frames(&store, &discover_config(&digest), &[frame])[0];
+    let manifest = &reply["result"]["_meta"]["graph-rag/manifest"];
+    assert_eq!(
+        manifest["graphs"]["scope"], "per-call",
+        "the mechanism, not a set: {manifest}"
+    );
+    assert_eq!(
+        manifest["graphs"]["default"], "urn:graph:default",
+        "{manifest}"
+    );
+}
+
+#[test]
 fn a_transform_creates_a_named_graph_implicitly() {
     let (store, digest) = loaded_store();
     let config = discover_config(&digest);
@@ -220,13 +292,15 @@ fn a_transform_creates_a_named_graph_implicitly() {
 fn an_attached_graph_with_uncitable_data_refuses_the_whole_read() {
     let (store, digest) = loaded_store();
     let config = discover_config(&digest);
-    // Raw quads with neither a per-quad assertion nor a pack binding.
+    // Raw quads with neither a per-quad assertion nor a pack binding. Deliberately *not* a
+    // `fx:Story`, so the default graph's rows match the query and only the pre-check can refuse:
+    // without it the read would answer `ok` while silently dropping the attached graph.
     store
         .commit_transform(&TransformRequest {
             add: &[Quad::new(
                 NamedNode::new("urn:ex:raw").expect("subject"),
-                NamedNode::new(RDF_TYPE).expect("predicate"),
-                NamedNode::new(STORY).expect("object"),
+                NamedNode::new(RDFS_LABEL).expect("predicate"),
+                NamedNode::new("urn:ex:label").expect("object"),
                 GraphName::NamedNode(NamedNode::new("urn:graph:raw").expect("graph")),
             )],
             retract: &[],
@@ -235,7 +309,11 @@ fn an_attached_graph_with_uncitable_data_refuses_the_whole_read() {
         })
         .expect("seed uncitable data");
 
-    let envelope = query(&store, &config, Some(json!(["urn:graph:raw"])));
+    let envelope = query(
+        &store,
+        &config,
+        Some(json!(["urn:graph:default", "urn:graph:raw"])),
+    );
     assert_eq!(
         envelope["status"], "refused",
         "an uncitable attached graph refuses rather than answering from the rest: {envelope}"
@@ -295,13 +373,24 @@ fn describe_and_explain_are_scoped_by_the_attach_set() {
         "{described}"
     );
 
-    let explained = [tools_call(
+    let scoped_explain = [tools_call(
         3,
         "explain",
         json!({"iri": "urn:ex:docs-story", "graphs": [DOCS]}),
     )];
-    let explained = envelope(&serve_frames(&store, &config, &explained)[0]);
+    let explained = envelope(&serve_frames(&store, &config, &scoped_explain)[0]);
     assert_eq!(explained["status"], "ok", "{explained}");
+
+    let unscoped_explain = [tools_call(
+        4,
+        "explain",
+        json!({"iri": "urn:ex:docs-story"}),
+    )];
+    let explained = envelope(&serve_frames(&store, &config, &unscoped_explain)[0]);
+    assert_eq!(
+        explained["status"], "no_results",
+        "an explanation is scoped like the other reads: {explained}"
+    );
 }
 
 #[test]

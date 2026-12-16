@@ -77,12 +77,12 @@ pub fn describe_in(
         .collect();
     let managed = managed_quads(&provenance);
     // Provenance is service structure, not the data a class or predicate describes.
+    ensure_scope_citable(scope, &all, &provenance, &assertions)?;
     let data: Vec<Quad> = all
         .into_iter()
         .filter(|quad| !is_service_graph(quad))
         .filter(|quad| !managed.contains(quad) || current.contains(quad))
         .collect();
-    ensure_scope_citable(scope, &data, &provenance, &assertions)?;
     let data = scope.filter(data);
     let term_node = Term::NamedNode(name.clone());
 

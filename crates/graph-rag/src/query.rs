@@ -575,14 +575,15 @@ pub(crate) fn execute_dyn(
         .collect();
     let managed = managed_quads(&provenance);
 
+    // #86: an attached graph with data must be citable before any row is evaluated, so a
+    // configuration mistake refuses the request instead of silently dropping a graph. The check
+    // is decided over the snapshot, not the current-only row view, so every read agrees.
+    ensure_scope_citable(scope, &all, &provenance, &folded)?;
     let data: Vec<Quad> = all
         .into_iter()
         .filter(|quad| !is_service_graph(quad))
         .filter(|quad| !managed.contains(quad) || current.contains(quad))
         .collect();
-    // #86: an attached graph with data must be citable before any row is evaluated, so a
-    // configuration mistake refuses the request instead of silently dropping a graph.
-    ensure_scope_citable(scope, &data, &provenance, &folded)?;
     let data = scope.filter(data);
 
     // An explicit ORDER BY is the agent's instruction: evaluate and bound as written, then never

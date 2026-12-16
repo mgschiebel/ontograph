@@ -26,7 +26,9 @@ ranked or joined across graphs. `urn:graph:shapes`, `urn:graph:quarantine` and
 There is no graph registry: attaching a graph with no quads is `no_results`, and a `transform`
 write with `graph: <iri>` creates it. An attached graph with data that can be cited neither by a
 pack binding nor by a current assertion refuses the whole read, naming the graph. `server/discover`
-reports the mechanism as `graphs.scope: "per-call"` with the default graph. A page continuation
+reports the mechanism as `graphs.scope: "per-call"` with the default graph. Declaration checking
+is installation-wide: a term declared in any installed graph counts as declared even when that
+graph is not attached — the attach set scopes data, not the vocabulary. A page continuation
 follows the page's own state and takes no `graphs`. An `explain` of a direct assertion IRI is a
 provenance record, read by IRI and not scoped by the attach set (#87 scopes provenance reads).
 

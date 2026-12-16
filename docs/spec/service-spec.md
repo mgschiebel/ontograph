@@ -757,6 +757,10 @@ dedupes across the attached graphs. An empty set and a service graph (`urn:graph
 mechanism (`graphs.scope: "per-call"` and the default), never a set. The `as_of` interaction is
 #55; provenance scoping is #87.
 
+Declaration checking (strict/lenient) stays installation-wide: a term declared in any installed
+graph is declared even when that graph is not attached — the attach set scopes data, not the
+vocabulary.
+
 There is **no graph registry**: a graph exists iff it has quads. Attaching an unpopulated graph is
 not an error and creates nothing (`no_results`), and a `transform` write naming `graph: <iri>`
 creates the graph implicitly; there is no create verb. An attached graph that carries data but can
