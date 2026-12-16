@@ -307,10 +307,15 @@ pub(crate) fn folded_assertions_at_version(
     ))
 }
 
-/// The commit time of `version`: the `prov:startedAtTime` of the activity that recorded it, or the
-/// latest activity at or below it (a version with no activity of its own — an install-era commit —
-/// reads at the nearest recorded time).
-fn commit_time(quads: &[&Quad], version: u64) -> Option<String> {
+/// One activity's recorded fields, grouped in a single pass over the provenance quads.
+struct ActivityRecord<'a> {
+    started: Option<&'a str>,
+    version: Option<u64>,
+}
+
+/// Group every activity's `prov:startedAtTime` and `urn:tg:headVersion` in one pass, so the
+/// version and time lookups are linear in the provenance entries, not quadratic (#56).
+fn activity_records<'a>(quads: &[&'a Quad]) -> HashMap<&'a str, ActivityRecord<'a>> {
     let activities: HashSet<&str> = quads
         .iter()
         .filter(|q| {
@@ -319,7 +324,7 @@ fn commit_time(quads: &[&Quad], version: u64) -> Option<String> {
         })
         .filter_map(|q| subject_iri(&q.subject))
         .collect();
-    let mut best: Option<(u64, String)> = None;
+    let mut records: HashMap<&str, ActivityRecord> = HashMap::new();
     for q in quads {
         let Some(subject) = subject_iri(&q.subject) else {
             continue;
@@ -327,28 +332,39 @@ fn commit_time(quads: &[&Quad], version: u64) -> Option<String> {
         if !activities.contains(subject) {
             continue;
         }
-        let order = quads
-            .iter()
-            .filter(|candidate| subject_iri(&candidate.subject) == Some(subject))
-            .filter(|candidate| candidate.predicate.as_str() == TG_HEAD_VERSION)
-            .find_map(|candidate| match &candidate.object {
-                Term::Literal(literal) => literal.value().parse::<u64>().ok(),
-                _ => None,
-            })
-            .unwrap_or(0);
-        if order > version {
-            continue;
-        }
-        if q.predicate.as_str() == PROV_STARTED
-            && let Term::Literal(literal) = &q.object
-        {
-            let started = literal.value().to_owned();
-            if best.as_ref().is_none_or(|(known, _)| order > *known) {
-                best = Some((order, started));
+        let record = records.entry(subject).or_insert(ActivityRecord {
+            started: None,
+            version: None,
+        });
+        match q.predicate.as_str() {
+            PROV_STARTED => {
+                if let Term::Literal(literal) = &q.object {
+                    record.started = Some(literal.value());
+                }
             }
+            TG_HEAD_VERSION => {
+                if let Term::Literal(literal) = &q.object {
+                    record.version = literal.value().parse().ok();
+                }
+            }
+            _ => {}
         }
     }
-    best.map(|(_, started)| started)
+    records
+}
+
+/// The commit time of `version`: the `prov:startedAtTime` of the activity that recorded it, or the
+/// latest activity at or below it (a version with no activity of its own reads at the nearest
+/// recorded time).
+fn commit_time(quads: &[&Quad], version: u64) -> Option<String> {
+    activity_records(quads)
+        .into_values()
+        .filter_map(|record| {
+            let recorded = record.version.unwrap_or(0);
+            (recorded <= version).then_some((recorded, record.started))
+        })
+        .max_by_key(|(recorded, _)| *recorded)
+        .and_then(|(_, started)| started.map(str::to_owned))
 }
 
 /// #55: the greatest committed version at or before an RFC3339 instant.
@@ -356,46 +372,17 @@ pub(crate) fn version_at(store: &dyn Store, at: &str) -> Result<Option<u64>, Tra
     let snapshot = store.snapshot().map_err(TransformError::Store)?;
     let quads = snapshot.quads().map_err(TransformError::Store)?;
     let quads: Vec<&Quad> = quads.iter().filter(|q| in_prov_graph(q)).collect();
-    let activities: HashSet<&str> = quads
-        .iter()
-        .filter(|q| {
-            q.predicate.as_str() == RDF_TYPE
-                && matches!(&q.object, Term::NamedNode(n) if n.as_str() == PROV_ACTIVITY)
-        })
-        .filter_map(|q| subject_iri(&q.subject))
-        .collect();
     // The greatest *version* whose commit time is at or before the instant — not the activity
     // with the latest timestamp: a backdated transform must not hide a later commit.
     let canonical_at = crate::model::canonical_instant(at);
-    let mut best: Option<(u64, String)> = None;
-    for q in &quads {
-        let Some(subject) = subject_iri(&q.subject) else {
-            continue;
-        };
-        if !activities.contains(subject) {
-            continue;
-        }
-        if q.predicate.as_str() == PROV_STARTED
-            && let Term::Literal(literal) = &q.object
-        {
-            let started = literal.value().to_owned();
-            let version = quads
-                .iter()
-                .filter(|candidate| subject_iri(&candidate.subject) == Some(subject))
-                .filter(|candidate| candidate.predicate.as_str() == TG_HEAD_VERSION)
-                .find_map(|candidate| match &candidate.object {
-                    Term::Literal(literal) => literal.value().parse::<u64>().ok(),
-                    _ => None,
-                });
-            if let Some(version) = version
-                && crate::model::canonical_instant(&started) <= canonical_at
-                && best.as_ref().is_none_or(|(known, _)| version > *known)
-            {
-                best = Some((version, started));
-            }
-        }
-    }
-    Ok(best.map(|(version, _)| version))
+    Ok(activity_records(&quads)
+        .into_values()
+        .filter_map(|record| {
+            let started = record.started?;
+            let version = record.version?;
+            (crate::model::canonical_instant(started) <= canonical_at).then_some(version)
+        })
+        .max())
 }
 
 /// One activity entry in the fold: when it applies, its commit order, and whether it asserts.
@@ -403,6 +390,17 @@ struct FoldEntry<'a> {
     since: &'a str,
     order: u64,
     generated: bool,
+}
+
+/// The fold pinned by commit version, without the commit-time lookup.
+pub(crate) fn fold_at_version(
+    store: &dyn Store,
+    version: u64,
+) -> Result<Vec<FoldedAssertion>, TransformError> {
+    let snapshot = store.snapshot().map_err(TransformError::Store)?;
+    let quads = snapshot.quads().map_err(TransformError::Store)?;
+    let quads: Vec<&Quad> = quads.iter().filter(|q| in_prov_graph(q)).collect();
+    Ok(fold_assertions_by(&quads, |entry| entry.order <= version))
 }
 
 fn fold_assertions(quads: &[&Quad], at: &str) -> Vec<FoldedAssertion> {

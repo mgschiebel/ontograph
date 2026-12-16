@@ -548,7 +548,7 @@ pub(crate) fn execute_pinned(
 ) -> Result<QueryResult, QueryError> {
     let snapshot = store.snapshot().map_err(store_error)?;
     let physical = snapshot.quads().map_err(store_error)?;
-    let (folded, _) = transform::folded_assertions_at_version(store, pin.version)
+    let folded = transform::fold_at_version(store, pin.version)
         .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
     // Validity is read at the pin's own instant: the commit's time for a version pin, the
     // requested instant for a time pin (spec §4.3).
@@ -1625,61 +1625,69 @@ fn literal_at(provenance: &[Quad], statement: &str, predicate: &str) -> Option<S
 }
 
 pub(crate) fn managed_quads(provenance: &[Quad]) -> HashSet<Quad> {
-    let statements: Vec<&str> = provenance
-        .iter()
-        .filter(|candidate| {
-            candidate.predicate.as_str() == RDF_TYPE
-                && matches!(&candidate.object, Term::NamedNode(kind) if kind.as_str() == RDF_STATEMENT)
-        })
-        .filter_map(|candidate| named_subject(&candidate.subject))
-        .collect();
+    #[derive(Default)]
+    struct Fields {
+        generated: bool,
+        subject: Option<Term>,
+        predicate: Option<NamedNode>,
+        object: Option<Term>,
+        graph: Option<GraphName>,
+    }
+    let mut statements: HashSet<&str> = HashSet::new();
+    let mut fields: HashMap<&str, Fields> = HashMap::new();
+    for quad in provenance {
+        if quad.predicate.as_str() == RDF_TYPE
+            && matches!(&quad.object, Term::NamedNode(kind) if kind.as_str() == RDF_STATEMENT)
+            && let Some(subject) = named_subject(&quad.subject)
+        {
+            statements.insert(subject);
+        }
+        let Some(subject) = named_subject(&quad.subject) else {
+            continue;
+        };
+        let record = fields.entry(subject).or_default();
+        match quad.predicate.as_str() {
+            PROV_GENERATED_BY => record.generated = true,
+            RDF_SUBJECT => record.subject = Some(quad.object.clone()),
+            RDF_PREDICATE => {
+                if let Term::NamedNode(predicate) = &quad.object {
+                    record.predicate = Some(predicate.clone());
+                }
+            }
+            RDF_OBJECT => record.object = Some(quad.object.clone()),
+            DCTERMS_IS_PART_OF => record.graph = graph_from_term(&quad.object),
+            _ => {}
+        }
+    }
     let mut managed = HashSet::new();
     for statement in statements {
-        let node = oxrdf_named(&named(statement));
-        let generated = provenance.iter().any(|candidate| {
-            candidate.subject == node.clone() && candidate.predicate.as_str() == PROV_GENERATED_BY
-        });
-        if !generated {
+        let Some(record) = fields.get(statement) else {
+            continue;
+        };
+        if !record.generated {
             continue;
         }
-        let Some(subject) = provenance_object(provenance, &node, RDF_SUBJECT) else {
-            continue;
-        };
-        let Some(predicate) = provenance_object(provenance, &node, RDF_PREDICATE) else {
-            continue;
-        };
-        let Term::NamedNode(predicate) = predicate else {
-            continue;
-        };
-        let Some(object) = provenance_object(provenance, &node, RDF_OBJECT) else {
-            continue;
-        };
-        let Some(graph) = provenance_object(provenance, &node, DCTERMS_IS_PART_OF) else {
+        let (Some(subject), Some(predicate), Some(object), Some(graph)) = (
+            record.subject.as_ref(),
+            record.predicate.as_ref(),
+            record.object.as_ref(),
+            record.graph.as_ref(),
+        ) else {
             continue;
         };
         let Some(subject) = node_from_term(subject) else {
             continue;
         };
-        let Some(graph) = graph_from_term(graph) else {
-            continue;
-        };
-        managed.insert(Quad::new(subject, predicate.clone(), object.clone(), graph));
+        managed.insert(Quad::new(
+            subject,
+            predicate.clone(),
+            object.clone(),
+            graph.clone(),
+        ));
     }
     managed
 }
 
-fn provenance_object<'a>(
-    provenance: &'a [Quad],
-    subject: &oxrdf::NamedOrBlankNode,
-    predicate: &str,
-) -> Option<&'a Term> {
-    provenance
-        .iter()
-        .find(|candidate| {
-            &candidate.subject == subject && candidate.predicate.as_str() == predicate
-        })
-        .map(|candidate| &candidate.object)
-}
 
 fn quad_key(quad: &Quad) -> (String, String, String, String) {
     (

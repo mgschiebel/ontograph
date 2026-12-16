@@ -358,8 +358,8 @@ Transform primitive is a further +135/−10 in `storage/` + `store.rs` (#27, #30
 `head_version` in the same transaction and a read transaction sees a pinned version (#27). R11
 (validity ranges, retraction) stays **service code**: the adapter stores no per-commit change log and
 no validity columns (#27). redb retains MVCC history only while a read transaction holds the old
-pages; "as of an arbitrary old version" after restart needs an explicit history table in service code
-(#27, #30). The adapter methods were private in #27; #30 adds `Store::commit_version`,
+pages, so "as of an arbitrary old version" after restart is answered by a replay over the durable
+provenance graph (#34, #56), not by redb MVCC and not by a separate history table. The adapter methods were private in #27; #30 adds `Store::commit_version`,
 `Store::commit_transform` and `Store::snapshot()` (#27, #30).
 
 **Named-graph identity (ticket #34).** An assertion is identified by its opaque
@@ -384,9 +384,12 @@ hide a later commit — then fold with validity at the requested instant. A time
 commit is `no_results`. History is retained indefinitely for v1: no pruning, no deletes, growth
 documented. `as_of` covers this store's transform history; an install replacement is a new store
 directory, not an older version. The load activity records its commit version, so the install is a
-pinnable commit and the history survives a restart (measured in #56: a 200-commit store replays one
-pinned read in about 0.2 s on the development host; provenance is about 95% of stored quads at
-~20 quads per assertion, and the replay is linear in those entries).
+pinnable commit and the history survives a restart. A store installed by a build before #56 has no
+load-version record: its install is time-unpinnable until its first transform, and no migration is
+promised (the version pin still reads it). Measured in #56 on the development host: one pinned
+read replays a 100-commit store in about 20 ms and a 400-commit store in about 130 ms; provenance is
+about 95% of stored quads at ~20 quads per assertion. The fold is a single pass over the provenance
+entries, so cost grows with those entries, not with a log table.
 
 One edge semantic is named rather than hidden: a transform assertion of a quad that was already
 present as install-era data **adopts** it into the transform history (same triple in the same graph,

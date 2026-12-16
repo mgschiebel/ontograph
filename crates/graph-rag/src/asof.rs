@@ -54,7 +54,7 @@ pub fn resolve(
             }))
         }
         (None, Some(at)) => {
-            // v1 compares instants as UTC strings; an offset would sort wrongly.
+            // Instants compare in a canonical fixed-width form; an offset would sort wrongly.
             if !is_utc_rfc3339(at) {
                 return Err(QueryError::new(
                     QueryErrorKind::Unsupported,
@@ -111,7 +111,7 @@ fn days_in_month(year: u32, month: u32) -> u32 {
 }
 
 /// `YYYY-MM-DDTHH:MM:SS` with an optional fractional part and exactly one trailing UTC `Z`, with
-/// in-range fields. An offset is not accepted: v1 compares instants as strings.
+/// in-range fields. An offset is not accepted: instants compare in a canonical fixed-width form.
 pub(crate) fn is_utc_rfc3339(text: &str) -> bool {
     let bytes = text.as_bytes();
     if bytes.len() < 20 {
@@ -168,6 +168,7 @@ mod tests {
             "2026-12-14T10:00:00Z",
             "2026-12-14T10:00:00.000Z",
             "2026-12-14T10:00:00.123456Z",
+            "2026-12-31T23:59:60Z",
         ] {
             assert!(is_utc_rfc3339(good), "{good}");
         }

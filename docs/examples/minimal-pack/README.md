@@ -32,7 +32,7 @@ rm -rf /tmp/graph-rag-minimal-store
 Expected stdout — one JSON report:
 
 ```json
-{"counts":{"classes":6,"edges":26,"nodes":25,"properties":13},"manifest":{"accepted_unverified":[],"verified":["origin","license","publisherVersion","role"]},"pack":{"digest":"sha256:90a6aa73b11b2ccc889f752851ab4d2a5902a86638e6ef53a2b5a019e24a3df1","id":"graph-rag-minimal-pack","version":"1"},"refusals":[{"iri":"https://schema.org/version/30.1/schemaorg-current-https.ttl","reason":"living vocabulary not pinned by this example; the loader maps the owl:imports edge to this refusal instead of fetching it"}],"validation":"unvalidated"}
+{"counts":{"classes":6,"edges":27,"nodes":26,"properties":14},"manifest":{"accepted_unverified":[],"verified":["origin","license","publisherVersion","role"]},"pack":{"digest":"sha256:90a6aa73b11b2ccc889f752851ab4d2a5902a86638e6ef53a2b5a019e24a3df1","id":"graph-rag-minimal-pack","version":"1"},"refusals":[{"iri":"https://schema.org/version/30.1/schemaorg-current-https.ttl","reason":"living vocabulary not pinned by this example; the loader maps the owl:imports edge to this refusal instead of fetching it"}],"validation":"unvalidated"}
 ```
 
 `pack.digest` is the SHA-256 of `manifest.json`'s bytes. `validation` is `unvalidated` because no
@@ -54,7 +54,7 @@ The discover reply's manifest (abbreviated to the fields this example pins):
 
 ```json
 "pack":{"digest":"sha256:90a6aa73b11b2ccc889f752851ab4d2a5902a86638e6ef53a2b5a019e24a3df1","id":"graph-rag-minimal-pack","version":"1"},
-"counts":{"classes":6,"edges":26,"nodes":25,"properties":13},
+"counts":{"classes":6,"edges":27,"nodes":26,"properties":14},
 "policies":{"mode":"strict","undeclared_terms":"refused","writes":"disabled"},
 "validation":"unvalidated"
 ```

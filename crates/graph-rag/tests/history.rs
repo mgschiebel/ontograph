@@ -226,7 +226,7 @@ fn an_instant_between_install_and_first_transform_resolves_to_the_install() {
         &config,
         "urn:ex:later",
         1,
-        "2027-01-01T00:00:00.000Z",
+        "2099-01-01T00:00:00.000Z",
     );
 
     let pinned = as_of(&store, &config, json!({"at": load_time}));
@@ -239,52 +239,56 @@ fn an_instant_between_install_and_first_transform_resolves_to_the_install() {
 }
 
 #[test]
-fn the_replay_cost_is_linear_and_recorded() {
-    let store = MemoryStore::open(Path::new("memory")).expect("in-memory store");
-    let loaded = load_pack(&fixture_pack_dir(), &store).expect("the fixture pack loads");
-    let config = config(&loaded.pack_digest);
-    let commits = 200u64;
-    for id in 1..=commits {
-        assert_story(&store, &config, &format!("urn:ex:row-{id}"), id, AT);
+fn the_replay_cost_is_recorded_at_two_sizes() {
+    // Two sizes, so the recorded numbers show how the replay grows. The mechanism is a single pass
+    // over the provenance entries (`activity_records`), so the shape should be linear.
+    for commits in [100u64, 400] {
+        let store = MemoryStore::open(Path::new("memory")).expect("in-memory store");
+        let loaded = load_pack(&fixture_pack_dir(), &store).expect("the fixture pack loads");
+        let config = config(&loaded.pack_digest);
+        for id in 1..=commits {
+            assert_story(&store, &config, &format!("urn:ex:row-{id}"), id, AT);
+        }
+        let head = store.commit_version().expect("head");
+        assert_eq!(head, commits + 1);
+
+        let started = Instant::now();
+        let pinned = as_of(
+            &store,
+            &config,
+            json!({
+                "version": head,
+                "sparql": format!(
+                    "PREFIX fx: <{FX}>\nSELECT ?p WHERE {{ <urn:ex:row-1> ?p fx:Story }}"
+                ),
+            }),
+        );
+        let elapsed = started.elapsed();
+        assert_eq!(pinned["status"], "ok", "{pinned}");
+        assert_eq!(
+            pinned["completeness"]["total_matches"],
+            json!(1),
+            "the last commit's row is in the replay: {pinned}"
+        );
+
+        let quads = store.snapshot().expect("snapshot").quads().expect("quads");
+        let provenance = quads
+            .iter()
+            .filter(|quad| match &quad.graph_name {
+                graph_rag::model::GraphName::NamedNode(node) => {
+                    node.as_str() == "urn:graph:provenance"
+                }
+                _ => false,
+            })
+            .count();
+        println!(
+            "history replay: {commits} commits, {elapsed:?} for one pinned read, \
+             {provenance}/{} quads are provenance",
+            quads.len()
+        );
+        assert!(
+            elapsed.as_secs() < 10,
+            "a {commits}-commit replay stays interactive: {elapsed:?}"
+        );
     }
-    let head = store.commit_version().expect("head");
-    assert_eq!(head, commits + 1);
-
-    let started = Instant::now();
-    let pinned = as_of(
-        &store,
-        &config,
-        json!({
-            "version": head,
-            "sparql": format!(
-                "PREFIX fx: <{FX}>\nSELECT ?p WHERE {{ <urn:ex:row-1> ?p fx:Story }}"
-            ),
-        }),
-    );
-    let elapsed = started.elapsed();
-    assert_eq!(pinned["status"], "ok", "{pinned}");
-    assert_eq!(
-        pinned["completeness"]["total_matches"],
-        json!(1),
-        "the last commit's row is in the replay: {pinned}"
-    );
-
-    let quads = store.snapshot().expect("snapshot").quads().expect("quads");
-    let provenance = quads
-        .iter()
-        .filter(|quad| match &quad.graph_name {
-            graph_rag::model::GraphName::NamedNode(node) => node.as_str() == "urn:graph:provenance",
-            _ => false,
-        })
-        .count();
-    // Recorded, not asserted precisely: a replay must stay in interactive range.
-    println!(
-        "history replay: {commits} commits, {elapsed:?} for one pinned read, \
-         {provenance}/{} quads are provenance",
-        quads.len()
-    );
-    assert!(
-        elapsed.as_secs() < 5,
-        "a {commits}-commit replay stays interactive: {elapsed:?}"
-    );
 }

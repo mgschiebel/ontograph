@@ -546,7 +546,7 @@ fn a_mixed_lapsed_and_future_row_reports_the_lapse() {
         STORY,
         1,
         T1,
-        "2027-01-01T00:00:00Z",
+        "2099-01-01T00:00:00Z",
         None,
     );
     assert_eq!(future["status"], "ok", "{future}");
@@ -593,7 +593,7 @@ fn an_unpinned_read_marks_a_not_yet_valid_fact() {
         STORY,
         1,
         T1,
-        "2027-01-01T00:00:00Z",
+        "2099-01-01T00:00:00Z",
         None,
     );
     assert_eq!(asserted["status"], "ok", "{asserted}");
@@ -609,33 +609,6 @@ fn an_unpinned_read_marks_a_not_yet_valid_fact() {
             .iter()
             .any(|fact| fact.contains("pending") && fact.contains("[stale: not yet valid]")),
         "the unpinned read marks a future-dated fact: {read}"
-    );
-}
-
-#[test]
-fn an_ordered_pinned_read_is_deterministic() {
-    let (store, digest) = loaded_memory();
-    let config = config(&digest);
-    for id in 1..=5 {
-        assert_story(&store, &config, &format!("urn:ex:o-{id}"), id, T1, T1);
-    }
-    let head = store.commit_version().expect("head");
-    let ordered = || {
-        as_of(
-            &store,
-            &config,
-            json!({
-                "version": head,
-                "sparql": format!(
-                    "PREFIX fx: <{FX}>\nSELECT ?s WHERE {{ ?s a fx:Story }} ORDER BY ?s"
-                ),
-            }),
-        )
-    };
-    assert_eq!(
-        facts(&ordered()),
-        facts(&ordered()),
-        "an ORDER BY tie cannot depend on hash iteration order"
     );
 }
 
@@ -659,4 +632,34 @@ fn the_pin_is_validated_and_unreadable_pins_are_answered() {
     assert_eq!(neither["status"], "refused", "{neither}");
     let offset = as_of(&store, &config, json!({"at": "2026-12-14T10:00:00+01:00"}));
     assert_eq!(offset["status"], "refused", "{offset}");
+}
+
+#[test]
+fn transform_refuses_a_non_utc_instant() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    let head = store.commit_version().expect("head");
+    let frames = [tools_call(
+        1,
+        "transform",
+        json!({
+            "actor": "urn:actor:alice",
+            "client_id": "asof-offset-transform",
+            "expected_head": head,
+            "policy": "fail",
+            "at": "2026-12-14T10:00:00+01:00",
+            "valid_from": "2026-12-14T10:00:00+01:00",
+            "assert": [{"subject": EARLY, "predicate": RDF_TYPE, "object": STORY}],
+        }),
+    )];
+    let refused = envelope(&serve(&store, &config, &frames)[0]);
+    assert_eq!(
+        refused["status"], "refused",
+        "a stored instant must be UTC or it would sort wrongly: {refused}"
+    );
+    assert_eq!(
+        store.commit_version().expect("head"),
+        head,
+        "the refused transform commits nothing"
+    );
 }

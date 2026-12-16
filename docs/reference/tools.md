@@ -124,14 +124,14 @@ Opt-in write. Disabled by default; when disabled the call returns a `refused` re
 | `at` | string (`xsd:dateTime`) | Activity `prov:startedAtTime`. |
 | `valid_from` | string (`xsd:dateTime`) | Truth interval start. |
 | `valid_to` | string (`xsd:dateTime`), optional | Truth interval end; absent means open-ended. |
-
-`at`, `valid_from` and `valid_to` must be RFC3339 **UTC** instants (a `Z` suffix): instants are
-compared in a canonical fixed-width form, so an offset or any non-UTC spelling is refused rather
-than sorted wrongly.
 | `assert` | array | Assertions to add; each `{subject, predicate, object, graph?}`. |
 | `retract` | array of string | Assertion IRIs to invalidate. |
 | `reinstate` | array of string | Assertion IRIs to reverse. |
 | `trust` | string, optional | `"curated"` (default) or `"machine-extracted"`. |
+
+`at`, `valid_from` and `valid_to` must be RFC3339 **UTC** instants (a `Z` suffix): instants are
+compared in a canonical fixed-width form, so an offset or any non-UTC spelling is refused rather
+than sorted wrongly.
 
 An assertion `object` is either an IRI string or `{"literal": "...", "datatype"?:
 "<iri>", "language"?: "<tag>"}`. A committed transform is `status: "ok"` with no facts; the
