@@ -454,7 +454,7 @@ never imposed silently on data a `warn` install already accepted.
 |---|---|---|
 | `fail` | Reject the whole transform; zero state, violation records included. | Refuse the install; the live store is untouched. |
 | `warn` | Commit the batch and record the violations in `urn:graph:provenance`; `validation: violations`. | Install and record violations; `validation: violations`. |
-| `quarantine` | Commit **zero quads to the target graphs**; write the rejected batch and its violations to `urn:graph:quarantine`, readable only by explicit graph scope and never by a default read. | Refuse the install and report the violations; no store is swapped. |
+| `quarantine` | Commit **zero quads to the target graphs**; write the rejected batch and its violations to `urn:graph:quarantine`. | Refuse the install and report the violations; no store is swapped. |
 
 A `quarantine` transform cannot carry a retraction or reinstatement: the batch would otherwise be
 recorded as having applied a change it never applied, so such a request is refused with zero
@@ -462,8 +462,7 @@ state.
 
 Quarantine holds rejected data, so the retention and PII implications are documented; it is not a
 data-loss-free audit log by default. `urn:graph:quarantine` is a service graph name, not a minted
-semantic term (ADR-0005's three terms are unchanged). No default read exposes it; the bounded
-query subset has no `GRAPH` clause, so an explicit read path is not available in v1 (#86).
+semantic term (ADR-0005's three terms are unchanged). No default read exposes it, and it is service structure: an attach set cannot name it (§10.3), so there is no client read path in v1.
 
 **Pack refusals.** A listed refusal is a **loadable caveat**: the refused `owl:imports` target is
 recorded, skipped, and the install succeeds; the report and `server/discover` list it. An
@@ -758,8 +757,9 @@ mechanism (`graphs.scope: "per-call"` and the default), never a set. The `as_of`
 #55; provenance scoping is #87.
 
 Declaration checking (strict/lenient) stays installation-wide: a term declared in any installed
-graph is declared even when that graph is not attached — the attach set scopes data, not the
-vocabulary.
+**data** graph is declared even when that graph is not attached — the attach set scopes data, not
+the vocabulary. A declaration carried only by a service graph (shapes, quarantine, provenance)
+does not count.
 
 There is **no graph registry**: a graph exists iff it has quads. Attaching an unpopulated graph is
 not an error and creates nothing (`no_results`), and a `transform` write naming `graph: <iri>`

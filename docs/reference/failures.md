@@ -36,7 +36,7 @@ the exact wording and punctuation are not pinned by the contract. Read the serve
 | Row cannot be cited (no pack binding / digest) | `load the graph through the pack loader before querying it` (or the specific binding fault) |
 | `graphs` is an empty array | omit `graphs` to read `urn:graph:default`, or name at least one graph |
 | `graphs` names a service graph (`shapes`/`quarantine`/`provenance`) | attach data graphs; service graphs are read by the service, not attached |
-| Attached graph carries uncitable data | `load the graph through the pack loader, or attach only graphs with a pack binding or a current assertion` |
+| Attached graph carries uncitable data | `attach only a graph with a pack binding or a current per-quad assertion, or write it through transform` |
 | `graphs` entry is not an absolute IRI | name each graph with its absolute IRI |
 | Single fact larger than the usable page body | `narrow the request or use shorter text so one fact fits, or raise the page size` |
 | `explain` by `iri` larger than the page cap | `narrow the request: explain one assertion at a time` |

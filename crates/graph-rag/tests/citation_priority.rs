@@ -293,7 +293,7 @@ fn ac3_data_with_neither_assertion_nor_binding_is_uncited_with_the_hint() {
         .as_str()
         .unwrap_or_else(|| panic!("the refusal carries a hint: {read}"));
     assert!(
-        note.contains("pack loader") || note.contains("cite"),
+        note.contains("assertion") || note.contains("cite"),
         "the hint names the corrective action: {note}"
     );
 }

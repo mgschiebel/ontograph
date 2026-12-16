@@ -448,7 +448,7 @@ fn note_preserves_hint(envelope: &Value) -> bool {
         .as_str()
         .is_some_and(|note| {
             let note = note.to_lowercase();
-            note.contains("pack loader") || note.contains("cite")
+            note.contains("pack loader") || note.contains("cite") || note.contains("assertion")
         })
 }
 

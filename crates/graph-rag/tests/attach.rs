@@ -219,7 +219,7 @@ fn trace_on_an_empty_attach_set_is_no_results() {
 }
 
 #[test]
-fn the_default_graph_keeps_its_row_level_uncited_refusal() {
+fn the_default_graph_is_exempt_from_the_attach_pre_check() {
     // A bare store: the default graph has raw data and no pack binding, and the query matches
     // nothing. Decision 4 exempts the default graph from the scope pre-check, so this is
     // `no_results`; a matching query (citation_priority.rs) still refuses at row level.

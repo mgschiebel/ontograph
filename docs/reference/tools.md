@@ -27,8 +27,9 @@ There is no graph registry: attaching a graph with no quads is `no_results`, and
 write with `graph: <iri>` creates it. An attached graph with data that can be cited neither by a
 pack binding nor by a current assertion refuses the whole read, naming the graph. `server/discover`
 reports the mechanism as `graphs.scope: "per-call"` with the default graph. Declaration checking
-is installation-wide: a term declared in any installed graph counts as declared even when that
-graph is not attached — the attach set scopes data, not the vocabulary. A page continuation
+is installation-wide over installed **data** graphs: a term declared in one counts as declared even
+when that graph is not attached — the attach set scopes data, not the vocabulary. A declaration
+carried only by a service graph does not count. A page continuation
 follows the page's own state and takes no `graphs`. An `explain` of a direct assertion IRI is a
 provenance record, read by IRI and not scoped by the attach set (#87 scopes provenance reads).
 
@@ -68,7 +69,9 @@ graph-level pack citations. An unknown term is `no_results`.
 
 Exactly one direction. The walk is bounded at depth 4; an edge beyond the bound is a refusal, not
 a truncation. A stale or retracted edge stays in the path and is marked. No reachable path is
-`no_path`, with a note naming the missing type or predicate and pointing at `describe`.
+`no_path`, with a note naming the missing type or predicate — or saying the start entity is absent
+from the attached graphs — and pointing at `describe`. An attach set with no data at all is
+`no_results`, not a path gap.
 
 ## `explain`
 

@@ -1258,8 +1258,8 @@ pub(crate) fn ensure_scope_citable(
                      <{PROVENANCE_GRAPH}> and no current per-quad assertion"
                 ),
                 Some(
-                    "load the graph through the pack loader, or attach only graphs with a pack \
-                     binding or a current assertion"
+                    "attach only a graph with a pack binding or a current per-quad assertion, \
+                     or write it through transform"
                         .into(),
                 ),
             ));
