@@ -229,15 +229,15 @@ const TOOLS: [ToolDescriptor; 6] = [
     },
     ToolDescriptor {
         name: "describe",
-        semantics: "Details on one class or predicate: counts, properties and usage.",
+        semantics: "Details on one class or predicate: counts, properties and usage; pinnable to a commit.",
     },
     ToolDescriptor {
         name: "trace",
-        semantics: "Path from one entity to another, marking stale edges explicitly.",
+        semantics: "Path from one entity to another, marking stale edges explicitly; pinnable to a commit.",
     },
     ToolDescriptor {
         name: "explain",
-        semantics: "Provenance and derivation for a node, assertion or path.",
+        semantics: "Provenance and derivation for a node, assertion or path; pinnable to a commit.",
     },
     ToolDescriptor {
         name: "transform",

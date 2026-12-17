@@ -34,6 +34,17 @@ carried only by a service graph does not count. A page continuation
 follows the page's own state and takes no `graphs`. An `explain` of a direct assertion IRI is a
 provenance record, read by IRI and not scoped by the attach set (#87 scopes provenance reads).
 
+## Pin (`version` / `at`)
+
+`describe`, `trace` and `explain` accept the same pin as `as_of`: exactly one of `version` (a
+commit number) or `at` (an RFC3339 **UTC** instant), omitted for the current state. A pin is the whole
+dataset at that commit (spec §4.2), so a later commit is invisible and validity is read at the
+pin's own instant, never at now. The resolved pin rides in `_meta["graph-rag/as_of"]`, the same
+shape `as_of` reports. An assertion whose first commit is later than the pin does not exist at the
+pin: it is neither data nor a retracted row, and an `explain` of its record IRI is `no_results`. A
+time before the first commit is `no_results`; a version the store does not have, or both `version`
+and `at`, is refused. A page continuation follows the page's own state and takes no pin.
+
 ## `query`
 
 Bounded, read-only SPARQL. One of:
@@ -65,7 +76,8 @@ Exactly one of `version`/`at`. Validity is evaluated at the pin's own instant, n
 commit N+1 is invisible; an instant resolves to the greatest commit version at or before it (spelled
 differently, the same instant compares equal), and a time before the first commit is `no_results`.
 A version the store does not have is refused. The resolved pin rides in the result's meta as
-`_meta["graph-rag/as_of"]`; no other tool response carries `_meta`. It carries `version` (the commit
+`_meta["graph-rag/as_of"]`; the pinned reads `describe`, `trace` and `explain` report it in the same
+shape. It carries `version` (the commit
 that answered), `committed_at` (that commit's own record time — never the request) and `validity_at`
 (the instant validity was read at: the commit's time for a `version` pin, the requested `at` for a
 time pin). The install is itself a pinnable commit, so an `at` between the install and the first
@@ -77,6 +89,7 @@ transform resolves to the install snapshot.
 |---|---|---|
 | `iri` | string | Absolute IRI of one class or predicate. |
 | `graphs` | string[] | Attach set: the graphs this read is scoped to (see above); omitted means `urn:graph:default`. |
+| `version` / `at` | integer / string | Pin the read to a commit (see *Pin*). |
 
 Returns its instances/predicate uses and the properties or domain/range it carries, with
 graph-level pack citations. An unknown term is `no_results`.
@@ -89,6 +102,7 @@ graph-level pack citations. An unknown term is `no_results`.
 | `graphs` | string[] | Attach set: the graphs this read is scoped to (see above); omitted means `urn:graph:default`. |
 | `to` | string | Walk a reverse path into this entity. |
 | `handle` + `cursor` | string, string | Continue a paged path. |
+| `version` / `at` | integer / string | Pin the walk to a commit (see *Pin*). |
 
 Exactly one direction. The walk is bounded at depth 4; an edge beyond the bound is a refusal, not
 a truncation. A stale or retracted edge stays in the path and is marked. No reachable path is
@@ -104,6 +118,7 @@ from the attached graphs — and pointing at `describe`. An attach set with no d
 | `graphs` | string[] | Attach set: the graphs this read is scoped to (see above); omitted means `urn:graph:default`. |
 | `from` | string | A path answer, the same walk as `trace`. |
 | `handle` + `cursor` | string, string | Continue a paged path explanation. |
+| `version` / `at` | integer / string | Pin the answer to a commit (see *Pin*). |
 
 Pass exactly one of `iri`/`from`. An unknown entity is `no_results`. The `from` form pages like
 `trace` when the path exceeds the page cap. The `iri` form is one record, not a pageable span: a

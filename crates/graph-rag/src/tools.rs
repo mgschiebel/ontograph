@@ -275,7 +275,8 @@ fn no_results() -> ToolResponse {
     }
 }
 
-/// `describe` takes the pinned `{"iri": "..."}` arguments (#51, research #22).
+/// `describe` takes the pinned `{"iri": "..."}` arguments (#51, research #22), and optionally a
+/// commit pin (`version` xor `at`, #55's `as_of` semantics).
 struct DescribeTool<'a> {
     store: &'a (dyn Store + Send + Sync),
 }
@@ -286,6 +287,11 @@ struct DescribeArguments {
     /// #86: the attach set; omitted means `urn:graph:default` only.
     #[serde(default)]
     graphs: Option<Vec<String>>,
+    /// The pin: a commit version, or an RFC3339 UTC instant. At most one; omitted means now.
+    #[serde(default)]
+    version: Option<u64>,
+    #[serde(default)]
+    at: Option<String>,
 }
 
 impl ToolHandler for DescribeTool<'_> {
@@ -299,15 +305,53 @@ impl ToolHandler for DescribeTool<'_> {
             Ok(scope) => scope,
             Err(error) => return query_failure(error),
         };
-        match describe::describe_in(self.store, &arguments.iri, &scope) {
-            Ok(response) => Ok(response),
+        let pin = match read_pin(self.store, arguments.version, arguments.at.as_deref()) {
+            Ok(ReadPin::Current) => None,
+            Ok(ReadPin::At(pin)) => Some(pin),
+            // A time before the first commit: nothing had been committed yet (§4.2).
+            Ok(ReadPin::BeforeFirst) => return Ok(no_results()),
+            Err(error) => return query_failure(error),
+        };
+        match describe::describe_in(self.store, &arguments.iri, &scope, pin.as_ref()) {
+            Ok(response) => Ok(pinned(response, pin.as_ref())),
             Err(error) => query_failure(error),
         }
     }
 }
 
+/// A read's pin: absent means the current state; present resolves to a commit, or to no commit at
+/// all when the instant precedes the store's first (#55).
+enum ReadPin {
+    Current,
+    BeforeFirst,
+    At(asof::Pin),
+}
+
+fn read_pin(
+    store: &dyn Store,
+    version: Option<u64>,
+    at: Option<&str>,
+) -> Result<ReadPin, QueryError> {
+    if version.is_none() && at.is_none() {
+        return Ok(ReadPin::Current);
+    }
+    Ok(match asof::resolve(store, version, at)? {
+        Some(pin) => ReadPin::At(pin),
+        None => ReadPin::BeforeFirst,
+    })
+}
+
+/// A pinned read reports the pin it resolved as `_meta["graph-rag/as_of"]` (#55).
+fn pinned(mut response: ToolResponse, pin: Option<&asof::Pin>) -> ToolResponse {
+    if let Some(pin) = pin {
+        response.meta = Some(ResponseMeta { as_of: pin.clone() });
+    }
+    response
+}
+
 /// `trace` takes `{"from": "<iri>"}` for an outgoing path or `{"to": "<iri>"}` for a reverse path,
-/// or `{"handle": "...", "cursor": "..."}` to continue a paged path (§3.4).
+/// or `{"handle": "...", "cursor": "..."}` to continue a paged path (§3.4), and optionally a
+/// commit pin (`version` xor `at`).
 struct TraceTool<'a> {
     store: &'a (dyn Store + Send + Sync),
     pages: &'a Mutex<PageStore>,
@@ -326,6 +370,11 @@ struct TraceArguments {
     /// #86: the attach set; omitted means `urn:graph:default` only.
     #[serde(default)]
     graphs: Option<Vec<String>>,
+    /// The pin: a commit version, or an RFC3339 UTC instant. At most one; omitted means now.
+    #[serde(default)]
+    version: Option<u64>,
+    #[serde(default)]
+    at: Option<String>,
 }
 
 impl ToolHandler for TraceTool<'_> {
@@ -347,17 +396,31 @@ impl ToolHandler for TraceTool<'_> {
             Ok(scope) => scope,
             Err(error) => return query_failure(error),
         };
+        let pin = match read_pin(self.store, arguments.version, arguments.at.as_deref()) {
+            Ok(ReadPin::Current) => None,
+            Ok(ReadPin::At(pin)) => Some(pin),
+            Ok(ReadPin::BeforeFirst) => {
+                return self
+                    .pages
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .first_path(no_results(), now_seconds())
+                    .or_else(page_failure);
+            }
+            Err(error) => return query_failure(error),
+        };
         match trace::trace_in(
             self.store,
             arguments.from.as_deref(),
             arguments.to.as_deref(),
             &scope,
+            pin.as_ref(),
         ) {
             Ok(response) => self
                 .pages
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .first_path(response, now_seconds())
+                .first_path(pinned(response, pin.as_ref()), now_seconds())
                 .or_else(page_failure),
             Err(error) => query_failure(error),
         }
@@ -366,7 +429,7 @@ impl ToolHandler for TraceTool<'_> {
 
 /// `explain` takes `{"iri": "<iri>"}` for a node or assertion, or `{"from": "<iri>"}` for a path
 /// (service spec §3.2, #59), or `{"handle": "...", "cursor": "..."}` to continue a paged path
-/// explanation (#75).
+/// explanation (#75), and optionally a commit pin (`version` xor `at`).
 struct ExplainTool<'a> {
     store: &'a (dyn Store + Send + Sync),
     pages: &'a Mutex<PageStore>,
@@ -385,6 +448,11 @@ struct ExplainArguments {
     /// #86: the attach set; omitted means `urn:graph:default` only.
     #[serde(default)]
     graphs: Option<Vec<String>>,
+    /// The pin: a commit version, or an RFC3339 UTC instant. At most one; omitted means now.
+    #[serde(default)]
+    version: Option<u64>,
+    #[serde(default)]
+    at: Option<String>,
 }
 
 impl ToolHandler for ExplainTool<'_> {
@@ -406,23 +474,31 @@ impl ToolHandler for ExplainTool<'_> {
             Ok(scope) => scope,
             Err(error) => return query_failure(error),
         };
+        let pin = match read_pin(self.store, arguments.version, arguments.at.as_deref()) {
+            Ok(ReadPin::Current) => None,
+            Ok(ReadPin::At(pin)) => Some(pin),
+            // A time before the first commit: nothing had been committed yet (§4.2).
+            Ok(ReadPin::BeforeFirst) => return Ok(no_results()),
+            Err(error) => return query_failure(error),
+        };
         match explain::explain_in(
             self.store,
             arguments.iri.as_deref(),
             arguments.from.as_deref(),
             &scope,
+            pin.as_ref(),
         ) {
             Ok(response) if arguments.from.is_some() => self
                 .pages
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .first_path(response, now_seconds())
+                .first_path(pinned(response, pin.as_ref()), now_seconds())
                 .or_else(page_failure),
             Ok(response) => self
                 .pages
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .single_frame(response)
+                .single_frame(pinned(response, pin.as_ref()))
                 .or_else(page_failure),
             Err(error) => query_failure(error),
         }

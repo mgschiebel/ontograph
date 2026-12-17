@@ -211,7 +211,7 @@ Eight tools (#8). The spike in #15 exercised `ask`, `query`, `describe`, `trace`
 |---|---|
 | `ask` | Natural-language question → ranked facts, citations, path/explanation. English→plan is `UNRESOLVED` (#14). |
 | `query` | Bounded, read-only SPARQL subset; no Update. Undeclared terms refused under strict, answered-and-flagged under lenient, naming the term (#8). |
-| `describe` | Class/predicate details, counts, properties, usage on demand (#8, #15). |
+| `describe` | Class/predicate details, counts, properties, usage on demand (#8, #15), optionally at a pinned commit (#92). |
 | `trace` | Path from/to an entity; reports stale edges explicitly rather than leaving validity to the consumer (#8). Presentation shape is §8 fog. |
 | `explain` | Provenance/derivation for a node, assertion or path (#8). |
 | `as_of` | State at a pinned commit version or validity time (#8, #18). |
@@ -224,6 +224,12 @@ canonical fixed-width form, and an offset or any non-UTC spelling is refused). T
 `_meta["graph-rag/as_of"]`. Validity is evaluated at the pin's own instant, never at now; a version
 the store does not have is refused and a time before the first commit is `no_results` (#55).
 `ask` and `validate` are not served.
+
+The same pin is available on `describe`, `trace` and `explain` (#92): exactly one of `version` or
+`at`, omitted for the current state, resolved and reported identically. Every read evaluates one
+view, so a pin means the same thing to all four, and an assertion whose first commit is later than
+the pin does not exist at it — not as data, not as a retracted row, and not as an explainable
+record.
 
 No general assistant, no domain judgement, no Update, no crawl, no file/rendering (#2, #8). The exact
 SPARQL grammar (which operators and property paths are exposed) is `UNRESOLVED`; the settled
@@ -395,7 +401,10 @@ store per assertion — so cost grows with those entries, not with a log table.
 One edge semantic is named rather than hidden: a transform assertion of a quad that was already
 present as install-era data **adopts** it into the transform history (same triple in the same graph,
 §4.2), so a pinned read before that commit no longer sees the install copy — the assertion record is
-the authority, and an install triple without any assertion stays visible at every version.
+the authority, and an install triple without any assertion stays visible at every version. The fold
+at N also omits an assertion whose first entry is a later commit: it holds versions from 1, so an
+order of 0 is "not yet asserted", never a commit, and `describe`/`trace`/`explain` answer from the
+state at N rather than from a record written later (#92).
 
 Cost: no storage beyond the provenance the service already keeps; replay is linear in the
 provenance entries, measured by #56, with checkpoints as the fallback if it is slow.

@@ -9,13 +9,12 @@
 
 use crate::model::{GraphName, NamedNode, Quad, Term};
 use crate::query::{
-    AssertionStatus, QueryError, QueryErrorKind, citation_for, ensure_scope_citable,
-    is_service_graph, managed_quads, now_rfc3339, store_error,
+    AssertionStatus, QueryError, ReadView, citation_for, ensure_scope_citable, is_service_graph,
+    managed_quads, view_for,
 };
 use crate::response::{Citation, Completeness, ExtractionTrust, Fact, Status, ToolResponse};
 use crate::scope::Scope;
 use crate::store::Store;
-use crate::transform;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
@@ -41,20 +40,25 @@ const PROVENANCE_GRAPH: &str = "urn:graph:provenance";
 /// `QueryErrorKind::Store` when no snapshot can be read; `QueryErrorKind::Uncited` naming the
 /// graph when a fact comes from a graph the store cannot cite.
 pub fn describe(store: &dyn Store, term: &str) -> Result<ToolResponse, QueryError> {
-    describe_in(store, term, &Scope::default())
+    describe_in(store, term, &Scope::default(), None)
 }
 
-/// `describe` over an explicit attach set (#86).
+/// `describe` over an explicit attach set (#86) and, when `pin` is set, at a pinned commit.
 pub fn describe_in(
     store: &dyn Store,
     term: &str,
     scope: &Scope,
+    pin: Option<&crate::asof::Pin>,
 ) -> Result<ToolResponse, QueryError> {
     let Ok(name) = NamedNode::new(term) else {
         return Ok(empty());
     };
-    let snapshot = store.snapshot().map_err(store_error)?;
-    let all = snapshot.quads().map_err(store_error)?;
+    let ReadView {
+        all,
+        assertions,
+        folded,
+        ..
+    } = view_for(store, pin)?;
     let provenance_graph =
         GraphName::NamedNode(NamedNode::new(PROVENANCE_GRAPH).expect("static IRI is absolute"));
     let provenance: Vec<Quad> = all
@@ -64,16 +68,10 @@ pub fn describe_in(
         .collect();
     // The same current-assertion read as `query::execute` (#35): a retracted managed row leaves
     // the data, and the fold's state is what `citation_for` selects a citation from.
-    let folded = transform::folded_assertions(store, &now_rfc3339())
-        .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
     let current: HashSet<Quad> = folded
         .iter()
         .filter(|assertion| assertion.current)
         .filter_map(|assertion| assertion.quad.clone())
-        .collect();
-    let assertions: AssertionStatus = folded
-        .into_iter()
-        .map(|assertion| (assertion.iri, (assertion.current, assertion.order)))
         .collect();
     let managed = managed_quads(&provenance);
     // Provenance is service structure, not the data a class or predicate describes.

@@ -663,3 +663,333 @@ fn transform_refuses_a_non_utc_instant() {
         "the refused transform commits nothing"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// #92: the same pin on `describe`, `trace` and `explain`. Every read evaluates one view, so a pin
+// means the same thing whether the read is SPARQL, a class summary, a path or provenance.
+// ---------------------------------------------------------------------------------------------
+
+const VERIFIES: &str = "https://graph-rag.example/t37/pack#verifies";
+
+fn read(
+    store: &(dyn Store + Send + Sync),
+    config: &DiscoverConfig,
+    tool: &str,
+    arguments: Value,
+) -> Value {
+    envelope(&serve(store, config, &[tools_call(1, tool, arguments)])[0])
+}
+
+/// One arbitrary triple through the served transform tool.
+fn assert_triple(
+    store: &(dyn Store + Send + Sync),
+    config: &DiscoverConfig,
+    subject: &str,
+    predicate: &str,
+    object: &str,
+    id: u64,
+    at: &str,
+) {
+    let head = store.commit_version().expect("head version");
+    let frames = [tools_call(
+        id,
+        "transform",
+        json!({
+            "actor": "urn:actor:alice",
+            "client_id": format!("asof-trace-{id}"),
+            "expected_head": head,
+            "policy": "fail",
+            "at": at,
+            "valid_from": at,
+            "assert": [{"subject": subject, "predicate": predicate, "object": object}],
+        }),
+    )];
+    let transformed = envelope(&serve(store, config, &frames)[0]);
+    assert_eq!(transformed["status"], "ok", "{transformed}");
+}
+
+#[test]
+fn a_pinned_describe_sees_the_pinned_snapshot() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    let install = store.commit_version().expect("head after install");
+    assert_story(&store, &config, EARLY, 1, T1, T1);
+    assert_story(&store, &config, LATE, 2, T2, T2);
+
+    let at_head = read(&store, &config, "describe", json!({"iri": STORY}));
+    assert_eq!(at_head["status"], "ok", "{at_head}");
+    assert!(
+        contains(&at_head, "early") && contains(&at_head, "late"),
+        "{at_head}"
+    );
+
+    let pinned = read(
+        &store,
+        &config,
+        "describe",
+        json!({"iri": STORY, "version": install + 1}),
+    );
+    assert_eq!(pinned["status"], "ok", "{pinned}");
+    assert!(
+        contains(&pinned, "early"),
+        "the pinned commit's instance is visible: {pinned}"
+    );
+    assert!(
+        !contains(&pinned, "late"),
+        "a later instance is invisible at the pin: {pinned}"
+    );
+    assert_eq!(
+        pinned["_meta"]["graph-rag/as_of"]["version"],
+        json!(install + 1),
+        "a pinned describe reports its pin like `as_of`: {pinned}"
+    );
+}
+
+#[test]
+fn a_pinned_trace_sees_the_pinned_snapshot_and_no_later_assertion() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    let install = store.commit_version().expect("head after install");
+    // `verifies` is a sanctioned edge in the fixture's ontology; `urn:ex:story-2` has no
+    // install-era row, so it exists only from this commit on.
+    assert_triple(
+        &store,
+        &config,
+        "https://graph-rag.example/t37/pack#test-1",
+        VERIFIES,
+        "urn:ex:story-2",
+        1,
+        T1,
+    );
+
+    let at_head = read(
+        &store,
+        &config,
+        "trace",
+        json!({"from": "https://graph-rag.example/t37/pack#test-1"}),
+    );
+    assert_eq!(at_head["status"], "ok", "{at_head}");
+    assert!(
+        at_head["path"]
+            .as_array()
+            .expect("path")
+            .iter()
+            .any(|entry| entry.as_str().expect("entry").contains("story-2")),
+        "the later edge is on the current path: {at_head}"
+    );
+
+    let pinned = read(
+        &store,
+        &config,
+        "trace",
+        json!({"from": "https://graph-rag.example/t37/pack#test-1", "version": install}),
+    );
+    assert_eq!(pinned["status"], "ok", "{pinned}");
+    assert!(
+        !pinned.to_string().contains("story-2"),
+        "an assertion of a later commit is not a retracted edge at the pin: {pinned}"
+    );
+    assert_eq!(
+        pinned["_meta"]["graph-rag/as_of"]["version"],
+        json!(install)
+    );
+}
+
+#[test]
+fn a_pinned_explain_refuses_an_assertion_of_a_later_commit() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    assert_story(&store, &config, EARLY, 1, T1, T1);
+    let commit = store.commit_version().expect("head after the assertion");
+    let assertion = assertion_for(&store, EARLY);
+
+    let at_pin = read(
+        &store,
+        &config,
+        "explain",
+        json!({"iri": assertion, "version": commit - 1}),
+    );
+    assert_eq!(
+        at_pin["status"], "no_results",
+        "a record written by a later commit does not exist at the pin: {at_pin}"
+    );
+    assert_eq!(
+        at_pin["_meta"]["graph-rag/as_of"]["version"],
+        json!(commit - 1),
+        "the pin resolved, so it is still reported: {at_pin}"
+    );
+
+    let at_commit = read(
+        &store,
+        &config,
+        "explain",
+        json!({"iri": assertion, "version": commit}),
+    );
+    assert_eq!(at_commit["status"], "ok", "{at_commit}");
+    assert!(
+        !facts(&at_commit).is_empty(),
+        "the assertion is explainable at its own commit: {at_commit}"
+    );
+    assert_eq!(
+        at_commit["_meta"]["graph-rag/as_of"]["version"],
+        json!(commit)
+    );
+}
+
+#[test]
+fn pinned_reads_refuse_an_ambiguous_or_unknown_pin() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    for tool in ["describe", "trace", "explain"] {
+        let arguments = match tool {
+            "describe" => json!({"iri": STORY}),
+            "trace" => json!({"from": "https://graph-rag.example/t37/pack#test-1"}),
+            _ => json!({"iri": "https://graph-rag.example/t37/pack#story-1"}),
+        };
+        for (pin, why) in [
+            (
+                json!({"version": 1, "at": T1}),
+                "both a version and an instant",
+            ),
+            (json!({"version": 999}), "a version the store does not have"),
+            (
+                json!({"at": "2026-12-13T00:00:00Z"}),
+                "a time before the first commit",
+            ),
+        ] {
+            let mut pinned = arguments.clone();
+            for (key, value) in pin.as_object().expect("pin object") {
+                pinned[key] = value.clone();
+            }
+            let response = read(&store, &config, tool, pinned.clone());
+            if pin.get("at").and_then(Value::as_str) == Some("2026-12-13T00:00:00Z") {
+                assert_eq!(
+                    response["status"], "no_results",
+                    "{tool}: a time before the first commit is an answer, not a fault: {response}"
+                );
+                assert!(
+                    response.get("_meta").is_none(),
+                    "{tool}: no commit resolved, so no pin is reported: {response}"
+                );
+            } else {
+                assert_eq!(
+                    response["status"], "refused",
+                    "{tool} with {why} is refused: {response}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pinned_citation_does_not_use_a_later_assertion() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    let install = store.commit_version().expect("head after install");
+    assert_story(&store, &config, EARLY, 1, T1, T1);
+    // The same triple, asserted again in the next commit: one row (§10.3), two records.
+    assert_story(&store, &config, EARLY, 2, T2, T2);
+
+    let pinned = as_of(&store, &config, json!({"version": install + 1}));
+    assert!(contains(&pinned, "early"), "{pinned}");
+    let froms: Vec<Option<&str>> = pinned["citations"]
+        .as_array()
+        .expect("citations")
+        .iter()
+        .map(|citation| citation["validity"]["from"].as_str())
+        .collect();
+    assert!(
+        froms.contains(&Some(T1)),
+        "the row is cited by the assertion that exists at the pin: {pinned}"
+    );
+    assert!(
+        !froms.contains(&Some(T2)),
+        "a record written by a later commit is not eligible to cite: {pinned}"
+    );
+    assert_eq!(
+        pinned["_meta"]["graph-rag/as_of"]["version"],
+        json!(install + 1)
+    );
+}
+
+#[test]
+fn a_time_pin_on_a_read_reports_the_requested_instant() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    assert_story(&store, &config, EARLY, 1, T1, T1);
+    assert_story(&store, &config, LATE, 2, T2, T2);
+    let between = "2026-12-14T10:30:00Z";
+
+    let pinned = read(
+        &store,
+        &config,
+        "describe",
+        json!({"iri": STORY, "at": between}),
+    );
+    assert_eq!(pinned["status"], "ok", "{pinned}");
+    assert!(contains(&pinned, "early"), "{pinned}");
+    assert!(
+        !contains(&pinned, "late"),
+        "an `at` pin resolves to the commit at or before it: {pinned}"
+    );
+    assert_eq!(
+        pinned["_meta"]["graph-rag/as_of"]["validity_at"], between,
+        "validity is read at the requested instant, not at the commit's: {pinned}"
+    );
+    assert_eq!(pinned["_meta"]["graph-rag/as_of"]["committed_at"], T1);
+
+    let at_t2 = read(&store, &config, "describe", json!({"iri": STORY, "at": T2}));
+    assert!(contains(&at_t2, "late"), "{at_t2}");
+}
+
+#[test]
+fn a_page_continuation_frame_takes_no_pin() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    // A continuation frame is routed by its handle before any pin is resolved: an impossible pin
+    // must not turn a page follow into a pin refusal.
+    let response = read(
+        &store,
+        &config,
+        "trace",
+        json!({"handle": "no-such-handle", "cursor": "no-such-cursor", "version": 999}),
+    );
+    assert_eq!(response["status"], "refused", "{response}");
+    let note = response["completeness"]["note"]
+        .as_str()
+        .expect("the refusal names the handle");
+    assert!(
+        note.contains("fresh result") && !note.contains("version"),
+        "the frame is answered as a page follow, not as a pin: {response}"
+    );
+}
+
+#[test]
+fn a_pinned_explain_does_not_report_a_later_approval() {
+    let (store, digest) = loaded_memory();
+    let config = config(&digest);
+    let install = store.commit_version().expect("head after install");
+    assert_story(&store, &config, EARLY, 1, T1, T1);
+    let approved = assertion_for(&store, EARLY);
+    // Approval is its own dated assertion (ADR-0005), written one commit later.
+    assert_triple(&store, &config, "urn:actor:alice", "urn:tg:approves", &approved, 2, T2);
+
+    let current = read(&store, &config, "explain", json!({"iri": approved}));
+    assert_eq!(current["status"], "ok", "{current}");
+    assert!(
+        current.to_string().contains("approval"),
+        "the approval is reported at the current state: {current}"
+    );
+
+    let pinned = read(
+        &store,
+        &config,
+        "explain",
+        json!({"iri": approved, "version": install + 1}),
+    );
+    assert_eq!(pinned["status"], "ok", "{pinned}");
+    assert!(
+        !pinned.to_string().contains("approval"),
+        "an approval recorded by a later commit is not part of the pinned answer: {pinned}"
+    );
+}

@@ -526,14 +526,19 @@ pub(crate) fn execute_dyn(
     config: &QueryConfig,
     scope: &Scope,
 ) -> Result<QueryResult, QueryError> {
-    let snapshot = store.snapshot().map_err(store_error)?;
-    let all = snapshot.quads().map_err(store_error)?;
     // The read's own `T`: future-dated entries are not yet applicable. `#55`/`#56` add the
     // explicit as-of seam through `execute_pinned`.
     let read_time = now_rfc3339();
-    let folded = transform::folded_assertions(store, &read_time)
-        .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
-    evaluate(query, config, scope, all, folded, &read_time)
+    let view = read_view(store, &read_time)?;
+    evaluate(
+        query,
+        config,
+        scope,
+        view.all,
+        &view.assertions,
+        view.folded,
+        &read_time,
+    )
 }
 
 /// #55: a pinned read. The dataset is the install-era unmanaged data plus every assertion current
@@ -546,13 +551,78 @@ pub(crate) fn execute_pinned(
     scope: &Scope,
     pin: &crate::asof::Pin,
 ) -> Result<QueryResult, QueryError> {
-    let snapshot = store.snapshot().map_err(store_error)?;
-    let physical = snapshot.quads().map_err(store_error)?;
-    let folded = transform::fold_at_version(store, pin.version)
-        .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
+    let view = pinned_view(store, pin)?;
     // Validity is read at the pin's own instant: the commit's time for a version pin, the
     // requested instant for a time pin (spec §4.3).
-    let read_time = pin.validity_at.clone();
+    evaluate(
+        query,
+        config,
+        scope,
+        view.all,
+        &view.assertions,
+        view.folded,
+        &pin.validity_at,
+    )
+}
+
+/// The dataset one read evaluates against: the quads it may cite and the assertion fold at the
+/// read's instant. `describe`, `trace` and `explain` read the same view as `query`, so a pin means
+/// the same thing to every read.
+pub(crate) struct ReadView {
+    pub all: Vec<Quad>,
+    /// Every recorded assertion's state at the read. At a pin, a record of a later commit is here
+    /// as not-current, because `citation_for` treats an assertion it has never heard of as a
+    /// hand-written record that is always current (#92 review).
+    pub assertions: AssertionStatus,
+    /// The rows and edges this read sees: at a pin, only assertions that exist at the pin.
+    pub folded: Vec<transform::FoldedAssertion>,
+    /// The instant validity is read at: the read's own `T`, or the pin's (spec §4.3).
+    pub read_time: String,
+}
+
+/// The current view: the physical quads and the fold at the read's own instant.
+pub(crate) fn read_view(store: &dyn Store, read_time: &str) -> Result<ReadView, QueryError> {
+    let snapshot = store.snapshot().map_err(store_error)?;
+    let all = snapshot.quads().map_err(store_error)?;
+    let folded = transform::folded_assertions(store, read_time)
+        .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
+    let assertions = assertion_status(&folded);
+    Ok(ReadView {
+        all,
+        assertions,
+        folded,
+        read_time: read_time.to_owned(),
+    })
+}
+
+/// The view a read evaluates against: the current one when the call carries no pin, the pinned
+/// one when it does.
+pub(crate) fn view_for(
+    store: &dyn Store,
+    pin: Option<&crate::asof::Pin>,
+) -> Result<ReadView, QueryError> {
+    match pin {
+        Some(pin) => pinned_view(store, pin),
+        None => read_view(store, &now_rfc3339()),
+    }
+}
+
+/// The pinned view at `pin`'s commit: install-era unmanaged data plus every assertion current at
+/// that version, reconstructed from its provenance record. An assertion whose first entry is a
+/// later commit is not part of the fold at all: the fold reports it non-current with no order, and
+/// a read at N must see it neither as data nor as a retracted row (#55).
+pub(crate) fn pinned_view(
+    store: &dyn Store,
+    pin: &crate::asof::Pin,
+) -> Result<ReadView, QueryError> {
+    let snapshot = store.snapshot().map_err(store_error)?;
+    let physical = snapshot.quads().map_err(store_error)?;
+    let mut folded = transform::fold_at_version(store, pin.version)
+        .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
+    // Commit versions start at 1, so an order of 0 is "no entry applies yet", not a commit: the
+    // record's own state says not-current, while the rows and edges drop it entirely.
+    let assertions = assertion_status(&folded);
+    folded.retain(|assertion| assertion.order > 0);
     let provenance_graph = graph_name(PROVENANCE_GRAPH);
     let provenance: Vec<Quad> = physical
         .iter()
@@ -586,7 +656,12 @@ pub(crate) fn execute_pinned(
         }
     }
     all.extend(provenance);
-    evaluate(query, config, scope, all, folded, &read_time)
+    Ok(ReadView {
+        all,
+        assertions,
+        folded,
+        read_time: pin.validity_at.clone(),
+    })
 }
 
 fn evaluate(
@@ -594,6 +669,7 @@ fn evaluate(
     config: &QueryConfig,
     scope: &Scope,
     all: Vec<Quad>,
+    assertions: &AssertionStatus,
     folded: Vec<transform::FoldedAssertion>,
     read_time: &str,
 ) -> Result<QueryResult, QueryError> {
@@ -634,16 +710,12 @@ fn evaluate(
         .filter(|assertion| assertion.current)
         .filter_map(|assertion| assertion.quad.clone())
         .collect();
-    let folded: HashMap<String, (bool, u64)> = folded
-        .into_iter()
-        .map(|assertion| (assertion.iri, (assertion.current, assertion.order)))
-        .collect();
     let managed = managed_quads(&provenance);
 
     // #86: an attached graph with data must be citable before any row is evaluated, so a
     // configuration mistake refuses the request instead of silently dropping a graph. The check
     // is decided over the snapshot, not the current-only row view, so every read agrees.
-    ensure_scope_citable(scope, &all, &provenance, &folded)?;
+    ensure_scope_citable(scope, &all, &provenance, assertions)?;
     let data: Vec<Quad> = all
         .into_iter()
         .filter(|quad| !is_service_graph(quad))
@@ -691,7 +763,7 @@ fn evaluate(
     for solution in solutions {
         let specificity = ranking::specificity(&solution.support, &hierarchy);
         let (citation, citations, asserted_at, stale, not_yet_valid) =
-            cite(&solution.support, &data, &provenance, &folded, read_time)?;
+            cite(&solution.support, &data, &provenance, assertions, read_time)?;
         let key = ranking::RankKey {
             current: ranking::is_current(&citation.validity, read_time),
             asserted_at,
@@ -1241,6 +1313,16 @@ fn effective_boolean_value(term: &Term) -> bool {
 /// current.
 pub(crate) type AssertionStatus = HashMap<String, (bool, u64)>;
 
+/// Every recorded assertion's state, by IRI. An IRI absent from this map is a hand-written record
+/// with no dated entry, which `citation_for` treats as current: that is why a pinned view lists a
+/// later commit's record as not-current instead of leaving it out (#92 review).
+fn assertion_status(folded: &[transform::FoldedAssertion]) -> AssertionStatus {
+    folded
+        .iter()
+        .map(|assertion| (assertion.iri.clone(), (assertion.current, assertion.order)))
+        .collect()
+}
+
 /// The row's selected citation, every distinct `(graph, extractionTrust)` its support needs, the
 /// selected assertion's creation time, and whether any citable support citation has lapsed.
 /// Selection is the first support quad the store can cite; the split is the same one `describe`
@@ -1687,7 +1769,6 @@ pub(crate) fn managed_quads(provenance: &[Quad]) -> HashSet<Quad> {
     }
     managed
 }
-
 
 fn quad_key(quad: &Quad) -> (String, String, String, String) {
     (

@@ -12,13 +12,12 @@
 use crate::describe::term_text;
 use crate::model::{GraphName, NamedNode, Quad, Term};
 use crate::query::{
-    AssertionStatus, Declarations, QueryError, QueryErrorKind, citation_for, declarations,
-    ensure_scope_citable, is_service_graph, managed_quads, now_rfc3339, store_error,
+    Declarations, QueryError, QueryErrorKind, ReadView, citation_for, declarations,
+    ensure_scope_citable, is_service_graph, managed_quads, view_for,
 };
 use crate::response::{Citation, Completeness, Status, ToolResponse};
 use crate::scope::Scope;
 use crate::store::Store;
-use crate::transform;
 use std::collections::HashSet;
 
 const PROVENANCE_GRAPH: &str = "urn:graph:provenance";
@@ -47,15 +46,16 @@ pub fn trace(
     from: Option<&str>,
     to: Option<&str>,
 ) -> Result<ToolResponse, QueryError> {
-    trace_in(store, from, to, &Scope::default())
+    trace_in(store, from, to, &Scope::default(), None)
 }
 
-/// `trace` over an explicit attach set (#86).
+/// `trace` over an explicit attach set (#86) and, when `pin` is set, at a pinned commit.
 pub fn trace_in(
     store: &dyn Store,
     from: Option<&str>,
     to: Option<&str>,
     scope: &Scope,
+    pin: Option<&crate::asof::Pin>,
 ) -> Result<ToolResponse, QueryError> {
     let (start, direction) = match (from, to) {
         (Some(from), None) => (
@@ -83,9 +83,12 @@ pub fn trace_in(
     // Unlike `query::execute` and `describe`, which drop non-current managed quads (#35): trace
     // keeps a retracted managed row (`asserted`) to report it stale, excludes it from `current`,
     // and reads validity through `citation_for` (ADR-0003).
-    let read_time = now_rfc3339();
-    let snapshot = store.snapshot().map_err(store_error)?;
-    let all = snapshot.quads().map_err(store_error)?;
+    let ReadView {
+        all,
+        assertions,
+        folded,
+        read_time,
+    } = view_for(store, pin)?;
     let provenance_graph =
         GraphName::NamedNode(NamedNode::new(PROVENANCE_GRAPH).expect("static IRI is absolute"));
     let provenance: Vec<Quad> = all
@@ -93,8 +96,6 @@ pub fn trace_in(
         .filter(|quad| quad.graph_name == provenance_graph)
         .cloned()
         .collect();
-    let folded = transform::folded_assertions(store, &read_time)
-        .map_err(|error| QueryError::new(QueryErrorKind::Store, error.to_string(), None))?;
     let current: HashSet<Quad> = folded
         .iter()
         .filter(|assertion| assertion.current)
@@ -111,10 +112,6 @@ pub fn trace_in(
         .filter(|assertion| !assertion.current)
         .filter_map(|assertion| assertion.quad.clone())
         .filter(|quad| !current.contains(quad))
-        .collect();
-    let assertions: AssertionStatus = folded
-        .into_iter()
-        .map(|assertion| (assertion.iri, (assertion.current, assertion.order)))
         .collect();
     let managed = managed_quads(&provenance);
     // A trace walks the declared ontology's edges (§3.3: a sanctioned path), so retain a reified
