@@ -139,6 +139,11 @@ pub fn daemon(store: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     let _ = fs::remove_file(&socket);
                     let _ = fs::remove_file(&pid_path);
                     let _ = fs::remove_file(&runtime_pointer);
+                    // Release the directory too, but only under the start lock: a starter or an
+                    // install that holds it keeps the directory for its own socket.
+                    if let Ok(Some(_start)) = lock_file(&lock_path(&socket), false) {
+                        release_dir(&socket);
+                    }
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -349,7 +354,10 @@ fn proxy(
 }
 
 fn start_daemon(store: &Path, socket: &Path) -> Result<UnixStream, Box<dyn std::error::Error>> {
-    let _start = lock_at(socket)?;
+    let _start = StartLock {
+        _file: lock_at(socket)?,
+        socket: socket.to_path_buf(),
+    };
     // Re-probe under the lock: a starter that lost the race finds the bound socket here. A start
     // that races an install swap waited for the lock, so the store it now opens is the new one.
     if let Ok(stream) = UnixStream::connect(socket) {
@@ -378,16 +386,6 @@ fn start_daemon(store: &Path, socket: &Path) -> Result<UnixStream, Box<dyn std::
         store.display()
     )
     .into())
-}
-
-fn flock(file: &File) -> io::Result<()> {
-    // SAFETY: the fd is owned by `file` for the duration of the call.
-    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 fn canonical_store(path: &Path) -> io::Result<PathBuf> {
@@ -423,8 +421,7 @@ fn socket_path_in(store: &Path, base: &Path) -> Result<PathBuf, Box<dyn std::err
 }
 
 fn runtime_dir(store: &Path, base: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    // SAFETY: `geteuid` has no preconditions.
-    let uid = unsafe { libc::geteuid() };
+    let uid = euid();
     let mut digest = Sha256::new();
     digest.update(store.as_os_str().as_encoded_bytes());
     let mut hash = String::with_capacity(64);
@@ -439,6 +436,11 @@ fn runtime_dir(store: &Path, base: &Path) -> Result<PathBuf, Box<dyn std::error:
     let dir = per_uid.join(&hash[..16]);
     ensure_private_dir(&dir, uid)?;
     Ok(dir)
+}
+
+fn euid() -> u32 {
+    // SAFETY: `geteuid` has no preconditions.
+    unsafe { libc::geteuid() }
 }
 
 /// Create the directory if absent and refuse anything that is not a `0700` directory owned by us:
@@ -483,21 +485,85 @@ fn store_key(path: &Path) -> io::Result<PathBuf> {
 }
 
 fn lock_at(socket: &Path) -> io::Result<File> {
-    let path = socket.with_file_name(LOCK_FILE);
-    let file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    flock(&file)?;
-    Ok(file)
+    lock_file(&lock_path(socket), true)?.ok_or_else(|| io::Error::other("start lock unavailable"))
+}
+
+fn lock_path(socket: &Path) -> PathBuf {
+    socket.with_file_name(LOCK_FILE)
+}
+
+/// Take (or wait for) the start lock, retrying when the file was unlinked or replaced under us: a
+/// lock held on a stale inode excludes nobody, and a released directory takes its lock file with it.
+fn lock_file(path: &Path, wait: bool) -> io::Result<Option<File>> {
+    let uid = euid();
+    for _ in 0..8 {
+        // A released directory is gone, including the file we are about to open.
+        if let Some(dir) = path.parent() {
+            ensure_private_dir(dir, uid)?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(path)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        let flags = if wait {
+            libc::LOCK_EX
+        } else {
+            libc::LOCK_EX | libc::LOCK_NB
+        };
+        // SAFETY: the fd is owned by `file` for the duration of the call.
+        if unsafe { libc::flock(file.as_raw_fd(), flags) } != 0 {
+            let error = io::Error::last_os_error();
+            return match error.kind() {
+                io::ErrorKind::WouldBlock => Ok(None),
+                _ => Err(error),
+            };
+        }
+        if same_file(&file, path) {
+            return Ok(Some(file));
+        }
+    }
+    Err(io::Error::other(
+        "the start lock was replaced repeatedly; refusing to start",
+    ))
+}
+
+/// Whether the locked descriptor still names the file at `path`: same inode, same device. If it was
+/// unlinked, the caller opens a fresh one and locks that instead.
+fn same_file(file: &File, path: &Path) -> bool {
+    match (file.metadata(), fs::symlink_metadata(path)) {
+        (Ok(held), Ok(current)) => held.ino() == current.ino() && held.dev() == current.dev(),
+        _ => false,
+    }
+}
+
+/// Remove a locked and unbound runtime directory: its start lock, then the directory itself. The
+/// directory is a rendezvous, not state, so an empty one is litter; a non-empty one (a stale pid)
+/// is left for a later start to reuse.
+fn release_dir(socket: &Path) {
+    let _ = fs::remove_file(lock_path(socket));
+    if let Some(dir) = socket.parent() {
+        let _ = fs::remove_dir(dir);
+    }
 }
 
 /// The store's start lock, held by install/rollback across `stop` and the directory swap: a shim
 /// that starts in that window blocks here and then starts against the new snapshot (#85).
 pub struct StartLock {
+    socket: PathBuf,
     _file: File,
+}
+
+/// Release the directory with the lock when nothing is bound in it. Under the lock a bound socket
+/// means a live owner (the daemon binds before the starter releases the lock), and `stop` removes
+/// the socket before a swap, so this only fires for a failed start or a finished install.
+impl Drop for StartLock {
+    fn drop(&mut self) {
+        if !self.socket.exists() {
+            release_dir(&self.socket);
+        }
+    }
 }
 
 /// Take the start lock without starting anything.
@@ -517,6 +583,7 @@ pub fn lock_start_in(store: &Path, runtime_root: &Path) -> io::Result<StartLock>
         .map_err(|error| io::Error::other(error.to_string()))?;
     Ok(StartLock {
         _file: lock_at(&socket)?,
+        socket,
     })
 }
 

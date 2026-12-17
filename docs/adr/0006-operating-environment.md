@@ -49,3 +49,17 @@ service spec §10; this page is the decision and its consequences.
 - Local-only is a claim about this release, not a permanent product limit.
 - Build tickets: coordinator + shim, attach configuration, provenance read scoping, collision
   tests, remote readiness (TLS + HTTP hardening). See #78's closing comment.
+
+## Amendment (2026-12-16): the runtime directory is a rendezvous, not state
+
+The per-store runtime directory is released when nothing is bound in it: the coordinator re-takes
+the start lock non-blockingly as it exits, and a start lock guard (`StartLock`, held by
+install/rollback and by the starter) releases it when it finds no socket. Without this, every
+store path ever served left an empty `graph-rag-<uid>/<hash>/` behind — 12,854 of them in one
+developer runtime dir, 12,546 holding only an empty lock.
+
+Releasing a directory unlinks the start lock, so a process already waiting on that inode would
+otherwise hold a lock that excludes nobody. Every acquisition therefore re-checks that its
+descriptor still names the file at the lock path (same inode, same device) and retries on the
+fresh file when it does not. The lock home, the whole-operation hold and the store runtime pointer
+are unchanged.

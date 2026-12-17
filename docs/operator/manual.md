@@ -21,7 +21,8 @@ store.previous         previous snapshot, kept by the last replacement install
 store.installing-<pid> staging directory, only while an install is running
 store.rollback-<pid>   discarded directory, only while a rollback is running
 
-$GRAPH_RAG_RUNTIME_DIR/graph-rag-<uid>/<hash>/   (0700; $XDG_RUNTIME_DIR or /tmp if unset)
+$GRAPH_RAG_RUNTIME_DIR/graph-rag-<uid>/<hash>/   (0700; $XDG_RUNTIME_DIR or /tmp if unset;
+                                                 removed when nothing is bound, re-created on start)
   coordinator.lock     start lock for this store (0600), keyed by the store path
   coordinator.sock     the store's coordinator socket (0600)
   coordinator.pid      the running coordinator's pid (diagnostic; a stop targets the socket)
@@ -30,6 +31,12 @@ $GRAPH_RAG_RUNTIME_DIR/graph-rag-<uid>/<hash>/   (0700; $XDG_RUNTIME_DIR or /tmp
 The coordinator's files live in the runtime directory, not in the store: an install renames the
 store directory, and a lock inside it would move with the rename and let a racing start lock the
 old copy.
+
+The per-store directory is a **rendezvous, not state**: the coordinator removes its socket, its pid
+and the directory itself when it exits, and an install or a failed start releases it as well, so
+the runtime directory does not accumulate one directory per store ever served. A directory left
+behind by a killed coordinator is reused by that store's next start. A start that waited on a
+released lock notices the file was replaced and takes the new one, so the lock never splits in two.
 
 The service never fetches anything at query time. Pack payloads were pinned, verified and loaded
 offline at install; the graph is the artefact after that.

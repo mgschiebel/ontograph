@@ -372,6 +372,61 @@ fn an_idle_coordinator_exits_and_leaves_no_socket() {
         !find_socket_optional(&runtime).exists(),
         "an idle exit removes its socket"
     );
+    assert_eq!(
+        runtime_dirs(&runtime).len(),
+        1,
+        "an idle exit releases the per-store runtime directory, leaving only the per-uid one"
+    );
+}
+
+#[test]
+fn a_failed_start_releases_its_runtime_directory() {
+    let temp = TempDir::new("failed-start");
+    let runtime = temp.path().join("run");
+    // Not a store: a regular file where the store directory belongs, so the daemon exits during
+    // start and the shim never connects.
+    let store = temp.path().join("store");
+    fs::write(&store, b"not a store").expect("write the file");
+    let output = shim_command(&store, &runtime)
+        .output()
+        .expect("the shim runs");
+    assert!(!output.status.success(), "a start that never binds fails");
+    assert_eq!(
+        runtime_dirs(&runtime).len(),
+        1,
+        "a failed start leaves no per-store runtime directory behind"
+    );
+}
+
+#[test]
+fn an_install_without_a_coordinator_releases_its_runtime_directory() {
+    let temp = TempDir::new("install-dir");
+    let store = temp.path().join("store");
+    let runtime = temp.path().join("run");
+    install_with_runtime(&store, Some(&runtime));
+    assert_eq!(
+        runtime_dirs(&runtime).len(),
+        1,
+        "an install that stops no coordinator leaves only the per-uid directory"
+    );
+}
+
+fn runtime_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    fn walk(dir: &Path, dirs: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path.clone());
+                walk(&path, dirs);
+            }
+        }
+    }
+    walk(root, &mut dirs);
+    dirs
 }
 
 fn find_socket_optional(root: &Path) -> PathBuf {
