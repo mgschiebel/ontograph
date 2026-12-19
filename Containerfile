@@ -8,6 +8,8 @@ ARG VERSION=dev
 LABEL org.opencontainers.image.title="Ontograph" \
       org.opencontainers.image.description="Local RDF graph MCP service, stdio and loopback HTTP" \
       org.opencontainers.image.version="$VERSION" \
+      org.opencontainers.image.revision="$VERSION" \
+      org.opencontainers.image.source="https://github.com/mgschiebel/ontograph" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       io.modelcontextprotocol.server.name="ontograph"
 
