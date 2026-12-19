@@ -6,7 +6,7 @@ ARG VERSION=dev
 LABEL org.opencontainers.image.title="graph-rag" \
       org.opencontainers.image.description="Local RDF graph MCP service, stdio and loopback HTTP" \
       org.opencontainers.image.version="$VERSION" \
-      org.opencontainers.image.licenses="MIT OR Apache-2.0" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
       io.modelcontextprotocol.server.name="graph-rag"
 
 COPY graph-rag /graph-rag

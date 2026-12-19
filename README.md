@@ -173,3 +173,12 @@ genuine fault stays a JSON-RPC error frame. No third-party harness was tested.
 - [Release image](docs/operator/image.md): build, run, size/TLS record and container limits.
 - Internals: [service spec](docs/spec/service-spec.md),
   [ADR-0004 (bulk pack citations)](docs/adr/0004-pack-data-citations.md), [GLOSSARY](GLOSSARY.md).
+
+## Licence
+
+graph-rag is licensed under the **GNU Affero General Public License v3.0 only** (`AGPL-3.0-only`);
+the full text is [`LICENSE`](LICENSE). Anyone who runs a modified copy as a network service must
+offer that copy's source under the same licence.
+
+Vendored code keeps its own licence: `vendor/oxigraph/` is a modified Oxigraph 0.5.14 fork under
+MIT OR Apache-2.0. See [`NOTICE`](NOTICE) for the attribution and the changes.

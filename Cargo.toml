@@ -8,7 +8,7 @@ exclude = ["vendor/oxigraph"]
 edition = "2024"
 # redb 5.0.1 (the ADR-0001 backend) declares Rust 1.90; the fork's own 1.87 is lower.
 rust-version = "1.90"
-license = "MIT OR Apache-2.0"
+license = "AGPL-3.0-only"
 
 [profile.release]
 lto = "fat"
