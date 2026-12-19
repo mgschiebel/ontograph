@@ -4,6 +4,11 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "Ontology-first graph service for agents: cited RDF reads over MCP"
+repository = "https://github.com/mgschiebel/ontograph"
+readme = "../../README.md"
+keywords = ["mcp", "rdf", "sparql", "ontology", "knowledge-graph"]
+categories = ["command-line-utilities", "database"]
 
 [dependencies]
 oxttl = "=0.2.6"

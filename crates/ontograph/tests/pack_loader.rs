@@ -866,6 +866,19 @@ fn offline_child_loads_pack_without_network() {
 
 #[test]
 fn no_socket_or_dns_call_during_load_inside_a_masked_namespace() {
+    // GitHub-hosted runners restrict unprivileged user namespaces (AppArmor), so the check skips
+    // loudly there rather than failing a run it cannot prove. It still runs on hosts that allow it.
+    let probe = Command::new("unshare").args(["-r", "-n", "-m", "true"]).status();
+    match probe {
+        Ok(status) if status.success() => {}
+        Ok(_) | Err(_) => {
+            eprintln!(
+                "skipped: this host cannot create a user+network+mount namespace \
+                 (`unshare -r -n -m`); the offline-load proof runs where it can"
+            );
+            return;
+        }
+    }
     let pack = build_pack(&[Entry::turtle(ONTOLOGY, "payloads/a.ttl", A_TTL)], &[]);
     let exe = std::env::current_exe().expect("test binary path");
     let output = Command::new("unshare")

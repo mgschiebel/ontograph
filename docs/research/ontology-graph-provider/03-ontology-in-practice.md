@@ -1,7 +1,7 @@
 # Ontology in practice: what it buys a retrieval system, and what it costs
 
 Research report for ticket
-[`03-research-ontology-in-practice`](../issues/03-research-ontology-in-practice.md).
+the `03-research-ontology-in-practice` ticket.
 
 Written 12 December 2026. Sources are primary where possible (W3C specs, project
 docs, papers, standards-community material) and each claim carries the source's

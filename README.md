@@ -4,6 +4,22 @@ Ontograph is a local MCP service that owns an RDF graph and answers agent querie
 citations. It loads a digest-pinned ontology pack, serves six tools over newline-delimited
 JSON-RPC on stdio, and discloses the pack, counts and policies in `server/discover`.
 
+## Status and limits (0.1.0)
+
+- **Local and single-user.** stdio, or Streamable HTTP bound to loopback only. There is no TLS,
+  no authentication and no remote claim; same-uid access is the trust boundary.
+- **No `initialize` handshake.** `server/discover` is the first call; harnesses that require a
+  handshake are untested.
+- **Reads only in practice.** `transform` is advertised but refuses while writes are disabled;
+  every installation is `strict` with undeclared terms refused.
+- **No logs.** Failures go to stderr; there is nothing to rotate yet.
+- **Unbounded history.** Commit history and provenance are retained indefinitely; a pinned read is
+  a linear pass over the provenance graph (about 20 ms per 100 commits on the development host).
+- **One coordinator per store.** A second process joins the owner over the runtime socket.
+- **Licensed AGPL-3.0-only.** Running a modified copy as a network service requires offering its
+  source under the same licence.
+- The example pack is published as `graph-rag-minimal-pack` (a pre-rename artefact name).
+
 ## First ten minutes
 
 Run everything from the repository root. The store is a directory; `/tmp` is disposable.
@@ -158,6 +174,21 @@ the six envelope fields (`status`, `facts`, `citations`, `path`, `ontology_terms
 object. A plain client reads the top level; a harness that expects the standard carrier reads
 `content`/`structuredContent`. A refusal is still a result (`status: "refused"`, no `isError`); a
 genuine fault stays a JSON-RPC error frame. No third-party harness was tested.
+
+## Tests
+
+```sh
+cargo test --locked                                          # workspace suite
+cargo test --locked --manifest-path eval/Cargo.toml          # evaluation harness
+cargo test --locked --manifest-path testpack/Cargo.toml      # pack/fixture generator
+scripts/check-static-musl.sh                                 # T1 size + purity gate
+scripts/build-image.sh && scripts/smoke-image.sh             # needs podman or docker
+```
+
+The suite is offline-capable; the network-masking test needs `unshare -r -n -m` and skips with a
+message where the host forbids unprivileged user namespaces. CI runs the four jobs in
+`.github/workflows/ci.yml`. See [CONTRIBUTING.md](CONTRIBUTING.md) before changing behaviour: the
+reference pages in `docs/reference/` are contracts, pinned by `crates/ontograph/tests/docs_contract.rs`.
 
 ## Reference
 

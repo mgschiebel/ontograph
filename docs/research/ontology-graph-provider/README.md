@@ -87,7 +87,7 @@ Everything here is dated 12 December 2026. Links and publication dates are in ea
 | #29 pack load | [28 §7](28-vocabulary-sourcing.md) (pack format), §3 (resolution mechanics), §4 (security), and the #6 answer |
 | #11 backend choice | [27 P1](27-storage-backend-p1.md), [P1b](27-storage-backend-p1b-turso.md), [P2 fork](27-p2-redb-fork.md); [26 §4](26-storage-backend.md) (rejected options) |
 | #11 pack loader | [29](29-pack-validation.md), [28 §7](28-vocabulary-sourcing.md) |
-| #11 write model | [30](30-transform-spike.md), [ADR-0001](../adr/0001-oxigraph-fork-redb.md) |
+| #11 write model | [30](30-transform-spike.md), [ADR-0001](../../adr/0001-oxigraph-fork-redb.md) |
 
 ## Where my earlier recommendations were wrong
 
