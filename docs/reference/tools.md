@@ -39,7 +39,7 @@ provenance record, read by IRI and not scoped by the attach set (#87 scopes prov
 `describe`, `trace` and `explain` accept the same pin as `as_of`: exactly one of `version` (a
 commit number) or `at` (an RFC3339 **UTC** instant), omitted for the current state. A pin is the whole
 dataset at that commit (spec §4.2), so a later commit is invisible and validity is read at the
-pin's own instant, never at now. The resolved pin rides in `_meta["graph-rag/as_of"]`, the same
+pin's own instant, never at now. The resolved pin rides in `_meta["ontograph/as_of"]`, the same
 shape `as_of` reports. An assertion whose first commit is later than the pin does not exist at the
 pin: it is neither data nor a retracted row, and an `explain` of its record IRI is `no_results`. A
 time before the first commit is `no_results`; a version the store does not have, or both `version`
@@ -76,7 +76,7 @@ Exactly one of `version`/`at`. Validity is evaluated at the pin's own instant, n
 commit N+1 is invisible; an instant resolves to the greatest commit version at or before it (spelled
 differently, the same instant compares equal), and a time before the first commit is `no_results`.
 A version the store does not have is refused. The resolved pin rides in the result's meta as
-`_meta["graph-rag/as_of"]`; the pinned reads `describe`, `trace` and `explain` report it in the same
+`_meta["ontograph/as_of"]`; the pinned reads `describe`, `trace` and `explain` report it in the same
 shape. It carries `version` (the commit
 that answered), `committed_at` (that commit's own record time — never the request) and `validity_at`
 (the instant validity was read at: the commit's time for a `version` pin, the requested `at` for a

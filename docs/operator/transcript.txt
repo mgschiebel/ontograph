@@ -8,6 +8,8 @@ here.
 load activity's `urn:tg:headVersion` to the #66 binding, and the discover frames predate #54's
 `violation_policy`. The command shapes and error lines still hold; a fresh run prints one more
 edge, node and property per install (the quickstart transcript and README carry current counts).
+It also predates the 0.1.0 rename: the binary, env vars (`GRAPH_RAG_*`) and `_meta` keys
+(`graph-rag/…`) below are the pre-rename names, spelled `ontograph` today.
 
 Install, rollback, refusal and error lines are verbatim. Long JSON-RPC frames are abridged with
 `…` to the manifest or envelope fields the operation proves; the frames were sent whole. This is a

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Smoke the release image (ticket #63): stdio, loopback HTTP, and no runtime userland.
-# Usage: scripts/smoke-image.sh [image]   (default: graph-rag:local)
+# Usage: scripts/smoke-image.sh [image]   (default: ontograph:local)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -11,8 +11,8 @@ if [[ -z "$engine" ]]; then
     done
 fi
 [[ -n "$engine" ]] || { echo "no podman or docker on PATH" >&2; exit 1; }
-image="${1:-graph-rag:local}"
-root=$(mktemp -d /tmp/opencode/graph-rag-image-XXXXXX)
+image="${1:-ontograph:local}"
+root=$(mktemp -d /tmp/opencode/ontograph-image-XXXXXX)
 mkdir -p "$root/data"
 trap 'rm -rf "$root"' EXIT
 
@@ -25,13 +25,13 @@ echo "1. install the example pack into a mounted store"
 echo "2. stdio discover"
 frames='{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}'
 printf '%s\n' "$frames" | "$engine" run --rm -i -v "$root/data:/data" \
-    -e GRAPH_RAG_RUNTIME_DIR=/data/run "$image" |
+    -e ONTOGRAPH_RUNTIME_DIR=/data/run "$image" |
     grep -q '"id":"graph-rag-minimal-pack"'
 echo "   discover reports the installed pack"
 
 echo "3. loopback HTTP (host network: the binary keeps its loopback-only guard)"
 port=18763
-name="graph-rag-smoke-$$"
+name="ontograph-smoke-$$"
 "$engine" run --rm --name "$name" --network host -v "$root/data:/data" "$image" \
     /data/store --http "127.0.0.1:$port" >/dev/null 2>&1 &
 server=$!

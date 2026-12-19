@@ -1,7 +1,7 @@
 # Reference
 
-Normative reference for the graph-rag service. These pages describe what the service does today.
-`crates/graph-rag/tests/docs_contract.rs` pins the parts a client would break on: the served tool
+Normative reference for the ontograph service. These pages describe what the service does today.
+`crates/ontograph/tests/docs_contract.rs` pins the parts a client would break on: the served tool
 set, the response envelope keys, the status tokens, and the `urn:tg:` terms a transform writes.
 Those drift only when a test fails. The rest of the prose — the manifest field table, the tool
 argument tables, the hint strings and the narrative — is descriptive and reviewed by hand, not

@@ -109,7 +109,7 @@ change the data.
 
 The policy mode is installation configuration and is published in the discover manifest as
 `policies.mode`, with `policies.undeclared_terms` reading `refused` or `flagged`. The shipped
-`graph-rag install` path currently runs a fresh store in strict mode with writes disabled.
+`ontograph install` path currently runs a fresh store in strict mode with writes disabled.
 Source: `policy.rs`, `query.rs`, `discover.rs`; spec §4.4.
 
 Validity flags are separate from policy. A row whose supporting validity has closed is still

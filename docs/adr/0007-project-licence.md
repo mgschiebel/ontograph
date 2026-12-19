@@ -12,7 +12,7 @@ the image label.
    Oxigraph 0.5.14 fork under MIT OR Apache-2.0 and is redistributed under those terms with its
    attribution in `NOTICE`; the AGPL does not relicense it. Every other crate keeps the licence in
    `Cargo.lock` and its published metadata.
-3. **Network use is the point of the licence.** Serving a modified graph-rag over a network
+3. **Network use is the point of the licence.** Serving a modified ontograph over a network
    requires offering that modified source under AGPL-3.0 (§13). The binary and image are the
    distribution, so `LICENSE` and `NOTICE` ship with both.
 

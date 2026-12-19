@@ -5,7 +5,7 @@ service spec §10; this page is the decision and its consequences.
 
 ## Decisions
 
-1. **One coordinator owns a store.** `graph-rag <store-dir>` becomes a stdio shim that lazily
+1. **One coordinator owns a store.** `ontograph <store-dir>` becomes a stdio shim that lazily
    starts or joins a per-store coordinator. The coordinator is started race-free under
    `flock(<runtime-dir>/coordinator.lock)`, re-probes under the lock, and binds+listens before
    releasing it. The socket and the start lock live in a short, `0700` runtime directory keyed by
@@ -55,7 +55,7 @@ service spec §10; this page is the decision and its consequences.
 The per-store runtime directory is released when nothing is bound in it: the coordinator re-takes
 the start lock non-blockingly as it exits, and a start lock guard (`StartLock`, held by
 install/rollback and by the starter) releases it when it finds no socket. Without this, every
-store path ever served left an empty `graph-rag-<uid>/<hash>/` behind — 12,854 of them in one
+store path ever served left an empty `ontograph-<uid>/<hash>/` behind — 12,854 of them in one
 developer runtime dir, 12,546 holding only an empty lock.
 
 Releasing a directory unlinks the start lock, so a process already waiting on that inode would

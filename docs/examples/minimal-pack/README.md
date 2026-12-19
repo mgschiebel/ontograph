@@ -24,9 +24,9 @@ the pack refusal path in miniature, not a live schema.org dependency.
 ## Install
 
 ```sh
-cargo build --offline --bin graph-rag
-rm -rf /tmp/graph-rag-minimal-store
-./target/debug/graph-rag install /tmp/graph-rag-minimal-store docs/examples/minimal-pack
+cargo build --offline --bin ontograph
+rm -rf /tmp/ontograph-minimal-store
+./target/debug/ontograph install /tmp/ontograph-minimal-store docs/examples/minimal-pack
 ```
 
 Expected stdout — one JSON report:
@@ -43,7 +43,7 @@ SHACL pass exists; see [validation.md](../../guides/validation.md).
 The server is stdio JSON-RPC with no sessions. Start it on the store and send three frames:
 
 ```sh
-./target/debug/graph-rag /tmp/graph-rag-minimal-store <<'EOF'
+./target/debug/ontograph /tmp/ontograph-minimal-store <<'EOF'
 {"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"describe","arguments":{"iri":"https://example.org/minimal-pack#Component"}}}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"query","arguments":{"sparql":"PREFIX ex: <https://example.org/minimal-pack#> SELECT ?label WHERE { ex:alpha ex:hasLabel ?label }"}}}
@@ -113,6 +113,6 @@ with `status: "refused"`, the hint `declare the term in the installed pack or us
 and the offending IRI in `ontology_terms`. That is the strict-mode contract, not a missing
 result.
 
-The example is pinned by `crates/graph-rag/tests/example_pack.rs`, which installs this directory
+The example is pinned by `crates/ontograph/tests/example_pack.rs`, which installs this directory
 through the binary, asserts the report digest and the query answer, and checks the digest printed
 here against the manifest bytes, so the README's printed digest cannot drift silently.

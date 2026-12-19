@@ -14,11 +14,11 @@ no sessions and no `initialize` handshake; every call is self-contained. Source:
 | `cacheScope` | `public` or `private`; always `public` today. |
 | `resultType` | `complete` or `partial`; discover is `complete`. |
 | `instructions` | Two-step schema guidance, the completeness marker, no Update, no sessions. |
-| `_meta["graph-rag/manifest"]` | The typed manifest below. |
+| `_meta["ontograph/manifest"]` | The typed manifest below. |
 
 ## Manifest
 
-Published under `_meta["graph-rag/manifest"]`. It is compact, not a full ontology dump.
+Published under `_meta["ontograph/manifest"]`. It is compact, not a full ontology dump.
 
 | Field | Meaning |
 |---|---|
@@ -51,7 +51,7 @@ Counts come from a store snapshot at call time, so an empty store still discover
 ## Pack identity
 
 Pack identity is derived at call time, not supplied verbatim by the deployment. Source: `config_for`
-in `src/bin/graph-rag.rs`; #66, #76.
+in `src/bin/ontograph.rs`; #66, #76.
 
 - `pack.digest` is the **#66 binding**: the `urn:graph:pack:<sha256 hex>` the loader recorded for
   `urn:graph:default`, published as `sha256:<hex>`. This is the digest authority; the sidecar's

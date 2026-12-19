@@ -5,17 +5,17 @@ The service is a stdio MCP server. Point a harness at the binary and the store d
 ```json
 {
   "mcpServers": {
-    "graph-rag": {
-      "command": "graph-rag",
-      "args": ["/tmp/graph-rag-quickstart"]
+    "ontograph": {
+      "command": "ontograph",
+      "args": ["/tmp/ontograph-quickstart"]
     }
   }
 }
 ```
 
 - `command` must resolve on the harness's `PATH`. From a checkout without an installed binary,
-  use the absolute path to `target/debug/graph-rag`.
-- `args[0]` is the **store directory** produced by `graph-rag install`, which contains
+  use the absolute path to `target/debug/ontograph`.
+- `args[0]` is the **store directory** produced by `ontograph install`, which contains
   `store.redb` and `pack.json`. It is not the pack directory.
 - This block is local-only: stdin/stdout, no URL, no port, no auth, no network listener. The
   binary's only other listener is `--http` bound to a loopback address, which is a separate

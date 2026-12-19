@@ -495,7 +495,7 @@ fn fixture_harness_has_no_production_or_network_dependency() {
     // The pack must be usable by every tool slice without the production pack
     // loader (#41) and without a network stack.
     let manifest = include_str!("../Cargo.toml");
-    for forbidden in ["graph-rag", "graph_rag", "reqwest", "hyper", "ureq", "curl"] {
+    for forbidden in ["graph-rag", "ontograph", "graph_rag", "reqwest", "hyper", "ureq", "curl"] {
         assert!(
             !manifest.contains(forbidden),
             "testpack/Cargo.toml must not depend on {forbidden:?}"

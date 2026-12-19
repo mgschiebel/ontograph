@@ -11,19 +11,19 @@ ticket #63.
 scripts/build-image.sh
 ```
 
-It builds `target/x86_64-unknown-linux-musl/release/graph-rag` with
+It builds `target/x86_64-unknown-linux-musl/release/ontograph` with
 `scripts/check-static-musl.sh` (static, stripped, T1 ≤ 8 MiB, no C/C++ build crate), stages only
-that file as the build context, and tags `graph-rag:local` by default (`IMAGE=`, `VERSION=`,
+that file as the build context, and tags `ontograph:local` by default (`IMAGE=`, `VERSION=`,
 `CONTAINER_ENGINE=` override).
 
-Measured 2026-12-19, commit `6b733b5` (built and smoke-tested on this host; the image exists only
+Measured 2026-12-19 on the 0.1.0 tree (built and smoke-tested on this host; the image exists only
 in the local container runtime, there is no registry publication):
 
 | Artefact | Size | Notes |
 |---|---|---|
 | Binary | 4,445,096 bytes (4.24 MiB) | static-pie, stripped; 3.76 MiB under T1 |
-| Image | 4,449,483 bytes (4.24 MiB) | one layer, `FROM scratch` |
-| Binary digest | `sha256:28fb40d1a2216f010f6a77300b9c8e5fa9626b941d08a326b0de9f376b86a1fe` | `sha256sum` |
+| Image | 4,449,486 bytes (4.24 MiB) | one layer, `FROM scratch` |
+| Binary digest | `sha256:19f68042070b1eeac89a741369248c5cf55b5bcc71f20a986cf471515ec28436` | `sha256sum` |
 | TLS provider | **none linked** | no `rustls`, `ring` or OpenSSL in `Cargo.lock`; HTTP is plaintext and loopback-only. When TLS lands, record `ring` (last tier) or a pure-Rust provider here. |
 
 ## Run
@@ -34,28 +34,28 @@ fails with `EBUSY`. A store at `/data/store` works because its siblings stay ins
 
 ```sh
 # install an example pack into a named volume
-docker volume create graph-rag-store
-docker run --rm -v graph-rag-store:/data \
+docker volume create ontograph-store
+docker run --rm -v ontograph-store:/data \
   -v "$PWD/docs/examples/minimal-pack:/pack:ro" \
-  graph-rag:local install /data/store /pack
+  ontograph:local install /data/store /pack
 ```
 
 stdio (the harness case):
 
 ```sh
-docker run --rm -i -v graph-rag-store:/data graph-rag:local
+docker run --rm -i -v ontograph-store:/data ontograph:local
 ```
 
 If `args` are omitted, `/data/store` is used. The harness config is the same as
 [harness-config.md](../quickstart/harness-config.md), with `docker run --rm -i -v
-graph-rag-store:/data graph-rag:local` as `command`/`args`.
+ontograph-store:/data ontograph:local` as `command`/`args`.
 
 Loopback HTTP: the binary keeps its loopback-only guard, so publish nothing. Run the container on
 the host network and reach the host's loopback:
 
 ```sh
-docker run --rm --network host -v graph-rag-store:/data \
-  graph-rag:local /data/store --http 127.0.0.1:8787
+docker run --rm --network host -v ontograph-store:/data \
+  ontograph:local /data/store --http 127.0.0.1:8787
 curl -s ... http://127.0.0.1:8787/mcp
 ```
 
@@ -68,7 +68,7 @@ and #78.
   the licence and the corresponding source too: publish `LICENSE`, `NOTICE` and the source tree at
   the same tagged version from the repository alongside it (AGPL-3.0 §13).
 - **No base image, no shell, no package manager.** `FROM scratch`; the only file is
-  `/graph-rag`. Do not expect `sh`, `ls`, or a debugger inside the container.
+  `/ontograph`. Do not expect `sh`, `ls`, or a debugger inside the container.
 - **Root by default.** The container runs the binary as the container's root. Mount the data
   directory writable by that uid, or pass `--user <uid>:<gid>` with a directory that uid owns.
 - **Store must be a subdirectory of the mount** (the `EBUSY` rule above).
@@ -76,7 +76,7 @@ and #78.
   boundary from the operator manual still applies.
 - **One coordinator per store.** A second container joins it over the runtime socket; a direct
   `--http` server on the same store fails with the redb lock error.
-- **Give the service a writable runtime directory.** Set `GRAPH_RAG_RUNTIME_DIR` to a directory on
+- **Give the service a writable runtime directory.** Set `ONTOGRAPH_RUNTIME_DIR` to a directory on
   the mounted data volume (for example `/data/run`); otherwise it falls back to
   `$XDG_RUNTIME_DIR` or `/tmp`, which a read-only rootfs does not provide. `install`, `rollback`
   and stdio all take the store's start lock there, so all three need the directory writable. The
@@ -103,5 +103,5 @@ $ scripts/smoke-image.sh
    POST /mcp -> 200
 4. no distro userland in the runtime artefact
    /bin/sh absent
-ok: graph-rag:local
+ok: ontograph:local
 ```

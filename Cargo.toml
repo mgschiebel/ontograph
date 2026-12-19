@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/graph-rag"]
+members = ["crates/ontograph"]
 # The vendored Oxigraph fork is consumed as a path dependency, not built as a workspace member.
 exclude = ["vendor/oxigraph"]
 

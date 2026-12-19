@@ -75,11 +75,11 @@ selection and write policy (#2, #8). The BDD ontology remains a deployment input
 
 ---
 
-## 2. Settled meaning of ontology and graph-rag
+## 2. Settled meaning of ontology and ontograph
 
 ### 2.1 Substrate
 
-`graph-rag` here means **ontology-first RDF retrieval** — the TrustGraph/OntoRAG lineage — not
+`ontograph` here means **ontology-first RDF retrieval** — the TrustGraph/OntoRAG lineage — not
 Microsoft GraphRAG, emergent extraction or a vendor-hosted graph (#3, #7). The retrieval mechanism is
 typed traversal over an RDF graph; vector RAG is the evaluation baseline, not the product (#9, #14).
 
@@ -196,7 +196,7 @@ the first call (#5, #8, #15). The discover result carries:
 | `supportedVersions` | `["2026-07-28"]` | #15 |
 | `capabilities` | tools | #15 |
 | `ttlMs`, `cacheScope`, `resultType` | Sent explicitly; the SDK defaults missing MUST-fields, so the server cannot rely on client validation | #15 |
-| `_meta["graph-rag/manifest"]` | pack id/version/digest, class/property/node/edge counts, the served-tool list with semantics (the §3.2 eight are the target taxonomy; the manifest lists what the server serves), limits (max page bytes, state-handle TTL), policies (strict/lenient, writes on/off, undeclared-term behaviour), capabilities (`as_of`, `trace`, `transform`) | #8, #15 |
+| `_meta["ontograph/manifest"]` | pack id/version/digest, class/property/node/edge counts, the served-tool list with semantics (the §3.2 eight are the target taxonomy; the manifest lists what the server serves), limits (max page bytes, state-handle TTL), policies (strict/lenient, writes on/off, undeclared-term behaviour), capabilities (`as_of`, `trace`, `transform`) | #8, #15 |
 | `instructions` | Two-step schema guidance, completeness marker, no Update, no sessions | #15 |
 
 The manifest is compact, not a full ontology dump (#8). `describe` returns a class or predicate's
@@ -221,7 +221,7 @@ Eight tools (#8). The spike in #15 exercised `ask`, `query`, `describe`, `trace`
 `as_of` is served: it is the bounded `query` evaluated against a pinned commit snapshot, and takes
 `sparql`, the §10.3 attach set, and exactly one of `version` or `at` (an RFC3339 **UTC** instant; instants are compared in a
 canonical fixed-width form, and an offset or any non-UTC spelling is refused). The resolved pin is reported as
-`_meta["graph-rag/as_of"]`. Validity is evaluated at the pin's own instant, never at now; a version
+`_meta["ontograph/as_of"]`. Validity is evaluated at the pin's own instant, never at now; a version
 the store does not have is refused and a time before the first commit is `no_results` (#55).
 `ask` and `validate` are not served.
 
@@ -767,7 +767,7 @@ the tenant boundary.
 
 ### 10.2 Local coordination
 
-A store has one **owner**: a per-store coordinator. `graph-rag <store-dir>` is a stdio shim that
+A store has one **owner**: a per-store coordinator. `ontograph <store-dir>` is a stdio shim that
 lazily starts or joins it. Start is serialised by `flock(<runtime-dir>/coordinator.lock)` followed
 by a re-probe under the lock; the socket is bound and listening before the lock is released. The
 socket and the lock live in a short, `0700` runtime directory keyed by the canonical store path
@@ -877,7 +877,7 @@ proxy in front of this release must not be documented as remote support.
   is a typed JSON-RPC error (`-32001`) and ends that connection. There is no built-in log rotation
   in v1.
 - **Runtime directory.** The coordinator's socket, its pid file and the start lock live in
-  `$GRAPH_RAG_RUNTIME_DIR` (else `$XDG_RUNTIME_DIR`, else `/tmp`), in a `0700` directory per uid and
+  `$ONTOGRAPH_RUNTIME_DIR` (else `$XDG_RUNTIME_DIR`, else `/tmp`), in a `0700` directory per uid and
   per store path. `install` and `rollback` take that lock too, so they need the directory writable,
   not only the shim. A path that is not a `0700` directory owned by the service uid — a symlink or
   a squatted path — fails closed, never redirects the socket. With the `/tmp` fallback another

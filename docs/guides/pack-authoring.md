@@ -22,7 +22,7 @@ my-pack/
 `manifest.json` is the only required file. Every other file is an entry payload and must be
 reachable from the manifest's `path`. Paths are relative to the pack directory. There is **no
 pack-build verb**: you write the manifest by hand, or with whatever script you prefer, then run
-`graph-rag install <store-dir> <pack-dir>`.
+`ontograph install <store-dir> <pack-dir>`.
 
 ## Manifest fields
 
@@ -125,7 +125,7 @@ path: a remote-looking IRI is refused or mapped, never fetched.
 3. Write `manifest.json` with the top-level `pack`, `packVersion` and `entries`. Then install:
 
    ```sh
-   graph-rag install /tmp/my-store /path/to/my-pack
+   ontograph install /tmp/my-store /path/to/my-pack
    ```
 
    The service reads `manifest.json` and reports the SHA-256 of those exact manifest bytes as
@@ -137,7 +137,7 @@ path: a remote-looking IRI is refused or mapped, never fetched.
    refusals. Then start the server on the store and sanity-check it:
 
    ```text
-   server/discover  -> _meta["graph-rag/manifest"].pack.digest equals the install report digest
+   server/discover  -> _meta["ontograph/manifest"].pack.digest equals the install report digest
    describe <one class or predicate IRI> -> status "ok" and a citation carrying that digest
    query "SELECT ..."                    -> status "ok"; terms are declared for strict mode
    ```

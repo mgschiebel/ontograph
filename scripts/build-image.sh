@@ -13,18 +13,18 @@ if [[ -z "$engine" ]]; then
 fi
 [[ -n "$engine" ]] || { echo "no podman or docker on PATH" >&2; exit 1; }
 
-image="${IMAGE:-graph-rag:local}"
+image="${IMAGE:-ontograph:local}"
 version="${VERSION:-$(git describe --always --dirty 2>/dev/null || echo dev)}"
 target="x86_64-unknown-linux-musl"
-bin="target/$target/release/graph-rag"
+bin="target/$target/release/ontograph"
 
 # The size/purity gate: static, stripped, <= T1 8 MiB, no C/C++ build crate.
-scripts/check-static-musl.sh graph-rag
+scripts/check-static-musl.sh ontograph
 
 context="target/image"
 rm -rf "$context"
 mkdir -p "$context"
-cp "$bin" "$context/graph-rag"
+cp "$bin" "$context/ontograph"
 
 "$engine" build --build-arg "VERSION=$version" -t "$image" -f Containerfile "$context"
 

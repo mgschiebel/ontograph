@@ -1,9 +1,9 @@
-# Operating graph-rag
+# Operating ontograph
 
 For the person who installs, upgrades, rolls back and troubleshoots an installation. Audience is
 the operator, not the pack author ([guides](../guides/pack-authoring.md)) or the client author
-([reference](../reference/README.md)). Sources: `crates/graph-rag/src/install.rs`,
-`src/bin/graph-rag.rs`, `src/discover.rs`, `src/http.rs`, `src/transport.rs`,
+([reference](../reference/README.md)). Sources: `crates/ontograph/src/install.rs`,
+`src/bin/ontograph.rs`, `src/discover.rs`, `src/http.rs`, `src/transport.rs`,
 `src/response.rs`; spec §§2.2, 3.5, 4; ADR-0002. Commands and outputs quoted here are the recorded
 run in [transcript.txt](transcript.txt).
 
@@ -21,7 +21,7 @@ store.previous         previous snapshot, kept by the last replacement install
 store.installing-<pid> staging directory, only while an install is running
 store.rollback-<pid>   discarded directory, only while a rollback is running
 
-$GRAPH_RAG_RUNTIME_DIR/graph-rag-<uid>/<hash>/   (0700; $XDG_RUNTIME_DIR or /tmp if unset;
+$ONTOGRAPH_RUNTIME_DIR/ontograph-<uid>/<hash>/   (0700; $XDG_RUNTIME_DIR or /tmp if unset;
                                                  removed when nothing is bound, re-created on start)
   coordinator.lock     start lock for this store (0600), keyed by the store path
   coordinator.sock     the store's coordinator socket (0600)
@@ -41,12 +41,12 @@ released lock notices the file was replaced and takes the new one, so the lock n
 The service never fetches anything at query time. Pack payloads were pinned, verified and loaded
 offline at install; the graph is the artefact after that.
 
-A second server on the same store does not fail for the stdio transport: `graph-rag <store-dir>`
+A second server on the same store does not fail for the stdio transport: `ontograph <store-dir>`
 is a shim that joins the store's one coordinator, starting it lazily if needed. A direct
 `--http` listener still fails on the redb lock while a coordinator owns the store:
 
 ```text
-graph-rag: store backend error: Database already open. Cannot acquire lock.
+ontograph: store backend error: Database already open. Cannot acquire lock.
 ```
 
 Install and rollback stop the coordinator before swapping the store directory, and hold the
@@ -57,7 +57,7 @@ coordinator idles out after its last client and removes its socket.
 ## Install and verify
 
 ```sh
-graph-rag install <store-dir> <pack-dir> [--policy fail|warn|quarantine]
+ontograph install <store-dir> <pack-dir> [--policy fail|warn|quarantine]
 ```
 
 The optional `--policy` selects the installation's violation policy (default `fail`):
@@ -93,7 +93,7 @@ Report fields:
 | `manifest.accepted_unverified` | Metadata accepted without verification, `[{entry, field, reason}]`: an absent field, an unknown licence id, or an undocumented role. Not an install failure. |
 
 **Confirm the identity** the client will see. Start the server and compare `server/discover`'s
-`_meta["graph-rag/manifest"].pack` with the report: the digest must be equal. At runtime the
+`_meta["ontograph/manifest"].pack` with the report: the digest must be equal. At runtime the
 digest comes from the pack binding in the graph, and `id`/`version` from `pack.json`; a
 disagreement publishes the reserved values `id: "mismatch"`, `version: "mismatch"`,
 `digest: "sha256:mismatch"`. A store with no binding publishes `unconfigured`. Those are state
@@ -124,14 +124,14 @@ the new staging directory into place. The old `.previous` is deleted first, so *
 back** is kept.
 
 ```sh
-graph-rag rollback <store-dir>
+ontograph rollback <store-dir>
 ```
 
 Rollback renames the live store aside, renames `.previous` into place, then deletes the newer
 snapshot. It is **one-way**: the pack you rolled back from is gone, and a second rollback fails:
 
 ```text
-graph-rag: no previous snapshot at /tmp/graph-rag-operator/store.previous
+ontograph: no previous snapshot at /tmp/ontograph-operator/store.previous
 exit=1
 ```
 
@@ -164,7 +164,7 @@ A rollback succeeds silently (no stdout, exit 0). It restores the whole director
   lock.
 - **Install/rollback find the coordinator through the store**, not only through the environment:
   the daemon writes its socket path to `store/coordinator.runtime`, so a different
-  `GRAPH_RAG_RUNTIME_DIR` on the install side still stops the live owner.
+  `ONTOGRAPH_RUNTIME_DIR` on the install side still stops the live owner.
 - **A killed install leaves `<store-dir>.installing-<pid>`.** The live store is untouched. Delete
   the directory once no install is running; the pid in the name may have been reused.
 
@@ -180,13 +180,13 @@ and run instructions, including the `/data/store` mount rule and the loopback-HT
 ## Configuration
 
 ```text
-graph-rag <store-dir>                          # stdio server, the harness case
-graph-rag <store-dir> --http 127.0.0.1:<port>  # Streamable HTTP on /mcp
-graph-rag install <store-dir> <pack-dir>
-graph-rag rollback <store-dir>
+ontograph <store-dir>                          # stdio server, the harness case
+ontograph <store-dir> --http 127.0.0.1:<port>  # Streamable HTTP on /mcp
+ontograph install <store-dir> <pack-dir>
+ontograph rollback <store-dir>
 ```
 
-- **Store directory** is the installation unit. `graph-rag <store-dir>` opens it and **creates it
+- **Store directory** is the installation unit. `ontograph <store-dir>` opens it and **creates it
   if missing**; a typo path silently yields an empty, unconfigured store rather than an error.
   Always install first, or check for `unconfigured` in `discover`.
 - **HTTP is loopback only.** `--http` rejects any non-loopback address
@@ -296,7 +296,7 @@ arguments in [tools](../reference/tools.md).
 | A query row that used to exist is gone | Its assertion was retracted. | Current view excludes it; `trace` still marks the retracted edge. |
 | `-32601` for `initialize` | No handshake in this revision. | Send `server/discover` first; configure the harness accordingly. |
 | `coordinator exited before the handshake` | The coordinator died as this shim joined it, for example a concurrent install stopped it. | Start a new shim; nothing is replayed. |
-| `runtime directory … is not a directory` / `is not owned by uid` | A squatted, symlinked or foreign-owned runtime path, usually under `/tmp`. | Remove the path or set `GRAPH_RAG_RUNTIME_DIR` to a directory you own (`0700`). |
+| `runtime directory … is not a directory` / `is not owned by uid` | A squatted, symlinked or foreign-owned runtime path, usually under `/tmp`. | Remove the path or set `ONTOGRAPH_RUNTIME_DIR` to a directory you own (`0700`). |
 | `-32001` from the shim | The store's coordinator was at its connection or request cap. | Reopen the session; the cap sheds a connection, it does not lose data. |
 | `.installing-<pid>` directory left behind | An install was killed. | Remove it once no install is running. |
 | `transform` is listed but refuses | Writes are disabled in this build; `discover` reports `capabilities.transform: false`. | Do not plan writes on this release. |
@@ -308,7 +308,7 @@ temp store: install, idempotent reinstall, second pack, discover/query, rollback
 unconfigured store, same-digest refusal, corrupt pack, loopback enforcement, HTTP 200/405, the
 store lock, and usage exits. It is a scripted shell run, not a third-party harness run.
 
-Behaviour beyond the transcript is pinned by tests: `crates/graph-rag/tests/install.rs` (install,
+Behaviour beyond the transcript is pinned by tests: `crates/ontograph/tests/install.rs` (install,
 idempotence, refusal, rollback, failure intactness), `discover.rs` and `disclosure.rs` (discover
 fields and states), `http_transport.rs` (listener answers), `stdio_transport.rs` (EOF and framing),
 `docs_contract.rs` (served tools, statuses and vocabulary), and `page_scope.rs` (caps and paging).

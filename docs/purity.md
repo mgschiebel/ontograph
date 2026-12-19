@@ -1,7 +1,7 @@
 # Purity and size record — foundation slice (#36)
 
 This record covers the store artifact built by this ticket: the vendored Oxigraph 0.5.14 fork
-with its redb 5.0.1 backend (ADR-0001), linked into the deliverable `graph-rag` binary. It is the
+with its redb 5.0.1 backend (ADR-0001), linked into the deliverable `ontograph` binary. It is the
 record required by acceptance criterion 2 of #36 and by the purity axis in service spec §6.1.
 
 ## Result
@@ -11,13 +11,13 @@ record required by acceptance criterion 2 of #36 and by the purity axis in servi
 | Purity tier | **pure Rust (tier 1)**: no C/C++ source compiled, no `cc`/`bindgen`/`cmake`/`-sys` build crate | `Cargo.lock` and `cargo tree -e normal,build` have no such package; poisoned-toolchain build below |
 | T1 size boundary | **≤ 8 MiB (T1)** | 4,445,096 bytes = **4.24 MiB**; 3,943,512 bytes = 3.76 MiB headroom |
 | Binary shape | static, stripped | `file`: `ELF 64-bit LSB pie executable … static-pie linked … stripped` |
-| Binary digest | `sha256:28fb40d1a2216f010f6a77300b9c8e5fa9626b941d08a326b0de9f376b86a1fe` | `sha256sum` on the current artefact (commit `6b733b5`) |
+| Binary digest | `sha256:19f68042070b1eeac89a741369248c5cf55b5bcc71f20a986cf471515ec28436` | `sha256sum` on the current artefact (0.1.0 tree, 2026-12-19) |
 | TLS provider | **none linked** | `Cargo.lock` has no `rustls`, `ring` or OpenSSL package. HTTP is plaintext and loopback-only. When TLS lands it must record `ring` (last tier) or a pure-Rust provider here. |
-| OCI image | built and smoke-tested from this binary at `6b733b5` (`FROM scratch`) | `scripts/build-image.sh`, `scripts/smoke-image.sh`; see [operator/image.md](operator/image.md) |
+| OCI image | built and smoke-tested from this binary on the 0.1.0 tree (`FROM scratch`) | `scripts/build-image.sh`, `scripts/smoke-image.sh`; see [operator/image.md](operator/image.md) |
 
 **Measurement method.** `scripts/check-static-musl.sh` runs
 `cargo build --release --bins --target x86_64-unknown-linux-musl --locked`, then `file -b` on
-`target/x86_64-unknown-linux-musl/release/graph-rag` and `stat -c %s` on the same file. The size
+`target/x86_64-unknown-linux-musl/release/ontograph` and `stat -c %s` on the same file. The size
 above is the `stat` byte count. The profile is `lto = "fat"`, `codegen-units = 1`, `strip = true`,
 `panic = "abort"`.
 

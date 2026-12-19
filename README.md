@@ -1,6 +1,6 @@
-# graph-rag
+# Ontograph
 
-graph-rag is a local MCP service that owns an RDF graph and answers agent queries from it with
+Ontograph is a local MCP service that owns an RDF graph and answers agent queries from it with
 citations. It loads a digest-pinned ontology pack, serves six tools over newline-delimited
 JSON-RPC on stdio, and discloses the pack, counts and policies in `server/discover`.
 
@@ -9,14 +9,14 @@ JSON-RPC on stdio, and discloses the pack, counts and policies in `server/discov
 Run everything from the repository root. The store is a directory; `/tmp` is disposable.
 
 ```sh
-cargo build --offline --bin graph-rag
+cargo build --offline --bin ontograph
 ```
 
 ### 1. Install the example pack
 
 ```sh
-rm -rf /tmp/graph-rag-quickstart
-./target/debug/graph-rag install /tmp/graph-rag-quickstart docs/examples/minimal-pack
+rm -rf /tmp/ontograph-quickstart
+./target/debug/ontograph install /tmp/ontograph-quickstart docs/examples/minimal-pack
 ```
 
 Expected stdout — one JSON report (one line on the wire, wrapped here):
@@ -37,7 +37,7 @@ JSON object per line; it replies one line per request, in order. This block is t
 walkthrough after install:
 
 ```sh
-./target/debug/graph-rag /tmp/graph-rag-quickstart <<'EOF'
+./target/debug/ontograph /tmp/ontograph-quickstart <<'EOF'
 {"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"query","arguments":{"sparql":"SELECT ?class ?kind WHERE { ?class a ?kind . FILTER (?kind = <http://www.w3.org/2002/07/owl#Class> || ?kind = <http://www.w3.org/2000/01/rdf-schema#Class>) } LIMIT 100"}}}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"describe","arguments":{"iri":"https://example.org/minimal-pack#Component"}}}
@@ -59,7 +59,7 @@ holds the exact wire frames.
   "ttlMs": 60000,
   "cacheScope": "public",
   "resultType": "complete",
-  "_meta": {"graph-rag/manifest": {
+  "_meta": {"ontograph/manifest": {
     "pack": {"id": "graph-rag-minimal-pack", "version": "1", "digest": "sha256:90a6aa73b11b2ccc889f752851ab4d2a5902a86638e6ef53a2b5a019e24a3df1"},
     "counts": {"classes": 6, "properties": 14, "nodes": 26, "edges": 27},
     "policies": {"mode": "strict", "writes": "disabled", "undeclared_terms": "refused"},
@@ -176,7 +176,7 @@ genuine fault stays a JSON-RPC error frame. No third-party harness was tested.
 
 ## Licence
 
-graph-rag is licensed under the **GNU Affero General Public License v3.0 only** (`AGPL-3.0-only`);
+ontograph is licensed under the **GNU Affero General Public License v3.0 only** (`AGPL-3.0-only`);
 the full text is [`LICENSE`](LICENSE). Anyone who runs a modified copy as a network service must
 offer that copy's source under the same licence.
 

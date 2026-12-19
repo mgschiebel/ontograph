@@ -1,4 +1,4 @@
-# graph-rag
+# ontograph
 
 An ontology MCP service through which agents query a traceable RDF graph. This glossary fixes the
 vocabulary the decisions use. Terms enter it only when a ticket settles them.

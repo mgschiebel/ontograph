@@ -272,6 +272,7 @@ fn the_harness_runs_without_the_production_loader_or_a_network() {
     for forbidden in [
         "graph-rag",
         "graph_rag",
+        "ontograph",
         "reqwest",
         "hyper",
         "ureq",
