@@ -23,7 +23,7 @@ Owner decision, 2026-12-19. `graph-rag` was the internal working name; the publi
 ## Consequences
 
 - The v0.1.0 tag moved onto the rename commit; nothing had been published, so no consumer breaks.
-- The GitHub repository name is unchanged by this ADR; renaming it is a hosting action, not a code
-  change.
+- The GitHub repository was renamed `mgschiebel/graph-rag` to `mgschiebel/ontograph` on 2026-12-19;
+  GitHub redirects the old URLs, and research-doc links to old issue URLs still resolve.
 - The name describes the category (an ontology graph service); the product's character comes from
   how agents use it, not from the name.
