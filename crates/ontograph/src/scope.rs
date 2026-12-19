@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Attach sets: a client's per-call graph scope (service spec §10.3, ticket #86).
 //!
 //! A workspace is client-side, so the service only sees graph names: a read names the bounded

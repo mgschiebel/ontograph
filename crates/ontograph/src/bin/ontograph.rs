@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Deliverable binary (ticket #36/#39/#51/#64): opens the store at the given path and serves
 //! newline-delimited JSON-RPC over stdio (service spec §3.1/§3.5), or Streamable HTTP when the
 //! operator passes `--http <address>`. `install` builds a fresh store and swaps it into place;

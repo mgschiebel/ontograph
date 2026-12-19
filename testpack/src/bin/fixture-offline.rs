@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Runs the fixture load with the network removed. The parent test executes it
 //! inside `unshare -r -n`; reaching the network here invalidates the check.
 

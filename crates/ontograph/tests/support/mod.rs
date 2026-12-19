@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Helpers for the pack-loader tests (#41): build throwaway packs with real
 //! digests and sizes so the loader sees the same manifest shape as #29.
 //!

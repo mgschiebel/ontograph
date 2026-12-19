@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #61 red tests: validity intervals and retraction (service spec §2.3, §3.3, §4; ADR-0003,
 //! ADR-0005).
 //!

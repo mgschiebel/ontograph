@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Michael Schiebel
+# SPDX-License-Identifier: AGPL-3.0-only
 # The release image: a static-musl binary and nothing else (ticket #63).
 # There is no base image and no userland; the runtime rootfs is /ontograph.
 FROM scratch

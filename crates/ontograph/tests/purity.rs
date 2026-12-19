@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Build/purity guards (ticket #36, acceptance criteria 1–2; ADR-0001).
 //!
 //! These read build artefacts rather than exercising service code:

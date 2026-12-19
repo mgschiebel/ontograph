@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `transform` tool (ticket #53): the opt-in write over the #43 primitive.
 //!
 //! What these tests lock down, and nothing more:

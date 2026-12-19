@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `as_of`: a pinned read (service spec §4.2, ticket #55).
 //!
 //! A pin is a commit version. A version pins the whole dataset, so an attach-set read at N sees

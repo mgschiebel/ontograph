@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `server/discover` result (service spec §3.1, ticket #40).
 //!
 //! Every MUST field is populated by the server itself, because the client SDK silently defaults

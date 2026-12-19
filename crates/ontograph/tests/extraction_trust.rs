@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `extractionTrust` (ticket #62; service spec §2.3, §3.3, §4; ADR-0005, ADR-0004).
 //!
 //! What these tests lock down, and nothing more:

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Approval assertion (ticket #60; service spec §2.3, §3.2 `transform`, §3.5, §4.1, §8 item 9;
 //! ADR-0005; ADR-0003).
 //!

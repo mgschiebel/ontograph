@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The documented minimal pack is a contract: it must install through the shipped binary, report
 //! the digest of its own manifest bytes, and answer a strict-mode query over `tools/call`.
 //!

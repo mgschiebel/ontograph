@@ -1,4 +1,6 @@
 #![cfg(target_os = "linux")]
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! #85: per-store coordinator and stdio shim (service spec §10.2, ADR-0006).
 //!

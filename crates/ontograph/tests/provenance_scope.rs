@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #87: provenance reads are scoped by `dcterms:isPartOf` (service spec §10.4).
 //!
 //! One `urn:graph:provenance` store holds every graph's activity; an attach-scoped read returns

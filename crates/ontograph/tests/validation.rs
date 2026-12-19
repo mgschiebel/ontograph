@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #44 red tests: the SHACL 1.1 Core subset (service spec §4.4).
 //!
 //! Pure validation, no store: `validate(shapes, data)` returns `Unvalidated` when no shapes were

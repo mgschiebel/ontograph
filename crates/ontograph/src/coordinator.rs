@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Per-store coordinator and stdio shim (service spec §10.2, ADR-0006, ticket #85).
 //!
 //! `ontograph <store-dir>` is a shim: it connects to the store's coordinator, starting one under

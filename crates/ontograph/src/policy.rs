@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Policy-hook contract (service spec §4.1/§4.4): shapes and declarations are checked before a
 //! transform commits. The effective violation policy decides whether the batch is rejected
 //! (`fail`), committed with records (`warn`) or diverted to `urn:graph:quarantine`.

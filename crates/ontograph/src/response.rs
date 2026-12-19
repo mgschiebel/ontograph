@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Response contract (service spec §3.3). Every tool result carries status, facts, citations,
 //! path/explanation, ontology terms and completeness; partial results are always marked.
 

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `describe` over a loaded pack (#47, service spec §3.2–3.3, ADR-0004).
 //!
 //! The deep view the compact discover manifest deliberately omits: one class or predicate's

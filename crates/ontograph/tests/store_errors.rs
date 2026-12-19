@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Typed store errors on the durable backend (ticket #38, service spec §4.2): callers match
 //! `StoreError` variants, never error text. Covers stale CAS, duplicate transform id and a real
 //! backend failure — each rejected request must leave the head and the quads untouched.

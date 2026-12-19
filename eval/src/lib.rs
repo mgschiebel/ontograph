@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Contract for the #45 deterministic evaluation harness.
 //!
 //! The harness is a scripted MCP client: it sends `server/discover` once, then

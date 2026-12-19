@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Smoke-binary test (ticket #36, acceptance criterion 5): the binary must open a temp redb,
 //! commit one quad, reopen and read it back, and exit 0 only when that read-back succeeds.
 

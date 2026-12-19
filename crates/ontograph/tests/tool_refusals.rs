@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Refusal behaviour of `query` through `tools/call` (ticket #70 review findings; service spec
 //! §3.2 line 196, §3.3 envelope, §3.4 refusal with narrowing hint).
 //!

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Streamable HTTP transport contract (ticket #51, service spec §3.1/§3.3/§3.5, #15).
 //!
 //! What these tests lock down, and nothing more:

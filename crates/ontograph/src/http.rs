@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Streamable HTTP transport (service spec §3.1/§3.5, ticket #51, research #15).
 //!
 //! One `POST /mcp` endpoint, one self-contained JSON-RPC frame per request, answered as one

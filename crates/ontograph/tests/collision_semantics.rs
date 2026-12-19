@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #88: fact-level collision semantics from spec §10.3 (decided in #34/#78).
 //!
 //! - an identical quad is one row **within one graph**;

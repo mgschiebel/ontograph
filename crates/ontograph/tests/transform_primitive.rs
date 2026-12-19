@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Transform primitive (ticket #43): atomic, versioned, idempotent writes.
 //!
 //! These tests pin the seam. The implementation is expected at `ontograph::transform`:

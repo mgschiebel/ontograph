@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Shared tool-result envelope tests (ticket #42, service spec §3.3).
 //!
 //! Extends the T1 shape assertions in `contracts.rs` rather than repeating them: this file

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #57 red tests: deterministic ranking of `query` rows (service spec §3.3, §3.2 `query` row).
 //!
 //! What these tests lock down, and nothing more:

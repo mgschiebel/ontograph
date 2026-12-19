@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #55: `as_of` — the bounded query over a pinned commit snapshot (service spec §4.2).
 //!
 //! A version pins the whole dataset (all graphs at N), so commit N+1 is invisible; validity is

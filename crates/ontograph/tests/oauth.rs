@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! OAuth 2.1 resource-server contract (ticket #52; service spec §3.5, #17).
 //!
 //! What these tests lock down, and nothing more:

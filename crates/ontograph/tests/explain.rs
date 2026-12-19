@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #59 red tests: `explain` returns cited provenance for a node, an assertion or a path
 //! (service spec §2.3 assertion model, §3.2 `explain` row, §3.3 envelope/citations/no uncited
 //! summary, §5; ADR-0003 assertion identity, ADR-0004 pack-data citations, ADR-0005 service

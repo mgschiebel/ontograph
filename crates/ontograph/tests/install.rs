@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #64 red tests: the first-run install path (service spec §2.2, §3.5, §6.2; ADR-0002, ADR-0005).
 //!
 //! The shipped binary cannot load a pack today: `src/install.rs` only exposes `install_report()`

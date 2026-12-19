@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #73: a current per-quad assertion cites before the graph-level pack binding (ADR-0004).
 //!
 //! `query::citation_for` used to require a pack binding before it would consider a current

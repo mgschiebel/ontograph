@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Smoke binary (ticket #36, acceptance criterion 5).
 //!
 //! Contract: `smoke <dir>` opens (or creates) a redb store in `<dir>`, commits one quad, reopens

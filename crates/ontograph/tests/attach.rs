@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #86: attach sets — a per-call `graphs` scope on every read (service spec §10.3).
 //!
 //! A workspace is client-side, so the service only sees graph names. Omitted `graphs` means

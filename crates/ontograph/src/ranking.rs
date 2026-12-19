@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Deterministic row ranking (service spec §3.3): validity, then recency, then specificity.
 //!
 //! Specificity is the owner's settled definition: a fact whose class or predicate sits deeper in

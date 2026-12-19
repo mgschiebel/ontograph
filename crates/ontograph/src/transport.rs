@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Stdio JSON-RPC transport (service spec §3.1/§3.5, ticket #39).
 //!
 //! One JSON-RPC 2.0 value per LF-terminated line, in both directions. There is no `initialize`

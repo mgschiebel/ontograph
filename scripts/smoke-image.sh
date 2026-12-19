@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Michael Schiebel
+# SPDX-License-Identifier: AGPL-3.0-only
 # Smoke the release image (ticket #63): stdio, loopback HTTP, and no runtime userland.
 # Usage: scripts/smoke-image.sh [image]   (default: ontograph:local)
 set -euo pipefail

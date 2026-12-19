@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Documentation-as-contract tests (ticket #80).
 //!
 //! The reference pages in `docs/reference/` are part of the product contract. These tests read

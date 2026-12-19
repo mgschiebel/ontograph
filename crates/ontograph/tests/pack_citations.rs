@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #69 red tests: pack-data citations from the graph binding (ADR-0004).
 //!
 //! Contract under test: a row loaded from a pack cites its graph binding when no current

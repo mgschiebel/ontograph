@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Contract tests for the response, tool-handler and policy-hook seams
 //! (ticket #36, acceptance criterion 4; rules from service spec §3.3 and §4.1).
 

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Query helpers shared by the fixture tests.
 
 use fixture_pack_check::{

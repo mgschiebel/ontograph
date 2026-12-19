@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Bounded, read-only SPARQL (#46, service spec §3.2–3.3).
 //!
 //! `parse` accepts only the named subset and refuses `SERVICE`, SPARQL Update and federation

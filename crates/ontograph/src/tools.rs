@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Tool-handler contract and dispatch table. The eight MCP tools (service spec §3.2) each
 //! implement [`ToolHandler`]; the `query`, `describe` and `trace` adapters are registered here so
 //! a transport can answer `tools/call` without knowing about any of those modules (ticket #70).

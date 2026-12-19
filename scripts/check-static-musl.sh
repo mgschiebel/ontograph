@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Michael Schiebel
+# SPDX-License-Identifier: AGPL-3.0-only
 # Acceptance criterion 1 (ticket #36): one stripped static-musl binary at or under the T1
 # ≤8 MiB boundary. The `smoke` acceptance fixture is not counted as the deliverable.
 # Optional argument: deliverable binary name.

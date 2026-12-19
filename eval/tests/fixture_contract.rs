@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #45 red tests for the versioned evaluation fixture and the harness's
 //! independence from the production server and pack loader.
 //!

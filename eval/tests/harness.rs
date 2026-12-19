@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #45 red tests: the scripted MCP client, the gold-path/citation scorer, the
 //! T3 call-failure rule, call counts/latency, and discordant-win reporting.
 //!

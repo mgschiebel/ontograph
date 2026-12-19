@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Size discipline (service spec §3.3–§3.4, ticket #48): a declared page cap with an envelope
 //! reserve, an explicit server-minted state handle plus opaque cursor that expires at the
 //! configured TTL, and refusal instead of truncation.

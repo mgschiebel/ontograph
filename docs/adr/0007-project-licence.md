@@ -7,7 +7,10 @@ the image label.
 
 1. **The deliverable is AGPL-3.0-only.** `LICENSE` carries the verbatim GNU Affero General Public
    License v3; `Cargo.toml` declares the SPDX id `AGPL-3.0-only`; the OCI label says the same.
-   Version 3 only, not "or later" — the SPDX id is a one-word edit if that changes.
+   Version 3 only, not "or later" — the SPDX id is a one-word edit if that changes. Every
+   first-party Rust and shell file and the `Containerfile` carry a
+   `SPDX-License-Identifier: AGPL-3.0-only` header with the copyright line; vendored code keeps
+   its upstream notices instead.
 2. **Vendored and dependency code keeps its own licence.** `vendor/oxigraph/` is a modified
    Oxigraph 0.5.14 fork under MIT OR Apache-2.0 and is redistributed under those terms with its
    attribution in `NOTICE`; the AGPL does not relicense it. Every other crate keeps the licence in

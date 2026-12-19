@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #48 red tests: size discipline — page cap, explicit handle + cursor, refusal, partial
 //! marking (service spec §3.3–§3.4).
 //!

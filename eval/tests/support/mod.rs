@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Fixture-backed fake MCP server and inline fixture builders for the #45 tests.
 
 #![allow(dead_code)]

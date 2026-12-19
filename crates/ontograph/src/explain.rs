@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `explain` (#59, service spec §2.3/§3.2/§3.3/§5; ADR-0003/ADR-0004/ADR-0005).
 //!
 //! Provenance for a node, an assertion or a path: the PROV-O derivation that generated a

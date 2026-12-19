@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Validated offline pack loader (#41, service spec §2.2/§4.4).
 //!
 //! Pipeline: manifest -> path safety (lexical and canonicalised) -> media-type taxonomy ->

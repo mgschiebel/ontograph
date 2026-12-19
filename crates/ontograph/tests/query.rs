@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #46 red tests: `query` over the bounded, read-only SPARQL subset (service spec §3.2–3.3).
 //!
 //! What these tests lock down, and nothing more:

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `tools/call` dispatch (ticket #70, service spec §3.1–§3.3/§3.5).
 //!
 //! What these tests lock down, and nothing more:

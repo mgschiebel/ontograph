@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Store contract (service spec §4.2): open, commit_version, commit_transform, snapshot.
 //!
 //! `MemoryStore` is our service-level, versioned test double: slices test against it without

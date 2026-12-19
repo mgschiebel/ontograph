@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! SHACL 1.1 Core subset (service spec §4.4, ticket #44).
 //!
 //! A pure, store-free validator: given the pack's shapes graph and a batch of data, it returns

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #56: durable whole-dataset history (service spec §4.2).
 //!
 //! The install is a pinnable commit like any transform: its load activity records the version of

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #41 red tests: the validated offline pack loader (service spec §2.2, §4.4).
 //!
 //! Contract under test: `ontograph::pack::load_pack(dir, &store)` runs

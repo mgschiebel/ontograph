@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #72 red tests: a page's citations are exactly the citations of the entries on that page.
 //!
 //! The defect this pins: `src/page.rs::page()` cloned the whole result's `citations` (and `path`)

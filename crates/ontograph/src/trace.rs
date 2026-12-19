@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `trace` in both directions (#58, service spec §3.2/§3.3/§5; ADR-0003/ADR-0004).
 //!
 //! A path walked outward from an entity (`from`) or inward into it (`to`) over the declared

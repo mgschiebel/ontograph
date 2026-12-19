@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The standard MCP tool-result carrier on `tools/call` (ticket #84; service spec §3.3, #15).
 //!
 //! Owner decision: a `tools/call` result carries MCP's standard `content` +

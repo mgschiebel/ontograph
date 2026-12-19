@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Transform primitive (ticket #43): atomic, versioned, idempotent writes.
 //!
 //! One `commit_transform` carries the data quads and the provenance record. Assertion identity is

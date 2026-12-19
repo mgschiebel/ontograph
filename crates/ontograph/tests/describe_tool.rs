@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #47 red tests: `describe` over a loaded pack (service spec §3.2–3.3, ADR-0004).
 //!
 //! No `describe` seam exists yet, so these tests pin the smallest public API the ticket

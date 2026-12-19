@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Store contract tests (service spec §4.2; tickets #36, #38): one foundation suite, run unchanged
 //! against the in-memory test double and the durable redb backend, plus the pinned-snapshot rule
 //! ("a reader pinned at version N cannot observe commit N+1").

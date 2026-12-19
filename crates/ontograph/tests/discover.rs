@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `server/discover` result tests (ticket #40; rules from service spec §3.1 and the #15 spike).
 //!
 //! The contract under test is the typed discover payload, not its JSON-RPC framing (ticket #39).

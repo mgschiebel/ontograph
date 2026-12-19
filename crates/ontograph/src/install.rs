@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! First-run install, rollback and the machine-readable install report (service spec §2.2, §3.5,
 //! §6.2; tickets #64/#50; ADR-0002, ADR-0005).
 //!

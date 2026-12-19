@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #58 red tests: `trace` in both directions over the reference fixture, reporting stale and
 //! retracted edges honestly (service spec §3.2, §3.3, §5; ADR-0003; ADR-0004).
 //!

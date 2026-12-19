@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! OAuth 2.1 resource-server posture (service spec §3.5, ticket #52).
 //!
 //! The remote Streamable HTTP surface is a resource server: it advertises RFC 9728

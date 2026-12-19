@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Contract for the #37 test pack: a digest-pinned pack manifest plus a
 //! synthetic graph, loadable into an in-memory store without the production
 //! loader and without a network.

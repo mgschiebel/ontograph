@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Michael Schiebel
+// SPDX-License-Identifier: AGPL-3.0-only
 //! #50 red tests: honest disclosure of validation and policy in the install report and
 //! `server/discover` (service spec §3.1, §4.4).
 //!

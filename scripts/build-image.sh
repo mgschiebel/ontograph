@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Michael Schiebel
+# SPDX-License-Identifier: AGPL-3.0-only
 # Build the release OCI image (ticket #63): static-musl binary, FROM scratch, no userland.
 # The build context is target/image, which contains only the binary — never the repository.
 # Optional env: CONTAINER_ENGINE (podman|docker), IMAGE (tag), VERSION (label).
