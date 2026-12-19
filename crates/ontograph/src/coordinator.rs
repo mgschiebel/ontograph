@@ -341,11 +341,23 @@ fn proxy(
     let mut line = String::new();
     loop {
         line.clear();
-        if reader.read_line(&mut line)? == 0 {
-            break;
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                stdout.write_all(line.as_bytes())?;
+                stdout.flush()?;
+            }
+            // The harness closed stdin: the daemon's reset is the expected consequence.
+            Err(_) if client_closed.load(Ordering::SeqCst) => break,
+            // A reset, not an EOF, is how a killed daemon usually looks to the shim (ADR-0006:
+            // the shim exits non-zero with a diagnostic, never a raw io error).
+            Err(error) => {
+                return Err(format!(
+                    "coordinator exited; the session is over and will not be replayed ({error})"
+                )
+                .into())
+            }
         }
-        stdout.write_all(line.as_bytes())?;
-        stdout.flush()?;
     }
     if client_closed.load(Ordering::SeqCst) {
         // The harness closed stdin; the daemon's EOF is the expected consequence.
