@@ -32,7 +32,7 @@ TLS purity is recorded in the table above: no provider is linked today.
 A clean build with the C and C++ compiler variables poisoned:
 
 ```text
-CXX=/bin/false CC=/bin/false CARGO_TARGET_DIR=/tmp/opencode/t36-purity-target \
+CXX=/bin/false CC=/bin/false CARGO_TARGET_DIR=/tmp/t36-purity-target \
   cargo build --release --bins --target x86_64-unknown-linux-musl --locked -v
 ```
 

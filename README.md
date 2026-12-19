@@ -9,7 +9,7 @@ JSON-RPC on stdio, and discloses the pack, counts and policies in `server/discov
 Run everything from the repository root. The store is a directory; `/tmp` is disposable.
 
 ```sh
-cargo build --offline --bin ontograph
+cargo build --locked --bin ontograph
 ```
 
 ### 1. Install the example pack

@@ -38,8 +38,10 @@ limit=$((8 * 1024 * 1024))
 [[ "$bytes" -le "$limit" ]] || { echo "over T1: $bytes bytes > $limit" >&2; exit 1; }
 
 # Criterion 2 guard at the build graph level: no C/C++-compiling or bindgen build crate.
-cargo tree -e normal,build --target "$target" --locked > /tmp/opencode/t36-cargo-tree.txt
-if grep -Eq '(^| )(cc|bindgen|cmake|pkg-config) v[0-9]| -sys v[0-9]' /tmp/opencode/t36-cargo-tree.txt; then
+tree_file=$(mktemp "${TMPDIR:-/tmp}/ontograph-cargo-tree.XXXXXX")
+trap 'rm -f "$tree_file"' EXIT
+cargo tree -e normal,build --target "$target" --locked > "$tree_file"
+if grep -Eq '(^| )(cc|bindgen|cmake|pkg-config) v[0-9]| -sys v[0-9]' "$tree_file"; then
     echo "C/C++ build crate in the dependency graph" >&2
     exit 1
 fi

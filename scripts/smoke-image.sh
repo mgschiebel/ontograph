@@ -14,7 +14,7 @@ if [[ -z "$engine" ]]; then
 fi
 [[ -n "$engine" ]] || { echo "no podman or docker on PATH" >&2; exit 1; }
 image="${1:-ontograph:local}"
-root=$(mktemp -d /tmp/opencode/ontograph-image-XXXXXX)
+root=$(mktemp -d "${TMPDIR:-/tmp}/ontograph-image.XXXXXX")
 mkdir -p "$root/data"
 trap 'rm -rf "$root"' EXIT
 

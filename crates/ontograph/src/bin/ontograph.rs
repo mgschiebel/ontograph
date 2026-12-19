@@ -15,7 +15,9 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: ontograph <store-dir> [--http 127.0.0.1:<port>]\n       \
                      ontograph install <store-dir> <pack-dir> [--policy fail|warn|quarantine]\n       \
-                     ontograph rollback <store-dir>";
+                     ontograph rollback <store-dir>\n       \
+                     ontograph --version | --help";
+const VERSION: &str = concat!("ontograph ", env!("CARGO_PKG_VERSION"));
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -23,6 +25,14 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    if first == "--version" || first == "-V" {
+        println!("{VERSION}");
+        return ExitCode::SUCCESS;
+    }
+    if first == "--help" || first == "-h" {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     match first.to_str() {
         Some("install") => {
             let (Some(store), Some(pack)) = (args.next(), args.next()) else {
@@ -83,6 +93,10 @@ fn main() -> ExitCode {
             finish(install::rollback(Path::new(&store)))
         }
         _ => {
+            if first.to_string_lossy().starts_with('-') {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
             let mut address = None;
             while let Some(argument) = args.next() {
                 match argument.to_str() {
