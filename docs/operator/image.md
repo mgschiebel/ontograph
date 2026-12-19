@@ -33,7 +33,7 @@ the local container runtime):
 | Artefact | Size | Notes |
 |---|---|---|
 | Binary | 4,445,096 bytes (4.24 MiB) | static-pie, stripped; 3.76 MiB under T1 |
-| Image | 4,449,770 bytes (4.24 MiB) | one layer, `FROM scratch` |
+| Image | 4,449,758 bytes (4.24 MiB) | one layer, `FROM scratch` |
 | Binary digest | `sha256:3578b31d95a4aa856fa403dd994ceff8402f1f6769db8ae68db030dab2f7b988` | `sha256sum` |
 | TLS provider | **none linked** | no `rustls`, `ring` or OpenSSL in `Cargo.lock`; HTTP is plaintext and loopback-only. When TLS lands, record `ring` (last tier) or a pure-Rust provider here. |
 
