@@ -608,13 +608,13 @@ Size tiers: **T1 ≤8 MiB, T2 ≤16 MiB, T3 ≤32 MiB**, with waivers recorded a
 | Constraint | Settled position | Verdict | Residual risk |
 |---|---|---|---|
 | **Pure Rust** | Fork + redb compiles with no `cc`/`bindgen`/`-sys`/C object; only the musl linker | **PASS at T1** for the store (#27, ADR-0001) | TLS `rustls`/`ring` needs a musl-targeted C cross-compiler at build time; this is T3 purity and must be recorded, not hidden (#16) |
-| **Size** | Store artifact 4.86 MiB, 3.14 MiB inside T1 for TLS, MCP and pack loader; 8 MiB is now a tier boundary, not an absolute ceiling (ADR-0001) | **PASS / T1** for the store | Assembled service binary not yet measured; RocksDB 8.32 MiB is T2, not a hard fail under the tier method (#26, #27) |
+| **Size** | Store artifact 4.86 MiB; assembled service binary 4.24 MiB, 3.76 MiB inside T1 (`docs/purity.md`); 8 MiB is now a tier boundary, not an absolute ceiling (ADR-0001) | **PASS / T1** for store and assembled binary | RocksDB 8.32 MiB is T2, not a hard fail under the tier method (#26, #27); TLS and pack growth must stay inside the measured headroom |
 | **Performance** | Query p95 T1 (BGP 1.4×, path 2.4×, graph ~1×); install load 6.7–7.0× is T2 (ADR-0001) | **PASS: query T1, load T2** | Load is 150–157 ms vs 22.3 ms P0; revisit if bulk ingest stops being an install-time cost (#27, ADR-0001) |
 | **Store / maintenance** | Oxigraph 0.5.14 fork + redb 5.0.1; 1,584-line diff; Transform +135/−10; R6 adapter, R11 service | **PASS, maintenance T3 accepted by ADR-0001** | Fork tracks upstream with no public backend seam; tier-3 Oxilite+rusqlite is the known unblocker (#26, #27, ADR-0001) |
 | **Transform** | One redb transaction; version, CAS, unique id, quads + PROV-O activity; 8/8 gates (#30) | **PASS** | Record uses RDF 1.2 triple terms against #7; SHACL was a stand-in; named-graph identity and durable whole-dataset as-of open (#30) |
 | **Pack** | Digest-pinned manifest + payloads; offline, fail-closed; loader code, not parser | **PASS 6/6** (#29) | Refusal semantics, duplicate entry IRIs, media types and parser RSS are open (#29) |
 | **Base-image-less microVM** | Static-pie Rust binary as sole PID 1; 1.25 MiB; 256 MiB/2 vCPU; ext4 virtio-blk survives restart; TLS 1.3 via in-guest `rustls`; serial only; boot ~734 ms (#16) | **PASS for the shape** | The app is not only a request server: PID 1 must mount `devtmpfs` and mount the volume (#16); kernel is a prebuilt Kata `vmlinux`, not reproducible from this repo (#16); transport tested was newline JSON-RPC, not Streamable HTTP (#16) |
-| **Distribution** | One runtime artefact: static-musl binary; OCI image default; bare binary and Firecracker/microVM targets; build-from-source; no npm-first (#17) | **PASS posture** | OCI packaging, image build and microVM profile are not prototyped; container is the stated trust boundary (#17, #18) |
+| **Distribution** | One runtime artefact: static-musl binary; OCI image default; bare binary and Firecracker/microVM targets; build-from-source; no npm-first (#17) | **PASS posture** | The OCI image builds and smoke-tests (`FROM scratch`, #63) but is not published to a registry; the microVM profile is not prototyped; container is the stated trust boundary (#17, #18) |
 | **Auth** | Local `stdio` no MCP auth; remote Streamable HTTP OAuth 2.1 resource server with protected-resource metadata (DCR/CIMD where advertised) + static bearer fallback (#17) | **PASS posture** | Token validation, DCR/CIMD, WIF and agentic auth proxies are fog; mTLS is outside the MCP model (#5, #17) |
 | **Install** | One command + env/volume; state outside install; build-validate-swap; previous snapshot; never in place; non-interactive/idempotent/machine-readable (#17) | **PASS posture** | Install-profile matrix and migration/upgrade prototype are open (§8); one tenant per installation (#17) |
 
@@ -623,8 +623,9 @@ Size tiers: **T1 ≤8 MiB, T2 ≤16 MiB, T3 ≤32 MiB**, with waivers recorded a
 - The **Rust purity** constraint is satisfied by the chosen store, but not by the validated TLS path;
   the service must ship with an explicit purity record for TLS (default `ring` accepted at last tier
   until a pure-Rust provider is chosen) (#1, #16).
-- The **size** constraint is satisfied with 3.14 MiB headroom in the store binary; the build must
-  measure the assembled binary before claiming the T1 tier for the product (ADR-0001, #27).
+- The **size** constraint is satisfied with 3.14 MiB headroom in the store binary, and the assembled
+  binary measures 4.24 MiB, 3.76 MiB inside T1 (`docs/purity.md`); TLS and later pack growth must
+  stay inside that headroom (ADR-0001, #27).
 - The **performance** constraint is satisfied for queries; install-time load is T2 and accepted by
   ADR-0001 (#27).
 - The **microVM/base-image-less** constraint is satisfied in shape, with PID 1 kernel-facing duties

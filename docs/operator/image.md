@@ -16,13 +16,14 @@ It builds `target/x86_64-unknown-linux-musl/release/graph-rag` with
 that file as the build context, and tags `graph-rag:local` by default (`IMAGE=`, `VERSION=`,
 `CONTAINER_ENGINE=` override).
 
-Measured 2026-12-14, commit `da153aa`:
+Measured 2026-12-19, commit `6b733b5` (built and smoke-tested on this host; the image exists only
+in the local container runtime, there is no registry publication):
 
 | Artefact | Size | Notes |
 |---|---|---|
-| Binary | 2,704,280 bytes (2.58 MiB) | static-pie, stripped; 5.42 MiB under T1 |
-| Image | 2,708,689 bytes (2.58 MiB) | one layer, `FROM scratch` |
-| Binary digest | `sha256:d9cd7e7bbb54ed05a022c2b8eb74935f550bdcefd654fba341772a04d7c2f30e` | `sha256sum` |
+| Binary | 4,445,096 bytes (4.24 MiB) | static-pie, stripped; 3.76 MiB under T1 |
+| Image | 4,449,489 bytes (4.24 MiB) | one layer, `FROM scratch` |
+| Binary digest | `sha256:28fb40d1a2216f010f6a77300b9c8e5fa9626b941d08a326b0de9f376b86a1fe` | `sha256sum` |
 | TLS provider | **none linked** | no `rustls`, `ring` or OpenSSL in `Cargo.lock`; HTTP is plaintext and loopback-only. When TLS lands, record `ring` (last tier) or a pure-Rust provider here. |
 
 ## Run
