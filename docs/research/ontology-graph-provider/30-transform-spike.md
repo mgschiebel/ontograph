@@ -2,7 +2,7 @@
 
 Store: Oxigraph 0.5.14 fork + redb 5.0.1 (`Durability::Immediate`), the #27 P2 winner.
 Criterion frozen at 2026-12-12T22:03Z in `HYPOTHESIS.md`, before any code. Nothing inside
-`/home/mike/Projects/graph-rag` was modified; no git command was run. Spike dir:
+`this repository` was modified; no git command was run. Spike dir:
 `/tmp/opencode/spike-30-transform/`.
 
 **Verdict: PASS on all eight gates. The transform lives as ordinary RDF 1.2 in the same

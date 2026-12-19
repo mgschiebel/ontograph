@@ -9,7 +9,7 @@ exposes version-pinned reads natively (R6) and a per-commit change log that is a
 R11 — neither was expected.
 
 **Elapsed wall time: 14 minutes** (20:51:48Z → 21:05:30Z), both candidates built and measured,
-three crash tests each. Nothing inside `/home/mike/Projects/graph-rag` was read-modify-written; no
+three crash tests each. Nothing inside `this repository` was read-modify-written; no
 git command was run.
 
 ## What was built

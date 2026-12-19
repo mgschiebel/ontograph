@@ -7,7 +7,7 @@ already on disk.
 **Verdict: the fork clears purity, size, compatibility, durability, R6 substrate and the transform
 axes, and fails only the frozen G5 load ratio (6.7–7.0× vs the 5× limit). Query p95 passes.
 Elapsed since freeze: 13 min** (21:43Z → 21:56Z); the resumed portion was ~8 min. Nothing inside
-`/home/mike/Projects/graph-rag` was modified; no git command was run.
+`this repository` was modified; no git command was run.
 
 ## Fork shape and diff
 

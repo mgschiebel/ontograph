@@ -1,0 +1,3 @@
+[toolchain]
+# The toolchain the 0.1.0 T1 measurement was taken with (docs/purity.md).
+channel = "1.100.1"
