@@ -1,11 +1,22 @@
 # Running the release image
 
-The first-release artefact is an OCI image containing one stripped static-musl binary and no
-base image or userland. It serves the same stdio and loopback HTTP transports as the bare binary.
+The release artefact is the stripped static-musl binary (`ontograph`); the container is one layer
+built around that same binary with no base image or userland. It serves the same stdio and loopback
+HTTP transports as the bare binary. The image is **not published to a registry for 0.1.0** — build
+it locally from the released binary; registry publication is revisited at 1.0.0.
 Sources: `Containerfile`, `scripts/build-image.sh`, `scripts/smoke-image.sh`, `docs/purity.md`;
 ticket #63.
 
 ## Build
+
+From the released binary, with no Rust toolchain:
+
+```sh
+mkdir -p ctx && cp ontograph ctx/
+podman build -t ontograph:0.1.0 -f Containerfile ctx
+```
+
+From a checkout (builds the binary first and runs the T1 gate):
 
 ```sh
 scripts/build-image.sh
@@ -16,13 +27,13 @@ It builds `target/x86_64-unknown-linux-musl/release/ontograph` with
 that file as the build context, and tags `ontograph:local` by default (`IMAGE=`, `VERSION=`,
 `CONTAINER_ENGINE=` override).
 
-Measured 2026-12-19 on the 0.1.0 tree (built and smoke-tested on this host; the image exists only
-in the local container runtime, there is no registry publication):
+Measured 2026-12-19 on the 0.1.0 tree (built and smoke-tested on this host; the image lives only in
+the local container runtime):
 
 | Artefact | Size | Notes |
 |---|---|---|
 | Binary | 4,445,096 bytes (4.24 MiB) | static-pie, stripped; 3.76 MiB under T1 |
-| Image | 4,449,486 bytes (4.24 MiB) | one layer, `FROM scratch` |
+| Image | 4,449,770 bytes (4.24 MiB) | one layer, `FROM scratch` |
 | Binary digest | `sha256:19f68042070b1eeac89a741369248c5cf55b5bcc71f20a986cf471515ec28436` | `sha256sum` |
 | TLS provider | **none linked** | no `rustls`, `ring` or OpenSSL in `Cargo.lock`; HTTP is plaintext and loopback-only. When TLS lands, record `ring` (last tier) or a pure-Rust provider here. |
 
