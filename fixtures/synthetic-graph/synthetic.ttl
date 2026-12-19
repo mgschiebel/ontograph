@@ -1,0 +1,92 @@
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix fx: <https://graph-rag.example/t37#> .
+
+# ---------------------------------------------------------------------------
+# Case 1: a 3-hop path node1 -> node2 -> node3 -> node4.
+# ---------------------------------------------------------------------------
+fx:case-three-hop-path
+    a fx:Case ;
+    fx:caseKind "three-hop-path" ;
+    fx:node1 fx:node-alpha ;
+    fx:node2 fx:node-beta ;
+    fx:node3 fx:node-gamma ;
+    fx:node4 fx:node-delta .
+
+fx:node-alpha fx:precedes fx:node-beta .
+fx:node-beta fx:precedes fx:node-gamma .
+fx:node-gamma fx:precedes fx:node-delta .
+
+# ---------------------------------------------------------------------------
+# Case 2: a stale edge. The edge is still stored; its validity lapsed.
+# ---------------------------------------------------------------------------
+fx:case-stale-edge
+    a fx:Case ;
+    fx:caseKind "stale-edge" ;
+    fx:subject fx:story-stale ;
+    fx:predicate fx:satisfies ;
+    fx:object fx:requirement-stale ;
+    fx:assertedAt "2026-01-10T00:00:00Z"^^xsd:dateTime ;
+    fx:validTo "2026-06-01T00:00:00Z"^^xsd:dateTime .
+
+fx:story-stale fx:satisfies fx:requirement-stale .
+
+# ---------------------------------------------------------------------------
+# Case 3: a retracted edge. Retraction ends validity without deleting it.
+# ---------------------------------------------------------------------------
+fx:case-retracted-edge
+    a fx:Case ;
+    fx:caseKind "retracted-edge" ;
+    fx:subject fx:story-retracted ;
+    fx:predicate fx:satisfies ;
+    fx:object fx:requirement-retracted ;
+    fx:assertedAt "2026-02-01T00:00:00Z"^^xsd:dateTime ;
+    fx:retractedAt "2026-08-01T00:00:00Z"^^xsd:dateTime ;
+    fx:validTo "2026-08-01T00:00:00Z"^^xsd:dateTime .
+
+fx:story-retracted fx:satisfies fx:requirement-retracted .
+
+# ---------------------------------------------------------------------------
+# Case 4: a curated fact, asserted by a named actor and not derived.
+# ---------------------------------------------------------------------------
+fx:case-curated-fact
+    a fx:Case ;
+    fx:caseKind "curated-fact" ;
+    fx:subject fx:code-1 ;
+    fx:predicate fx:implements ;
+    fx:object fx:requirement-1 ;
+    fx:assertedBy fx:actor-owner ;
+    fx:assertedAt "2026-03-01T00:00:00Z"^^xsd:dateTime .
+
+fx:code-1 fx:implements fx:requirement-1 .
+
+# ---------------------------------------------------------------------------
+# Case 5: a machine-extracted fact, derived from a source by an extractor.
+# ---------------------------------------------------------------------------
+fx:case-machine-extracted-fact
+    a fx:Case ;
+    fx:caseKind "machine-extracted-fact" ;
+    fx:subject fx:code-2 ;
+    fx:predicate fx:implements ;
+    fx:object fx:requirement-2 ;
+    fx:extractedFrom fx:doc-spec ;
+    fx:extractedBy fx:extractor-llm ;
+    fx:assertedAt "2026-04-01T00:00:00Z"^^xsd:dateTime .
+
+fx:code-2 fx:implements fx:requirement-2 .
+
+# ---------------------------------------------------------------------------
+# Case 6: an executable test with no requirement-bearing link. It records one
+# execution, but verifies and satisfies nothing, and no assertor backs it.
+# ---------------------------------------------------------------------------
+fx:case-executable-not-requirement-bearing
+    a fx:Case ;
+    fx:caseKind "executable-not-requirement-bearing" ;
+    fx:subject fx:test-smoke ;
+    fx:predicate fx:executed ;
+    fx:object fx:run-smoke .
+
+fx:test-smoke fx:executed fx:run-smoke .
+
+fx:run-smoke fx:result "passed" .

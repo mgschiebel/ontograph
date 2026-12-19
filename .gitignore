@@ -4,3 +4,6 @@ AGENTS.md
 AGENT.md
 HANDOFF.md
 skills-lock.json
+/target
+/testpack/target
+/eval/target

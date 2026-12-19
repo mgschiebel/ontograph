@@ -110,7 +110,11 @@ The rule is **ship the frozen, pin the living, mint only the gap** (#6, #28).
 (#6, #28, #29). Entry fields as validated in #29: `iri`, `path`, `sha256`, `size`, `origin`,
 `license {id,url}`, `publisherVersion`, `mediaType`, `role`; plus a top-level `refusals` list naming
 entries the service must refuse, with the reason (#6, #29). Payload licences must permit verbatim
-redistribution; open artefacts only; no ISO/CIS material (#1, #19, #28).
+redistribution; open artefacts only; no ISO/CIS material (#1, #19, #28). The loader type-checks
+`origin`, `publisherVersion` and `role` as strings and `license` as `{id, url?}` with `url` an
+absolute IRI; a type error is a manifest refusal. A missing metadata field, an unknown licence id or
+an undocumented role is accepted but reported as `accepted_unverified` in the install report, never
+silently as verified (#83).
 
 **Loader** — OWL 2 §3.4 sanctions import redirection, but Oxigraph 0.5.14 does not follow
 `owl:imports` even to `file:///…`; import resolution is therefore **service loader code**, not parser
@@ -207,12 +211,25 @@ Eight tools (#8). The spike in #15 exercised `ask`, `query`, `describe`, `trace`
 |---|---|
 | `ask` | Natural-language question → ranked facts, citations, path/explanation. English→plan is `UNRESOLVED` (#14). |
 | `query` | Bounded, read-only SPARQL subset; no Update. Undeclared terms refused under strict, answered-and-flagged under lenient, naming the term (#8). |
-| `describe` | Class/predicate details, counts, properties, usage on demand (#8, #15). |
+| `describe` | Class/predicate details, counts, properties, usage on demand (#8, #15), optionally at a pinned commit (#92). |
 | `trace` | Path from/to an entity; reports stale edges explicitly rather than leaving validity to the consumer (#8). Presentation shape is §8 fog. |
 | `explain` | Provenance/derivation for a node, assertion or path (#8). |
 | `as_of` | State at a pinned commit version or validity time (#8, #18). |
 | `validate` | Conformance against supplied shapes/policy; reports violations under the configured policy (#8, #18). |
 | `transform` | Opt-in write: assertions + retractions + actor + validity + policy; approval is a separate dated assertion (#8). |
+
+`as_of` is served: it is the bounded `query` evaluated against a pinned commit snapshot, and takes
+`sparql`, the §10.3 attach set, and exactly one of `version` or `at` (an RFC3339 **UTC** instant; instants are compared in a
+canonical fixed-width form, and an offset or any non-UTC spelling is refused). The resolved pin is reported as
+`_meta["graph-rag/as_of"]`. Validity is evaluated at the pin's own instant, never at now; a version
+the store does not have is refused and a time before the first commit is `no_results` (#55).
+`ask` and `validate` are not served.
+
+The same pin is available on `describe`, `trace` and `explain` (#92): exactly one of `version` or
+`at`, omitted for the current state, resolved and reported identically. Every read evaluates one
+view, so a pin means the same thing to all four, and an assertion whose first commit is later than
+the pin does not exist at it — not as data, not as a retracted row, and not as an explainable
+record.
 
 No general assistant, no domain judgement, no Update, no crawl, no file/rendering (#2, #8). The exact
 SPARQL grammar (which operators and property paths are exposed) is `UNRESOLVED`; the settled
@@ -227,6 +244,7 @@ Every tool result carries the following (#8, #15):
 status: ok | no_results | no_path | refused | error
 facts/rows: [...]
 citations: [{ graph, assertor, validity:{from,to}, packDigest, extractionTrust }]
+  # packDigest is the bound digest, or null when only a per-quad assertion can cite the row
 path/explanation: [...]
 ontology_terms: [...]
 completeness: { returned, offset, total_matches, remaining, complete,
@@ -346,9 +364,50 @@ Transform primitive is a further +135/−10 in `storage/` + `store.rs` (#27, #30
 `head_version` in the same transaction and a read transaction sees a pinned version (#27). R11
 (validity ranges, retraction) stays **service code**: the adapter stores no per-commit change log and
 no validity columns (#27). redb retains MVCC history only while a read transaction holds the old
-pages; "as of an arbitrary old version" after restart needs an explicit history table in service code
-(#27, #30). The adapter methods were private in #27; #30 adds `Store::commit_version`,
+pages, so "as of an arbitrary old version" after restart is answered by a replay over the durable
+provenance graph (#34, #56), not by redb MVCC and not by a separate history table. The adapter methods were private in #27; #30 adds `Store::commit_version`,
 `Store::commit_transform` and `Store::snapshot()` (#27, #30).
+
+**Named-graph identity (ticket #34).** An assertion is identified by its opaque
+`urn:assertion:<ULID>`, never by statement content or graph. Its graph is an immutable attribute,
+`dcterms:isPartOf <graph>`; asserting the same triple in another graph is a **new** assertion, and a
+retract/reinstate keeps the original identity. Moving a claim is retract in one graph plus assert in
+another, never an edit of the record. `urn:graph:default` is a graph name like any other; a graph is
+a scope, not a property of an actor or workspace. This keeps identity content-free and append-only;
+ADR-0003's "one named graph per assertion" remains the rejected fallback.
+
+**Durable whole-dataset `as_of` (ticket #34).** A commit version is a **dataset snapshot**: it pins
+every graph together, so an attach-set read at version N sees each attached graph at N. Validity
+time filters *within* that snapshot; it is not a second pin. The provenance graph is the durable
+history — no separate log table: every activity already records `prov:startedAtTime` and
+`urn:tg:headVersion`, and every assertion is an append-only record with its graph and
+generated/invalidated entries. The pack-load activity records the version of its commit (#56), so
+the install is a pinnable commit. To read version N, fold entries with `headVersion ≤ N`; a quad
+physically absent now is reconstructed from its assertion record, and one quad is one row (RDF set
+semantics, §10.3). To read a validity time, resolve the greatest commit **version** whose
+`committed_at ≤ t` — not the activity with the latest timestamp, so a backdated transform cannot
+hide a later commit — then fold with validity at the requested instant. A time before the first
+commit is `no_results`. History is retained indefinitely for v1: no pruning, no deletes, growth
+documented. `as_of` covers this store's transform history; an install replacement is a new store
+directory, not an older version. The load activity records its commit version, so the install is a
+pinnable commit and the history survives a restart. A store installed by a build before #56 has no
+load-version record: its install is time-unpinnable (an `at` pin at the install stays `no_results`),
+and no migration is promised; a version pin still reads it. Measured in #56 on the development host: one pinned
+read replays a 100-commit store in about 20 ms and a 400-commit store in about 130 ms; provenance is
+about 95% of stored quads at ~20 quads per assertion. History reads are linear passes over the
+provenance entries — activities and statements are grouped in one pass, and nothing rescans the
+store per assertion — so cost grows with those entries, not with a log table.
+
+One edge semantic is named rather than hidden: a transform assertion of a quad that was already
+present as install-era data **adopts** it into the transform history (same triple in the same graph,
+§4.2), so a pinned read before that commit no longer sees the install copy — the assertion record is
+the authority, and an install triple without any assertion stays visible at every version. The fold
+at N also omits an assertion whose first entry is a later commit: it holds versions from 1, so an
+order of 0 is "not yet asserted", never a commit, and `describe`/`trace`/`explain` answer from the
+state at N rather than from a record written later (#92).
+
+Cost: no storage beyond the provenance the service already keeps; replay is linear in the
+provenance entries, measured by #56, with checkpoints as the fallback if it is slow.
 
 The service-facing contract is:
 
@@ -366,25 +425,99 @@ is a build improvement, not a decision (#30).
 
 ### 4.3 Data model
 
-- **Quads**, with named graphs (#20, #30).
-- **Provenance graph** `urn:graph:provenance` holds Transform activities; view data is the default
-  graph in #30, and named-graph views are not yet implemented (#30).
+- **Quads**, with named graphs (#20, #30). A named graph is the sharing scope; an assertion's graph
+  is immutable (`dcterms:isPartOf`, #34) and every read is scoped to explicit graphs.
+- **Provenance graph** `urn:graph:provenance` holds Transform activities and is the durable history
+  for `as_of` (#34); it is not an access-control boundary (§10.4).
 - **Service-minted terms**: approval, validity, extraction trust (#6); IRIs and shapes settled by
   #32 (§2.3, ADR-0005). An approval's `urn:tg:approves` data quad lives in the graph it asserts
   into (default unless named); its reified `rdf:Statement` lives in `urn:graph:provenance` like every
   other assertion, and its citation comes from the data graph's binding.
 - **Pack digest** recorded on every ingested graph (#28).
-- **Skolemised blank nodes**; permanent, string-compared IRIs (#20, #22).
+- **Skolemised blank nodes** (#82, #20, #22): every blank node in an ingested **data** entry
+  becomes `urn:skolem:<entry sha256>:<n>`, with `n` its first occurrence in the parser's quad
+  stream for that pinned entry (a nested property list emits its children first, so the inner
+  node is `:0`). It is deterministic for the same bytes — the same pack mints the same IRIs on
+  reload and restart into any store; two packs cannot collide unless they share an entry digest,
+  which is the same bytes and therefore the same identity — and it is string-compared like any
+  IRI. Re-serialising a pack changes its entry digest and therefore its Skolem IRIs. The transform
+  tool cannot introduce blank nodes (its terms are IRIs or literals), so ingest is the only
+  agent-visible source; shapes entries keep their blanks (the validator needs them to recognise
+  unsupported constructs, and the shapes graph is not attachable), and provenance violation
+  records may hold blank nodes that no tool exposes. A store installed by a build before #82 keeps
+  its blank data — reload is a no-op — so it must be re-installed to acquire Skolem IRIs; no
+  migration is promised.
 
-### 4.4 SHACL and ingestion
+### 4.4 SHACL, validation and ingestion
 
-SHACL is an **optional** deployment input; an installer with a plain graph must still run. With no
-shapes, the service runs **unvalidated and says so** in the install report and `server/discover`
-(#18). The violation policy is configurable: fail batch / quarantine / warn (#6, #18). #30 validated
-`fail` and `warn` with a one-`sh:minCount` stand-in, not a SHACL engine; quarantine and full SHACL are
-open (#30). Malformed RDF is always refused; undeclared predicates are accepted-and-flagged in
-lenient mode and refused in strict mode (#6). Unpinned remote fetch is refused unless explicitly
-enabled (#6).
+Ticket #33. SHACL is an **optional** deployment input; an installer with a plain graph must still
+run. With no shapes, the service runs **unvalidated and says so** in the install report and
+`server/discover`.
+
+**Engine and subset.** SHACL **1.1 Core**, via the maintained `shacl` crate from the rudof
+project (pure Rust, same `oxrdf` term model), is the chosen engine. Supported constraints:
+`sh:targetClass`, `sh:targetNode`, `sh:property`, `sh:path` (predicate paths),
+`sh:datatype`, `sh:class`, `sh:nodeKind`, `sh:minCount`, `sh:maxCount`, `sh:pattern`, `sh:in`,
+`sh:closed`, `sh:ignoredProperties`, `sh:severity`. **SHACL-SPARQL constraints are deferred** (no
+code execution inside validation) and **SHACL 1.2 / SHACL-DS are deferred** (Working Drafts; 1.2
+still validates one data graph against one shapes graph). If the crate breaches the poisoned-build
+or T1 purity gate, the fallback is the same documented subset implemented in service code — not a
+larger engine. The implemented subset uses Rust `regex` for `sh:pattern` (no backreferences or XSD
+character classes) and predicate paths only; v1 validates the single default data graph, and graph
+boundaries arrive with attach sets (#86).
+
+**Dataset scope.** Validation is per graph: each data graph is validated against the pack's shapes
+graph, with targets resolved inside that data graph. Shapes entries (`role: shapes`) are committed
+to `urn:graph:shapes`, a service graph that default reads never expose. There is no dataset merge
+and no non-standard SHACL-DS vocabulary; a rule that needs another graph is unsupported. An
+unsupported construct in
+a supplied shapes graph **refuses the install**, naming the shape and constraint; unsupported
+shapes never load as inert triples and never pass silently.
+
+**Validation states.** `validation` is one of three values, in the install report and
+`server/discover`:
+
+| Value | Meaning |
+|---|---|
+| `unvalidated` | No shapes were supplied. Never a pass. |
+| `validated` | Shapes were supplied and the batch produced zero violations under the supported subset. |
+| `violations` | Shapes were supplied, violations were found, and the selected policy committed them with records (`warn`/`quarantine`). |
+
+**Pass/fail criterion.** A batch validates iff every supported constraint produces zero violations.
+A batch with no shapes is `unvalidated`, not passing. Violations name the shape, path, focus node,
+value and constraint component.
+
+**Violation policy.** The installation selects `fail`, `warn` or `quarantine` at install time
+(`--policy`), persists it in the install sidecar, and reports it in `discover` as
+`policies.violation_policy`; the default is `fail`. A transform carries a requested `policy`
+bounded by the installation: a `fail` installation cannot be relaxed, `warn` permits `fail` or
+`warn`, and `quarantine` permits any. The **effective** policy is recorded on the transform
+activity; `discover` reports the installation policy, not the last request's. Changing the policy
+on an existing install is refused: a policy change needs a fresh install, so a `fail` floor is
+never imposed silently on data a `warn` install already accepted.
+
+| Policy | Transform behaviour | Install behaviour |
+|---|---|---|
+| `fail` | Reject the whole transform; zero state, violation records included. | Refuse the install; the live store is untouched. |
+| `warn` | Commit the batch and record the violations in `urn:graph:provenance`; `validation: violations`. | Install and record violations; `validation: violations`. |
+| `quarantine` | Commit **zero quads to the target graphs**; write the rejected batch and its violations to `urn:graph:quarantine`. | Refuse the install and report the violations; no store is swapped. |
+
+A `quarantine` transform cannot carry a retraction or reinstatement: the batch would otherwise be
+recorded as having applied a change it never applied, so such a request is refused with zero
+state.
+
+Quarantine holds rejected data, so the retention and PII implications are documented; it is not a
+data-loss-free audit log by default. `urn:graph:quarantine` is a service graph name, not a minted
+semantic term (ADR-0005's three terms are unchanged). No default read exposes it, and it is service structure: an attach set cannot name it (§10.3), so there is no client read path in v1.
+
+**Pack refusals.** A listed refusal is a **loadable caveat**: the refused `owl:imports` target is
+recorded, skipped, and the install succeeds; the report and `server/discover` list it. An
+**unused** refusal is a manifest inconsistency and refuses the install, as does a refusal that
+names an already-pinned entry. Duplicate entry IRIs and unknown media types fail closed. Nothing
+is fetched at load or query time.
+
+**Malformed input.** Malformed RDF is always refused; malformed shapes are refused at load.
+Undeclared predicates are accepted-and-flagged in lenient mode and refused in strict mode.
 
 ---
 
@@ -477,13 +610,13 @@ Size tiers: **T1 ≤8 MiB, T2 ≤16 MiB, T3 ≤32 MiB**, with waivers recorded a
 | Constraint | Settled position | Verdict | Residual risk |
 |---|---|---|---|
 | **Pure Rust** | Fork + redb compiles with no `cc`/`bindgen`/`-sys`/C object; only the musl linker | **PASS at T1** for the store (#27, ADR-0001) | TLS `rustls`/`ring` needs a musl-targeted C cross-compiler at build time; this is T3 purity and must be recorded, not hidden (#16) |
-| **Size** | Store artifact 4.86 MiB, 3.14 MiB inside T1 for TLS, MCP and pack loader; 8 MiB is now a tier boundary, not an absolute ceiling (ADR-0001) | **PASS / T1** for the store | Assembled service binary not yet measured; RocksDB 8.32 MiB is T2, not a hard fail under the tier method (#26, #27) |
+| **Size** | Store artifact 4.86 MiB; assembled service binary 4.24 MiB, 3.76 MiB inside T1 (`docs/purity.md`); 8 MiB is now a tier boundary, not an absolute ceiling (ADR-0001) | **PASS / T1** for store and assembled binary | RocksDB 8.32 MiB is T2, not a hard fail under the tier method (#26, #27); TLS and pack growth must stay inside the measured headroom |
 | **Performance** | Query p95 T1 (BGP 1.4×, path 2.4×, graph ~1×); install load 6.7–7.0× is T2 (ADR-0001) | **PASS: query T1, load T2** | Load is 150–157 ms vs 22.3 ms P0; revisit if bulk ingest stops being an install-time cost (#27, ADR-0001) |
 | **Store / maintenance** | Oxigraph 0.5.14 fork + redb 5.0.1; 1,584-line diff; Transform +135/−10; R6 adapter, R11 service | **PASS, maintenance T3 accepted by ADR-0001** | Fork tracks upstream with no public backend seam; tier-3 Oxilite+rusqlite is the known unblocker (#26, #27, ADR-0001) |
 | **Transform** | One redb transaction; version, CAS, unique id, quads + PROV-O activity; 8/8 gates (#30) | **PASS** | Record uses RDF 1.2 triple terms against #7; SHACL was a stand-in; named-graph identity and durable whole-dataset as-of open (#30) |
 | **Pack** | Digest-pinned manifest + payloads; offline, fail-closed; loader code, not parser | **PASS 6/6** (#29) | Refusal semantics, duplicate entry IRIs, media types and parser RSS are open (#29) |
 | **Base-image-less microVM** | Static-pie Rust binary as sole PID 1; 1.25 MiB; 256 MiB/2 vCPU; ext4 virtio-blk survives restart; TLS 1.3 via in-guest `rustls`; serial only; boot ~734 ms (#16) | **PASS for the shape** | The app is not only a request server: PID 1 must mount `devtmpfs` and mount the volume (#16); kernel is a prebuilt Kata `vmlinux`, not reproducible from this repo (#16); transport tested was newline JSON-RPC, not Streamable HTTP (#16) |
-| **Distribution** | One runtime artefact: static-musl binary; OCI image default; bare binary and Firecracker/microVM targets; build-from-source; no npm-first (#17) | **PASS posture** | OCI packaging, image build and microVM profile are not prototyped; container is the stated trust boundary (#17, #18) |
+| **Distribution** | One runtime artefact: static-musl binary; OCI image default; bare binary and Firecracker/microVM targets; build-from-source; no npm-first (#17) | **PASS posture** | The OCI image builds and smoke-tests (`FROM scratch`, #63) but is not published to a registry; the microVM profile is not prototyped; container is the stated trust boundary (#17, #18) |
 | **Auth** | Local `stdio` no MCP auth; remote Streamable HTTP OAuth 2.1 resource server with protected-resource metadata (DCR/CIMD where advertised) + static bearer fallback (#17) | **PASS posture** | Token validation, DCR/CIMD, WIF and agentic auth proxies are fog; mTLS is outside the MCP model (#5, #17) |
 | **Install** | One command + env/volume; state outside install; build-validate-swap; previous snapshot; never in place; non-interactive/idempotent/machine-readable (#17) | **PASS posture** | Install-profile matrix and migration/upgrade prototype are open (§8); one tenant per installation (#17) |
 
@@ -492,8 +625,9 @@ Size tiers: **T1 ≤8 MiB, T2 ≤16 MiB, T3 ≤32 MiB**, with waivers recorded a
 - The **Rust purity** constraint is satisfied by the chosen store, but not by the validated TLS path;
   the service must ship with an explicit purity record for TLS (default `ring` accepted at last tier
   until a pure-Rust provider is chosen) (#1, #16).
-- The **size** constraint is satisfied with 3.14 MiB headroom in the store binary; the build must
-  measure the assembled binary before claiming the T1 tier for the product (ADR-0001, #27).
+- The **size** constraint is satisfied with 3.14 MiB headroom in the store binary, and the assembled
+  binary measures 4.24 MiB, 3.76 MiB inside T1 (`docs/purity.md`); TLS and later pack growth must
+  stay inside that headroom (ADR-0001, #27).
 - The **performance** constraint is satisfied for queries; install-time load is T2 and accepted by
   ADR-0001 (#27).
 - The **microVM/base-image-less** constraint is satisfied in shape, with PID 1 kernel-facing duties
@@ -539,9 +673,9 @@ forces it; none blocks §§1–3.
 | 1 | **Assertion-identity encoding:** RDF 1.1 reification (stable, extra triples) vs RDF 1.2 triple terms (draft, compact, quad-API only) | #30 caveat; map fog; #7 vs #30 | Before implementing the Transform record or `trace`. Must support the trace query shape and, if SPARQL is exposed, not depend on the quoted-triple gap. |
 | 2 | **SPARQL quoted-triple gap:** constant triple term returns zero rows in SPARQL object position on this build; resolve it or make `trace` bypass SPARQL | #30 | If `query` exposes SPARQL over provenance, or `trace` is built on SPARQL. |
 | 3 | ~~**Service vocabulary IRIs/shapes**~~ **Decided (#32, ADR-0005):** `urn:tg:` unversioned; validity `urn:tg:validFrom`/`validTo` on the assertion statement; approval is its own `urn:tg:approves` assertion; extraction trust is a literal on the assertion, `"curated"`/`"machine-extracted"` | #6, #30 | Settled 2026-12-13 |
-| 4 | **Named-graph assertion identity and whole-dataset as-of** after restart: one graph term per assertion in the record; replay/history table vs in-process snapshot | #30 limits; #27 R6 limits | When the fixture uses named graphs, or `as_of` must survive a restart. |
-| 5 | **Full SHACL / quarantine semantics:** a real SHACL engine or a documented subset; what `quarantine` commits; policy selection per installation | #18, #30 | Before `validate`/`transform` ships to an installer with shapes. |
-| 6 | **Pack refusal semantics:** a listed refusal is "loadable with a caveat" vs "incomplete"; is an unused refusal entry an error? | #29 surprise; #6 | Before the pack loader is declared production-ready. |
+| 4 | ~~**Named-graph assertion identity and whole-dataset as-of**~~ **Decided (#34):** identity is the opaque assertion IRI with an immutable `dcterms:isPartOf` graph; a commit version is a dataset snapshot; the provenance graph is the durable history (fold by `headVersion`/time), with no separate log and indefinite retention. | #30 limits; #27 R6 limits | Settled 2026-12-14 |
+| 5 | ~~**Full SHACL / quarantine semantics**~~ **Decided (#33):** SHACL 1.1 Core via the `shacl`/rudof crate with a documented fallback subset; per-graph validation; `fail`/`warn`/`quarantine` as §4.4; installation policy bounded per transform. | #18, #30 | Settled 2026-12-14 |
+| 6 | ~~**Pack refusal semantics**~~ **Decided (#33):** a listed refusal is a loadable caveat reported by install and discover; an unused refusal, or one naming a pinned entry, refuses the install; duplicate entry IRIs and unknown media types fail closed. | #29 surprise; #6 | Settled 2026-12-14 |
 | 7 | **Pack loader productionisation:** streaming two-pass to recover RSS; reject duplicate entry IRIs; supported media types; behaviour on unknown media type | #29 limits/surprise | When guest memory binds, or before a multi-document third-party pack ships. |
 | 8 | **Fixture source format and projections:** the agent-native representation, which human projections (`.feature` or other industry formats) are generated, and the second skills schema | #19, #9, #14 | At fixture authoring, before the #9 gate. |
 | 9 | **English→plan resolution:** `ask` must turn a question into a typed traversal plan; #14 supplied the plan | #14, #9 | Before `ask` is scored; belongs to the #19 fixture/resolver. |
@@ -555,7 +689,7 @@ forces it; none blocks §§1–3.
 | 17 | **Migration/upgrade prototype:** build-to-temp, validate, swap; previous snapshot for rollback; schema/store version bump procedure | #17 | At the first schema or store-version bump. |
 | 18 | **OAuth resource-server details:** token validation, DCR/CIMD where the IdP advertises it, static-bearer fallback, WIF and agentic-auth-proxy future-proofing | #17, #8 | At the first remote deployment with an IdP; WIF is future-proofing, not v1. |
 | 19 | **Remote Streamable HTTP validation:** #16 tested newline JSON-RPC over TLS, #15 tested stdio; MCP Streamable HTTP framing/sessions/streaming are untested | #15, #16, #17 | Before remote transport ships. |
-| 20 | **Store façade exposing R6:** adapter methods were private in #27; `as_of` plumbing through `Store`/query and a durable history table for arbitrary old versions | #27, #30 | Before `as_of` or pinned trace reads ship. |
+| 20 | ~~**Store façade exposing R6:**~~ **Decided (#34):** `as_of` plumbing uses the provenance fold (no history table); the store contract already exposes `commit_version` and `snapshot`. Implementation is #55/#56. | #27, #30 | Settled 2026-12-14 |
 | 21 | **Base-image-less operations:** in-guest init/supervision beyond serving, upgrades, rollback, telemetry, incident response, and reproducible kernel provenance (the spike used a prebuilt Kata `vmlinux`) | #16, #17 | Before a production microVM target. |
 | 22 | **Installation support and diagnostics:** telemetry, diagnostics and failure reports when the operator's data is invisible to the project | #17, map fog | At the first external install. |
 | 23 | **Build sequencing and repository layout:** once the spec exists, the order of store, pack loader, tools, auth, packaging, evaluation | #1, map fog | Immediately after this spec; it is build planning, not a product decision. |
@@ -612,6 +746,147 @@ stated; otherwise the decision is left open.
 10. **Containerised artefact vs static-musl binary.** #18 says the release artefact is a containerised
     MCP server and flags the collision with #16's static-musl microVM. #17 resolves it: one static-musl
     binary, shipped in an OCI image by default, with bare/microVM as targets. **Resolved by #17.**
+
+---
+
+## 10. Operating environment
+
+Ticket #78, with ADR-0006. This section states the operating model for the first release; it does
+not claim controls the code does not enforce.
+
+### 10.1 Profiles
+
+| Profile | Artefact | Transport | Tenancy |
+|---|---|---|---|
+| Bare | static-musl binary | stdio or loopback HTTP | one tenant per installation |
+| OCI (default) | `FROM scratch` image of the same binary | stdio or loopback HTTP | one tenant per image/store |
+| microVM (target) | kernel + the same binary | in-guest loopback, TLS when remote lands | one tenant per VM |
+
+There is no multi-tenant hosting and no hosted SaaS. A store directory is the installation and
+the tenant boundary.
+
+### 10.2 Local coordination
+
+A store has one **owner**: a per-store coordinator. `graph-rag <store-dir>` is a stdio shim that
+lazily starts or joins it. Start is serialised by `flock(<runtime-dir>/coordinator.lock)` followed
+by a re-probe under the lock; the socket is bound and listening before the lock is released. The
+socket and the lock live in a short, `0700` runtime directory keyed by the canonical store path
+(runtime dir `0700`, lock `0600`); `sun_path` is 107 bytes and a failed bind is a failure, never a
+silent fallback. The lock is keyed by the store **path**, not by the directory inode, and install
+and rollback hold it for the whole operation — installs are serialised on it and the second reads
+the first's store record — so a start that races a swap waits and then starts on the new snapshot
+instead of on the directory being renamed to `.previous`. The daemon writes its socket path to a
+transient `coordinator.runtime` in the store (removed on clean exit), so install and rollback find
+the live owner even when they were started with a different runtime-directory environment than the
+shim.
+
+A version handshake runs on every connect. Daemon death and idle exit are real EOFs: the shim
+exits non-zero with a diagnostic and never silently reconnects or replays an in-flight write. The
+daemon never inherits the starter's stdio. Install and rollback stop the store's coordinator before
+swapping the directory, so no session observes a swapped store through a stale handle. Access
+control is filesystem permissions — store `0700`, socket `0600`, same uid — which separates
+**users**, not **harnesses**; same-uid processes can connect, replace the socket or kill the daemon.
+The coordinator caps concurrent connections and requests and bounds slow-client impact;
+thread-per-connection alone is not store-concurrency safety. A connection shed at the connection
+cap still receives the handshake and a typed JSON-RPC error (`-32001`), and the frame that trips a
+connection's request cap gets the same typed error, so a cap is a limit a client can read, not a
+death it has to diagnose.
+
+### 10.3 Graph scope and attach
+
+A **bounded graph** is the sharing unit. A **workspace** is a client-side attach set, never a
+service concept: it may create its own graph, or live inside a larger shared graph, many-to-many.
+Attach is read-only by default; writes target `urn:graph:default` unless the client names a graph.
+The service sees graph names, not workspaces.
+
+The attach set is **per call**: every read tool (`query`, `describe`, `trace`, `explain`) accepts
+`graphs: [<graph IRI>, …]`. Omitting it means `urn:graph:default` only. A read is scoped to the
+union of its attached graphs, results keep one citation per graph, and nothing ranks, joins or
+dedupes across the attached graphs. An empty set and a service graph (`urn:graph:shapes`,
+`urn:graph:quarantine`, `urn:graph:provenance`) are refused. `server/discover` reports the
+mechanism (`graphs.scope: "per-call"` and the default), never a set. The `as_of` interaction is
+#55; provenance scoping is #87.
+
+Declaration checking (strict/lenient) stays installation-wide: a term declared in any installed
+**data** graph is declared even when that graph is not attached — the attach set scopes data, not
+the vocabulary. A declaration carried only by a service graph (shapes, quarantine, provenance)
+does not count.
+
+There is **no graph registry**: a graph exists iff it has quads. Attaching an unpopulated graph is
+not an error and creates nothing (`no_results`), and a `transform` write naming `graph: <iri>`
+creates the graph implicitly; there is no create verb. An attached graph that carries data but can
+be cited neither by a pack binding nor by a current per-quad assertion refuses the whole request,
+naming the graph, instead of answering from the graphs that remain. The default graph keeps its
+established row-level uncited refusal.
+
+Cross-graph relations are **explicit mapping claims**, not disagreements and not joins:
+`skos:exactMatch` and `owl:sameAs` are ordinary asserted quads, usable only when already installed
+in a pack snapshot (see `docs/reference/vocabulary.md`). The service never resolves them against
+the network, never auto-joins, and never ranks across an attach set. Without an explicit mapping,
+rows stay per-graph and each keeps its graph citation.
+
+At fact level, an identical quad is one row **within one graph** (RDF set semantics) with all its
+supporting citations; the same triple in a different graph is a different row. Contradictory
+current assertions are returned together, each cited; that visible disagreement is the v1 marker.
+`total_matches` counts returned rows. Dedupe never crosses a graph boundary. An explicit conflict
+marker is deferred to the SHACL/retraction work (#33/#46), not an envelope change now.
+
+### 10.4 Provenance scoping
+
+All activity metadata lives in `urn:graph:provenance`; assertion records carry
+`dcterms:isPartOf <data-graph>`. An attach-scoped read returns provenance only for statements whose
+`dcterms:isPartOf` graph is attached: a node's explanation shows the activity, assertor and validity
+of the attached graphs' assertions, never of an unattached graph's. A direct assertion IRI read
+(`explain` by IRI) is a provenance read by identity and is not scoped; the provenance graph itself
+cannot be attached (§10.3). Storing provenance in one graph is therefore **not** an access-control
+boundary: provenance for a graph is not hidden from a same-uid caller who knows the assertion IRI.
+#34 settled named-graph identity without a storage split; a per-graph provenance store remains a
+rejected fallback, not an open option.
+
+### 10.5 Trust boundary and remote
+
+v1 is **local-only**: stdio with no MCP auth and HTTP bound to loopback with no TLS and no auth.
+The listener validates `Content-Type: application/json`, rejects a present non-loopback `Origin`,
+caps headers at 16 KiB and bodies at 1 MiB, and reads time out after 5 s; it still serves one
+connection at a time. The same-uid filesystem boundary from §10.2 is not process isolation. A
+non-loopback bind is refused today.
+
+Remote is unclaimed. Before it can be claimed, TLS termination is chosen per profile — microVM
+in-guest; container in-process or behind a local proxy — and the provider tier is recorded in
+`docs/purity.md`; the HTTP listener gains bounded concurrency; and authentication moves off the
+current seam (#52). Until then, a local
+proxy in front of this release must not be documented as remote support.
+
+### 10.6 Environmental assumptions
+
+- **Clock.** The server's wall clock decides staleness and pagination-handle expiry. A client
+  `at` on a transform is asserted provenance; it does not decide lapsed/current.
+- **Filesystem.** redb commits with `Durability::Immediate`. The store directory and its
+  `.previous`/`.installing-*`/`.rollback-*` siblings must be on one filesystem; the install swap
+  is `rename`. Network filesystems are not a supported durability story. A store path that is a
+  mount point cannot be installed over (rename over a mount point is `EBUSY`). A store path that
+  is a symlink is refused by `install` and `rollback`: the start lock is keyed by the canonical
+  path while the rename acts on the literal one, so the two identities would split during the
+  swap. A symlinked parent directory is fine; `rollback` also refuses a `.previous` that is a
+  symlink, since the rename would put that link at the store path.
+- **Signals and EOF.** There are no signal handlers. SIGINT/SIGTERM terminate; stdio EOF exits 0;
+  a coordinator's death fails the shim fast. There is no graceful drain guarantee.
+- **Diagnostics.** Protocol bytes go to stdout and nothing else; diagnostics go to stderr.
+- **Resources.** One server/coordinator per store; a second one fails on the redb lock. The
+  coordinator caps concurrent connections (64) and requests per connection (10,000); a cap breach
+  is a typed JSON-RPC error (`-32001`) and ends that connection. There is no built-in log rotation
+  in v1.
+- **Runtime directory.** The coordinator's socket, its pid file and the start lock live in
+  `$GRAPH_RAG_RUNTIME_DIR` (else `$XDG_RUNTIME_DIR`, else `/tmp`), in a `0700` directory per uid and
+  per store path. `install` and `rollback` take that lock too, so they need the directory writable,
+  not only the shim. A path that is not a `0700` directory owned by the service uid — a symlink or
+  a squatted path — fails closed, never redirects the socket. With the `/tmp` fallback another
+  user can make a start fail, not take it over; set the variable explicitly when `/tmp` is not
+  appropriate.
+- **Harness conformance.** Newline-delimited JSON-RPC on stdio, one JSON object per line, no
+  `initialize` handshake; `server/discover` is the first call. `tools/call` carries the §3.3
+  envelope plus MCP's `content` and `structuredContent`. The HTTP transport is one self-contained
+  `POST /mcp` with no session.
 
 ---
 

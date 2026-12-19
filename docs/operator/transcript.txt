@@ -1,0 +1,144 @@
+# Operator transcript
+
+Recorded 2026-12-14 from `target/debug/graph-rag` in this checkout, against a fresh
+`/tmp/graph-rag-operator`. Every command in [manual.md](manual.md) that changes a store appears
+here.
+
+**Historical capture.** The counts in the install reports below were recorded before #56 added the
+load activity's `urn:tg:headVersion` to the #66 binding, and the discover frames predate #54's
+`violation_policy`. The command shapes and error lines still hold; a fresh run prints one more
+edge, node and property per install (the quickstart transcript and README carry current counts).
+
+Install, rollback, refusal and error lines are verbatim. Long JSON-RPC frames are abridged with
+`…` to the manifest or envelope fields the operation proves; the frames were sent whole. This is a
+scripted shell run, not a third-party MCP harness run.
+
+## First install
+
+```console
+$ ./target/debug/graph-rag install /tmp/graph-rag-operator/store docs/examples/minimal-pack
+{"counts":{"classes":6,"edges":26,"nodes":25,"properties":13},"manifest":{"accepted_unverified":[],"verified":["origin","license","publisherVersion","role"]},"pack":{"digest":"sha256:90a6aa73b11b2ccc889f752851ab4d2a5902a86638e6ef53a2b5a019e24a3df1","id":"graph-rag-minimal-pack","version":"1"},"refusals":[{"iri":"https://schema.org/version/30.1/schemaorg-current-https.ttl","reason":"living vocabulary not pinned by this example; the loader maps the owl:imports edge to this refusal instead of fetching it"}],"validation":"unvalidated"}
+```
+
+## Same digest again (idempotent)
+
+```console
+$ ./target/debug/graph-rag install /tmp/graph-rag-operator/store docs/examples/minimal-pack
+{"counts":{"classes":6,"edges":26,"nodes":25,"properties":13},"manifest":{"accepted_unverified":[],"verified":["origin","license","publisherVersion","role"]},"pack":{"digest":"sha256:90a6aa73b11b2ccc889f752851ab4d2a5902a86638e6ef53a2b5a019e24a3df1","id":"graph-rag-minimal-pack","version":"1"},"refusals":[{"iri":"https://schema.org/version/30.1/schemaorg-current-https.ttl","reason":"living vocabulary not pinned by this example; the loader maps the owl:imports edge to this refusal instead of fetching it"}],"validation":"unvalidated"}
+```
+
+## A different pack (replacement snapshot)
+
+```console
+$ ./target/debug/graph-rag install /tmp/graph-rag-operator/store fixtures/test-pack
+{"counts":{"classes":7,"edges":36,"nodes":33,"properties":14},"manifest":{"accepted_unverified":[],"verified":["origin","license","publisherVersion","role"]},"pack":{"digest":"sha256:bfb2957ea8766ff0314cb3d584238d5daac9bd30c0881f00c36fec55aa4501ad","id":"graph-rag-t37","version":"2"},"refusals":[{"iri":"https://schema.org/version/30.1/schemaorg-current-https.ttl","reason":"living vocabulary not pinned in this test pack; the loader must refuse it rather than fetch it"}],"validation":"unvalidated"}
+```
+
+## The replacement answers
+
+```console
+$ printf discover + query | ./target/debug/graph-rag /tmp/graph-rag-operator/store
+{"id":1,…,"result":{"_meta":{"graph-rag/manifest":{"pack":{"digest":"sha256:bfb2957e…","id":"graph-rag-t37","version":"2"},"policies":{"mode":"strict","undeclared_terms":"refused","writes":"disabled"},"validation":"unvalidated",…}}}}
+{"id":2,…,"result":{"status":"ok","facts":[{"text":"?label = \"The service answers a lookup with citations.\"",…}],"citations":[{"packDigest":"sha256:bfb2957e…",…}],…}}
+```
+
+## Rollback restores it
+
+```console
+$ ./target/debug/graph-rag rollback /tmp/graph-rag-operator/store
+```
+
+No output; exit 0. The previous pack answers again:
+
+```console
+$ printf discover + query | ./target/debug/graph-rag /tmp/graph-rag-operator/store
+{"id":1,…,"result":{"_meta":{"graph-rag/manifest":{"pack":{"digest":"sha256:90a6aa73b…","id":"graph-rag-minimal-pack","version":"1"},…}}}}
+{"id":2,…,"result":{"status":"ok","facts":[{"text":"?label = \"alpha\"",…}],"citations":[{"packDigest":"sha256:90a6aa73b…",…}],…}}
+```
+
+## Second rollback is one-way
+
+```console
+$ ./target/debug/graph-rag rollback /tmp/graph-rag-operator/store
+graph-rag: no previous snapshot at /tmp/graph-rag-operator/store.previous
+exit=1
+```
+
+## Unconfigured store
+
+Starting on an empty directory creates an empty store; discover says so rather than inventing an
+identity:
+
+```console
+$ mkdir -p /tmp/graph-rag-operator/unconfigured
+$ printf discover | ./target/debug/graph-rag /tmp/graph-rag-operator/unconfigured
+{"id":1,…,"result":{"_meta":{"graph-rag/manifest":{"counts":{"classes":0,"edges":0,"nodes":0,"properties":0},"pack":{"digest":"sha256:unconfigured","id":"unconfigured","version":"unconfigured"},…}}}}
+```
+
+## A different digest for the same entry set is refused
+
+A copy with `packVersion` changed from `1` to `9`: same entry IRIs, new manifest digest.
+
+```console
+$ ./target/debug/graph-rag install /tmp/graph-rag-operator/store /tmp/graph-rag-operator/repacked
+graph-rag: refused rebind of <urn:graph:default>: installed pack graph-rag-minimal-pack 1 (sha256:90a6aa73b11b2ccc889f752851ab4d2a5902a86638e6ef53a2b5a019e24a3df1) would be replaced by graph-rag-minimal-pack 9 (sha256:d23afa39818507f1f16e5b985da8f589ee929ea191f037a8d4c0b549626da4eb); a different digest for the same graph requires migration, not install
+exit=1
+```
+
+## A corrupt payload fails before any commit
+
+A copy with one line appended to `ontology.ttl` after its pin was computed:
+
+```console
+$ ./target/debug/graph-rag install /tmp/graph-rag-operator/fresh /tmp/graph-rag-operator/corrupt
+graph-rag: size mismatch for ontology.ttl (pinned reference <https://example.org/minimal-pack/ontology.ttl>): expected 864 bytes, actual 874 bytes
+exit=1
+```
+
+## Command shape
+
+```console
+$ ./target/debug/graph-rag install /tmp/graph-rag-operator/fresh
+usage: graph-rag <store-dir> [--http 127.0.0.1:<port>]
+       graph-rag install <store-dir> <pack-dir>
+       graph-rag rollback <store-dir>
+exit=2
+$ ./target/debug/graph-rag
+usage: graph-rag <store-dir> [--http 127.0.0.1:<port>]
+       graph-rag install <store-dir> <pack-dir>
+       graph-rag rollback <store-dir>
+exit=2
+```
+
+## HTTP is loopback only
+
+```console
+$ ./target/debug/graph-rag /tmp/graph-rag-operator/store --http 0.0.0.0:18799
+graph-rag: --http address 0.0.0.0:18799 is not loopback
+exit=1
+```
+
+Loopback serves `POST /mcp` and rejects `GET`:
+
+```console
+$ ./target/debug/graph-rag /tmp/graph-rag-operator/store --http 127.0.0.1:18799 &
+$ curl -s -i -X POST -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}' http://127.0.0.1:18799/mcp
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 1680
+Connection: close
+
+{"id":1,…}
+$ curl -s -o /dev/null -w 'GET /mcp -> %{http_code}\n' http://127.0.0.1:18799/mcp
+GET /mcp -> 405
+```
+
+## One server per store
+
+With the first server still running:
+
+```console
+$ ./target/debug/graph-rag /tmp/graph-rag-operator/store --http 127.0.0.1:18802
+graph-rag: store backend error: Database already open. Cannot acquire lock.
+exit=1
+```

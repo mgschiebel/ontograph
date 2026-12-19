@@ -13,6 +13,17 @@ _Avoid_: provider, database, knowledge base
 The RDF dataset the **service** owns; authoritative for the service, and an artefact in its own right.
 _Avoid_: index, store, knowledge graph
 
+**Bounded graph**:
+A named RDF graph inside the store; the unit a client attaches and shares. It exists iff it has
+quads — there is no graph registry — so an attached empty graph is `no_results` and a write creates
+it.
+_Avoid_: dataset, partition, namespace
+
+**Attach set**:
+The graphs one read is scoped to, named per call in `graphs`; omitted means `urn:graph:default`. A
+**workspace** is a client-side attach set, never a service concept.
+_Avoid_: workspace (as a service object), dataset, view
+
 **MCP interface**:
 The product boundary. Everything beyond it — files, projections, editors, renderers — is client code.
 _Avoid_: API surface, protocol layer

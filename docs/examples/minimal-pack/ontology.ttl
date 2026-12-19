@@ -1,0 +1,30 @@
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex: <https://example.org/minimal-pack#> .
+
+<https://example.org/minimal-pack/ontology.ttl> a owl:Ontology ;
+    rdfs:label "Minimal pack example ontology" ;
+    owl:imports <https://schema.org/version/30.1/schemaorg-current-https.ttl> .
+
+ex:Component a owl:Class ;
+    rdfs:label "Component" .
+
+ex:hasLabel a owl:DatatypeProperty ;
+    rdfs:domain ex:Component ;
+    rdfs:range xsd:string .
+
+ex:dependsOn a owl:ObjectProperty ;
+    rdfs:domain ex:Component ;
+    rdfs:range ex:Component .
+
+ex:alpha a ex:Component ;
+    ex:hasLabel "alpha" ;
+    ex:dependsOn ex:beta .
+
+ex:beta a ex:Component ;
+    ex:hasLabel "beta" ;
+    ex:dependsOn ex:gamma .
+
+ex:gamma a ex:Component ;
+    ex:hasLabel "gamma" .

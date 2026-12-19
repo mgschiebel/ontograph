@@ -1,0 +1,16 @@
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix fx: <https://graph-rag.example/t37/pack#> .
+
+fx:requirement-1
+    a fx:Requirement ;
+    rdfs:label "The service answers a lookup with citations." .
+
+fx:story-1
+    a fx:Story ;
+    rdfs:label "Identity lookup over the graph." ;
+    fx:satisfies fx:requirement-1 .
+
+fx:test-1
+    a fx:Test ;
+    rdfs:label "lookup returns a cited fact." ;
+    fx:verifies fx:story-1 .

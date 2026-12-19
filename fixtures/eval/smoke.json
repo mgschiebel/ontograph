@@ -1,0 +1,551 @@
+{
+  "fixture": "graph-rag-t45-smoke",
+  "fixtureVersion": "2",
+  "created": "2026-12-12T00:00:00Z",
+  "pack": {
+    "id": "graph-rag-t37",
+    "version": "2"
+  },
+  "graph": {
+    "version": "1",
+    "sha256": "b46f5adf54e0a14054d38ba1f46f8029aa695af1cb9868cb6a4759d55f6a97bf"
+  },
+  "questions": [
+    {
+      "id": "q-test-traces-to-requirement",
+      "job": "multi-hop",
+      "question": "Which requirement does test-1 support, and through which story?",
+      "calls": [
+        {
+          "tool": "trace",
+          "arguments": {
+            "from": "https://graph-rag.example/t37/pack#test-1",
+            "to": "https://graph-rag.example/t37/pack#requirement-1"
+          },
+          "response": {
+            "status": "ok",
+            "rows": [
+              {
+                "subject": "https://graph-rag.example/t37/pack#test-1",
+                "predicate": "https://graph-rag.example/t37/pack#verifies",
+                "object": "https://graph-rag.example/t37/pack#story-1"
+              },
+              {
+                "subject": "https://graph-rag.example/t37/pack#story-1",
+                "predicate": "https://graph-rag.example/t37/pack#satisfies",
+                "object": "https://graph-rag.example/t37/pack#requirement-1"
+              }
+            ],
+            "path": [
+              {
+                "subject": "https://graph-rag.example/t37/pack#test-1",
+                "predicate": "https://graph-rag.example/t37/pack#verifies",
+                "object": "https://graph-rag.example/t37/pack#story-1"
+              },
+              {
+                "subject": "https://graph-rag.example/t37/pack#story-1",
+                "predicate": "https://graph-rag.example/t37/pack#satisfies",
+                "object": "https://graph-rag.example/t37/pack#requirement-1"
+              }
+            ],
+            "citations": [
+              {
+                "graph": "https://graph-rag.example/t37/pack",
+                "assertor": "https://graph-rag.example/t37#actor-owner",
+                "validity": {
+                  "from": "2026-03-01T00:00:00Z",
+                  "to": null
+                },
+                "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
+              }
+            ],
+            "completeness": {
+              "returned": 2,
+              "complete": true
+            }
+          }
+        }
+      ],
+      "gold": {
+        "answerNodes": [
+          "https://graph-rag.example/t37/pack#requirement-1"
+        ],
+        "triples": [
+          {
+            "subject": "https://graph-rag.example/t37/pack#test-1",
+            "predicate": "https://graph-rag.example/t37/pack#verifies",
+            "object": "https://graph-rag.example/t37/pack#story-1"
+          },
+          {
+            "subject": "https://graph-rag.example/t37/pack#story-1",
+            "predicate": "https://graph-rag.example/t37/pack#satisfies",
+            "object": "https://graph-rag.example/t37/pack#requirement-1"
+          }
+        ]
+      },
+      "baseline": {
+        "strict": false
+      }
+    },
+    {
+      "id": "q-story-lookup",
+      "job": "lookup",
+      "question": "What is story-1?",
+      "calls": [
+        {
+          "tool": "ask",
+          "arguments": {
+            "question": "What is story-1?"
+          },
+          "response": {
+            "status": "ok",
+            "rows": [
+              {
+                "subject": "https://graph-rag.example/t37/pack#story-1",
+                "predicate": "https://graph-rag.example/t37/pack#satisfies",
+                "object": "https://graph-rag.example/t37/pack#requirement-1"
+              }
+            ],
+            "path": [
+              {
+                "subject": "https://graph-rag.example/t37/pack#story-1",
+                "predicate": "https://graph-rag.example/t37/pack#satisfies",
+                "object": "https://graph-rag.example/t37/pack#requirement-1"
+              }
+            ],
+            "citations": [
+              {
+                "graph": "https://graph-rag.example/t37/pack",
+                "assertor": "https://graph-rag.example/t37#actor-owner",
+                "validity": {
+                  "from": "2026-03-01T00:00:00Z",
+                  "to": null
+                },
+                "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
+              }
+            ],
+            "completeness": {
+              "returned": 1,
+              "complete": true
+            }
+          }
+        }
+      ],
+      "gold": {
+        "answerNodes": [
+          "https://graph-rag.example/t37/pack#story-1"
+        ],
+        "triples": [
+          {
+            "subject": "https://graph-rag.example/t37/pack#story-1",
+            "predicate": "https://graph-rag.example/t37/pack#satisfies",
+            "object": "https://graph-rag.example/t37/pack#requirement-1"
+          }
+        ]
+      },
+      "baseline": {
+        "strict": true
+      }
+    },
+    {
+      "id": "q-three-hop-path",
+      "job": "multi-hop",
+      "question": "What follows node-alpha three hops along precedes?",
+      "calls": [
+        {
+          "tool": "trace",
+          "arguments": {
+            "from": "https://graph-rag.example/t37#node-alpha",
+            "to": "https://graph-rag.example/t37#node-delta"
+          },
+          "response": {
+            "status": "ok",
+            "rows": [
+              {
+                "subject": "https://graph-rag.example/t37#node-alpha",
+                "predicate": "https://graph-rag.example/t37#precedes",
+                "object": "https://graph-rag.example/t37#node-beta"
+              },
+              {
+                "subject": "https://graph-rag.example/t37#node-beta",
+                "predicate": "https://graph-rag.example/t37#precedes",
+                "object": "https://graph-rag.example/t37#node-gamma"
+              },
+              {
+                "subject": "https://graph-rag.example/t37#node-gamma",
+                "predicate": "https://graph-rag.example/t37#precedes",
+                "object": "https://graph-rag.example/t37#node-delta"
+              }
+            ],
+            "path": [
+              {
+                "subject": "https://graph-rag.example/t37#node-alpha",
+                "predicate": "https://graph-rag.example/t37#precedes",
+                "object": "https://graph-rag.example/t37#node-beta"
+              },
+              {
+                "subject": "https://graph-rag.example/t37#node-beta",
+                "predicate": "https://graph-rag.example/t37#precedes",
+                "object": "https://graph-rag.example/t37#node-gamma"
+              },
+              {
+                "subject": "https://graph-rag.example/t37#node-gamma",
+                "predicate": "https://graph-rag.example/t37#precedes",
+                "object": "https://graph-rag.example/t37#node-delta"
+              }
+            ],
+            "citations": [
+              {
+                "graph": "https://graph-rag.example/t37#synthetic-graph",
+                "assertor": "https://graph-rag.example/t37#actor-owner",
+                "validity": {
+                  "from": "2026-01-01T00:00:00Z",
+                  "to": null
+                },
+                "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
+              }
+            ],
+            "completeness": {
+              "returned": 3,
+              "complete": true
+            }
+          }
+        }
+      ],
+      "gold": {
+        "answerNodes": [
+          "https://graph-rag.example/t37#node-delta"
+        ],
+        "triples": [
+          {
+            "subject": "https://graph-rag.example/t37#node-alpha",
+            "predicate": "https://graph-rag.example/t37#precedes",
+            "object": "https://graph-rag.example/t37#node-beta"
+          },
+          {
+            "subject": "https://graph-rag.example/t37#node-beta",
+            "predicate": "https://graph-rag.example/t37#precedes",
+            "object": "https://graph-rag.example/t37#node-gamma"
+          },
+          {
+            "subject": "https://graph-rag.example/t37#node-gamma",
+            "predicate": "https://graph-rag.example/t37#precedes",
+            "object": "https://graph-rag.example/t37#node-delta"
+          }
+        ]
+      },
+      "baseline": {
+        "strict": false
+      }
+    },
+    {
+      "id": "q-curated-fact",
+      "job": "lookup",
+      "question": "What does code-1 implement, and who asserted it?",
+      "calls": [
+        {
+          "tool": "explain",
+          "arguments": {
+            "node": "https://graph-rag.example/t37#code-1"
+          },
+          "response": {
+            "status": "ok",
+            "rows": [
+              {
+                "subject": "https://graph-rag.example/t37#code-1",
+                "predicate": "https://graph-rag.example/t37#implements",
+                "object": "https://graph-rag.example/t37#requirement-1"
+              }
+            ],
+            "path": [
+              {
+                "subject": "https://graph-rag.example/t37#code-1",
+                "predicate": "https://graph-rag.example/t37#implements",
+                "object": "https://graph-rag.example/t37#requirement-1"
+              }
+            ],
+            "citations": [
+              {
+                "graph": "https://graph-rag.example/t37#synthetic-graph",
+                "assertor": "https://graph-rag.example/t37#actor-owner",
+                "validity": {
+                  "from": "2026-03-01T00:00:00Z",
+                  "to": null
+                },
+                "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
+              }
+            ],
+            "completeness": {
+              "returned": 1,
+              "complete": true
+            }
+          }
+        }
+      ],
+      "gold": {
+        "answerNodes": [
+          "https://graph-rag.example/t37#requirement-1"
+        ],
+        "triples": [
+          {
+            "subject": "https://graph-rag.example/t37#code-1",
+            "predicate": "https://graph-rag.example/t37#implements",
+            "object": "https://graph-rag.example/t37#requirement-1"
+          }
+        ]
+      },
+      "baseline": {
+        "strict": false
+      }
+    },
+    {
+      "id": "q-machine-extracted-fact",
+      "job": "lookup",
+      "question": "What does code-2 implement, and how was it derived?",
+      "calls": [
+        {
+          "tool": "trace",
+          "arguments": {
+            "from": "https://graph-rag.example/t37#code-2",
+            "to": "https://graph-rag.example/t37#requirement-2"
+          },
+          "response": {
+            "status": "ok",
+            "rows": [
+              {
+                "subject": "https://graph-rag.example/t37#code-2",
+                "predicate": "https://graph-rag.example/t37#implements",
+                "object": "https://graph-rag.example/t37#requirement-2"
+              }
+            ],
+            "path": [
+              {
+                "subject": "https://graph-rag.example/t37#code-2",
+                "predicate": "https://graph-rag.example/t37#implements",
+                "object": "https://graph-rag.example/t37#requirement-2"
+              }
+            ],
+            "citations": [
+              {
+                "graph": "https://graph-rag.example/t37#synthetic-graph",
+                "assertor": "https://graph-rag.example/t37#extractor-llm",
+                "validity": {
+                  "from": "2026-04-01T00:00:00Z",
+                  "to": null
+                },
+                "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
+              }
+            ],
+            "completeness": {
+              "returned": 1,
+              "complete": true
+            }
+          }
+        }
+      ],
+      "gold": {
+        "answerNodes": [
+          "https://graph-rag.example/t37#requirement-2"
+        ],
+        "triples": [
+          {
+            "subject": "https://graph-rag.example/t37#code-2",
+            "predicate": "https://graph-rag.example/t37#implements",
+            "object": "https://graph-rag.example/t37#requirement-2"
+          }
+        ]
+      },
+      "baseline": {
+        "strict": true
+      }
+    },
+    {
+      "id": "q-executable-not-requirement-bearing",
+      "job": "lookup",
+      "question": "What did test-smoke execute, and does it verify a requirement?",
+      "calls": [
+        {
+          "tool": "trace",
+          "arguments": {
+            "from": "https://graph-rag.example/t37#test-smoke",
+            "to": "https://graph-rag.example/t37#run-smoke"
+          },
+          "response": {
+            "status": "no_path",
+            "rows": [
+              {
+                "subject": "https://graph-rag.example/t37#test-smoke",
+                "predicate": "https://graph-rag.example/t37#executed",
+                "object": "https://graph-rag.example/t37#run-smoke"
+              }
+            ],
+            "path": [
+              {
+                "subject": "https://graph-rag.example/t37#test-smoke",
+                "predicate": "https://graph-rag.example/t37#executed",
+                "object": "https://graph-rag.example/t37#run-smoke"
+              }
+            ],
+            "citations": [
+              {
+                "graph": "https://graph-rag.example/t37#synthetic-graph",
+                "assertor": "https://graph-rag.example/t37#actor-owner",
+                "validity": {
+                  "from": "2026-05-01T00:00:00Z",
+                  "to": null
+                },
+                "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
+              }
+            ],
+            "completeness": {
+              "returned": 1,
+              "complete": true
+            }
+          }
+        }
+      ],
+      "gold": {
+        "answerNodes": [
+          "https://graph-rag.example/t37#run-smoke"
+        ],
+        "triples": [
+          {
+            "subject": "https://graph-rag.example/t37#test-smoke",
+            "predicate": "https://graph-rag.example/t37#executed",
+            "object": "https://graph-rag.example/t37#run-smoke"
+          }
+        ]
+      },
+      "baseline": {
+        "strict": false
+      }
+    },
+    {
+      "id": "q-stale-edge",
+      "job": "lookup",
+      "question": "Does story-stale still satisfy requirement-stale?",
+      "calls": [
+        {
+          "tool": "trace",
+          "arguments": {
+            "from": "https://graph-rag.example/t37#story-stale",
+            "to": "https://graph-rag.example/t37#requirement-stale"
+          },
+          "response": {
+            "status": "ok",
+            "rows": [
+              {
+                "subject": "https://graph-rag.example/t37#story-stale",
+                "predicate": "https://graph-rag.example/t37#satisfies",
+                "object": "https://graph-rag.example/t37#requirement-stale"
+              }
+            ],
+            "path": [
+              {
+                "subject": "https://graph-rag.example/t37#story-stale",
+                "predicate": "https://graph-rag.example/t37#satisfies",
+                "object": "https://graph-rag.example/t37#requirement-stale"
+              }
+            ],
+            "citations": [
+              {
+                "graph": "https://graph-rag.example/t37#synthetic-graph",
+                "assertor": "https://graph-rag.example/t37#actor-owner",
+                "validity": {
+                  "from": "2026-01-10T00:00:00Z",
+                  "to": "2026-06-01T00:00:00Z"
+                },
+                "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
+              }
+            ],
+            "completeness": {
+              "returned": 1,
+              "complete": true
+            }
+          }
+        }
+      ],
+      "gold": {
+        "answerNodes": [
+          "https://graph-rag.example/t37#requirement-stale"
+        ],
+        "triples": [
+          {
+            "subject": "https://graph-rag.example/t37#story-stale",
+            "predicate": "https://graph-rag.example/t37#satisfies",
+            "object": "https://graph-rag.example/t37#requirement-stale"
+          }
+        ]
+      },
+      "baseline": {
+        "strict": true
+      }
+    },
+    {
+      "id": "q-uncited-intermediate",
+      "job": "multi-hop",
+      "question": "Which requirement does test-1 support through story-1?",
+      "calls": [
+        {
+          "tool": "trace",
+          "arguments": {
+            "from": "https://graph-rag.example/t37/pack#test-1",
+            "to": "https://graph-rag.example/t37/pack#requirement-1"
+          },
+          "response": {
+            "status": "ok",
+            "rows": [
+              {
+                "subject": "https://graph-rag.example/t37/pack#story-1",
+                "predicate": "https://graph-rag.example/t37/pack#satisfies",
+                "object": "https://graph-rag.example/t37/pack#requirement-1"
+              }
+            ],
+            "path": [
+              {
+                "subject": "https://graph-rag.example/t37/pack#story-1",
+                "predicate": "https://graph-rag.example/t37/pack#satisfies",
+                "object": "https://graph-rag.example/t37/pack#requirement-1"
+              }
+            ],
+            "citations": [
+              {
+                "graph": "https://graph-rag.example/t37/pack",
+                "assertor": "https://graph-rag.example/t37#actor-owner",
+                "validity": {
+                  "from": "2026-03-01T00:00:00Z",
+                  "to": null
+                },
+                "packDigest": "sha256:5092cce49353c82414be296547c342cd1d2e7bf9dabb7c6e0ecb65c07f249a31"
+              }
+            ],
+            "completeness": {
+              "returned": 1,
+              "complete": true
+            }
+          }
+        }
+      ],
+      "gold": {
+        "answerNodes": [
+          "https://graph-rag.example/t37/pack#requirement-1"
+        ],
+        "triples": [
+          {
+            "subject": "https://graph-rag.example/t37/pack#test-1",
+            "predicate": "https://graph-rag.example/t37/pack#verifies",
+            "object": "https://graph-rag.example/t37/pack#story-1"
+          },
+          {
+            "subject": "https://graph-rag.example/t37/pack#story-1",
+            "predicate": "https://graph-rag.example/t37/pack#satisfies",
+            "object": "https://graph-rag.example/t37/pack#requirement-1"
+          }
+        ]
+      },
+      "baseline": {
+        "strict": true
+      }
+    }
+  ]
+}
