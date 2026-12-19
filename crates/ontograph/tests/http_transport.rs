@@ -174,6 +174,22 @@ fn free_localhost_port() -> u16 {
 }
 
 fn spawn_http(name: &str, quads: Vec<Quad>) -> HttpServer {
+    // `free_localhost_port` releases its listener before the child binds, so another process on a
+    // busy runner can take the port in between. A failed bind exits the child at once, so a retry
+    // with a fresh port turns that race into a flake-free startup.
+    for attempt in 1..=5 {
+        match try_spawn_http(name, quads.clone()) {
+            Ok(server) => return server,
+            Err(message) => {
+                eprintln!("HTTP server spawn attempt {attempt} failed: {message}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+    panic!("no HTTP server bound after 5 attempts");
+}
+
+fn try_spawn_http(name: &str, quads: Vec<Quad>) -> Result<HttpServer, String> {
     let dir = temp_store(name);
     seed(&dir, quads);
     let port = free_localhost_port();
@@ -186,27 +202,35 @@ fn spawn_http(name: &str, quads: Vec<Quad>) -> HttpServer {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
-        .expect("the deliverable binary spawns");
+        .map_err(|error| format!("the deliverable binary did not spawn: {error}"))?;
 
     // A closed probe connection proves the listener exists; the server must tolerate it.
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok() {
-            break;
+            // The probe may have reached a port thief. A bind failure is immediate, so a short
+            // settle tells this child apart from a healthy listener.
+            std::thread::sleep(Duration::from_millis(50));
+            if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+                std::fs::remove_dir_all(&dir).ok();
+                return Err(format!("the port was taken before the server bound ({status})"));
+            }
+            return Ok(HttpServer { child, dir, port });
         }
-        if let Some(status) = child.try_wait().expect("child status") {
-            panic!(
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            std::fs::remove_dir_all(&dir).ok();
+            return Err(format!(
                 "ontograph --http exited before listening ({status}): Streamable HTTP transport is not implemented"
-            );
+            ));
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
-            panic!("ontograph --http never accepted a connection on {address}");
+            let _ = child.wait();
+            std::fs::remove_dir_all(&dir).ok();
+            return Err(format!("never accepted a connection on {address}"));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-
-    HttpServer { child, dir, port }
 }
 
 // ---------------------------------------------------------------------------
