@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Serve `tools/list`. A server that declares the `tools` capability must answer it (MCP tools §
+  "Capabilities"); the result is the discover manifest's served set, in the same order, with each
+  tool's `inputSchema`, plus the required `ttlMs`/`cacheScope` hints.
+- Every `tools/call` result now carries `resultType: "complete"`, which revision `2026-07-28`
+  requires on all results. Harnesses that validate results (OpenCode 2.5.1) rejected the service
+  without it.
+
 ## 0.1.1 — 2026-12-19
 
 Packaging release; no behaviour change from 0.1.0.

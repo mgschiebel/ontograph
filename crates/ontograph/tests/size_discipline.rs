@@ -140,6 +140,10 @@ fn carried(response: &ToolResponse) -> Value {
     object
         .as_object_mut()
         .expect("a tool result serializes to a JSON object")
+        .insert("resultType".to_owned(), json!("complete"));
+    object
+        .as_object_mut()
+        .expect("a tool result serializes to a JSON object")
         .insert("content".to_owned(), json!([{"type": "text", "text": text}]));
     object
         .as_object_mut()

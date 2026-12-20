@@ -11,8 +11,9 @@ example pack) are attached to each GitHub Release; the instructions below build 
 
 - **Local and single-user.** stdio, or Streamable HTTP bound to loopback only. There is no TLS,
   no authentication and no remote claim; same-uid access is the trust boundary.
-- **No `initialize` handshake.** `server/discover` is the first call; harnesses that require a
-  handshake are untested.
+- **No `initialize` handshake.** `server/discover` is the first call; a harness that requires the
+  classic handshake will not connect. `tools/list` is served, so a harness that discovers tools
+  through it (OpenCode did) connects with no shim.
 - **Reads only in practice.** `transform` is advertised but refuses while writes are disabled;
   every installation is `strict` with undeclared terms refused.
 - **No logs.** Failures go to stderr; there is nothing to rotate yet.
@@ -176,7 +177,8 @@ the six envelope fields (`status`, `facts`, `citations`, `path`, `ontology_terms
 `{"type": "text", "text": "<envelope JSON>"}` block, and `structuredContent` is the same envelope
 object. A plain client reads the top level; a harness that expects the standard carrier reads
 `content`/`structuredContent`. A refusal is still a result (`status: "refused"`, no `isError`); a
-genuine fault stays a JSON-RPC error frame. No third-party harness was tested.
+genuine fault stays a JSON-RPC error frame. Tools are listed through `tools/list`; a harness that
+insists on an `initialize` handshake still cannot connect (OpenCode 2.5.1 connects without one).
 
 ## Tests
 

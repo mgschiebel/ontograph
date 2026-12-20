@@ -447,6 +447,10 @@ fn carried(page: &Value) -> Value {
     object
         .as_object_mut()
         .expect("a page is a JSON object")
+        .insert("resultType".to_owned(), json!("complete"));
+    object
+        .as_object_mut()
+        .expect("a page is a JSON object")
         .insert("content".to_owned(), json!([{"type": "text", "text": text}]));
     object
         .as_object_mut()

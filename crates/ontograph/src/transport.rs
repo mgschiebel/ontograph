@@ -291,6 +291,9 @@ pub(crate) fn handle_request(
             Err(error) => Some(error_reply(id.clone(), INTERNAL_ERROR, error.to_string())),
         },
         "tools/call" => Some(call_tool(id, registry, object.get("params"))),
+        // A server that declares the tools capability MUST answer tools/list (MCP tools §
+        // "Capabilities"); the catalog is discover's served-tool table, which is static.
+        "tools/list" => Some(result_reply(id.clone(), tools_list_value())),
         unknown => Some(error_reply(
             id.clone(),
             METHOD_NOT_FOUND,
@@ -342,6 +345,8 @@ fn tool_result_carrier(mut envelope: Value) -> Value {
     let object = envelope
         .as_object_mut()
         .expect("a ToolResponse serializes to a JSON object");
+    // Revision 2026-07-28: every result MUST carry `resultType` (basic § Result).
+    object.insert("resultType".to_owned(), json!("complete"));
     object.insert(
         "content".to_owned(),
         json!([{"type": "text", "text": text}]),
@@ -352,6 +357,28 @@ fn tool_result_carrier(mut envelope: Value) -> Value {
 
 fn result_reply(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+/// The `tools/list` result: the same six tools the manifest names, with their `inputSchema`.
+/// The set is static, so the caching hints are the discover TTL and a public scope.
+fn tools_list_value() -> Value {
+    let tools: Vec<Value> = discover::TOOLS
+        .iter()
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.semantics,
+                "inputSchema": serde_json::from_str::<Value>(tool.input_schema)
+                    .expect("a tool inputSchema is valid JSON"),
+            })
+        })
+        .collect();
+    json!({
+        "resultType": "complete",
+        "ttlMs": discover::DISCOVER_TTL_MS,
+        "cacheScope": "public",
+        "tools": tools,
+    })
 }
 
 fn error_reply(id: Value, code: i64, message: String) -> Value {
