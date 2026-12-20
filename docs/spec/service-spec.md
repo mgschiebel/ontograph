@@ -189,7 +189,9 @@ extractor exists is a build decision.
 ### 3.1 Discovery
 
 MCP spec `2026-07-28`: no sessions, no `initialize` handshake; `server/discover` is mandatory and is
-the first call (#5, #8, #15). The discover result carries:
+the first call (#5, #8, #15). One compatibility exception since 0.1.2: a client whose `discover`
+yields nothing usable is answered on `initialize` with a `2025-11-25` or `2025-06-18` revision, never
+the native one, and the handshake creates no session (#101). The discover result carries:
 
 | Field | Content | Source |
 |---|---|---|

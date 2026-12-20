@@ -26,5 +26,5 @@ needed to reproduce. Expect an acknowledgement within a week.
 
 ## Known limitations (not vulnerabilities)
 
-No TLS or auth; no `initialize` handshake; writes disabled; unbounded history; no logs. See the
-README's status section and `docs/operator/manual.md`.
+No TLS or auth; `initialize` is fallback compatibility only (no session); writes disabled;
+unbounded history; no logs. See the README's status section and `docs/operator/manual.md`.
