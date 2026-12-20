@@ -14,8 +14,10 @@ explain
 transform
 <!-- /docs-contract:served-tools -->
 
-Each call is `tools/call` with `{"name": "<tool>", "arguments": {...}}`. There is no session and
-no `initialize` handshake; the first call is `server/discover`. Arguments are ordinary JSON.
+Each call is `tools/call` with `{"name": "<tool>", "arguments": {...}}`. There is no session;
+the first call is `server/discover`. `initialize` is fallback compatibility for pre-2026-07-28
+harnesses, answered with `2025-11-25` or `2025-06-18`, never the native revision; it creates no
+state. Arguments are ordinary JSON.
 
 ## Discovery (`tools/list`)
 

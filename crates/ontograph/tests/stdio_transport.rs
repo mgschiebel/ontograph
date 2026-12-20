@@ -251,20 +251,49 @@ fn malformed_frame_returns_a_typed_parse_error_and_keeps_the_stream_alive() {
 }
 
 #[test]
-fn initialize_is_not_a_supported_method() {
+fn initialize_is_a_compat_handshake_that_never_names_the_native_revision() {
     let store = temp_store("initialize");
     let mut client = StdioClient::spawn(&mut server_command(&store)).expect("server spawns");
 
+    // The legacy fallback path: a client whose discover returned nothing usable asks with the
+    // revision it wants. Echoing it is what makes such a client attach.
     let reply = client
-        .request("initialize", json!({"protocolVersion": PROTOCOL_VERSION}))
+        .request("initialize", json!({"protocolVersion": "2025-11-25"}))
         .expect("a request gets a reply frame");
+    let result = reply.result.expect("initialize is served (#101)");
+    assert_eq!(result["protocolVersion"], "2025-11-25");
+    assert_eq!(result["serverInfo"]["name"], "ontograph");
+    assert_eq!(result["capabilities"]["tools"], json!({}));
 
-    assert!(
-        reply.result.is_none(),
-        "initialize must not negotiate: {reply:?}"
-    );
-    let error = reply.error.expect("initialize is an unknown method");
-    assert_eq!(error.code, -32601, "JSON-RPC method not found");
+    // The native revision makes such a client drop the connection silently, so it is never
+    // answered, and a missing or unknown request falls back to the newest accepted one.
+    for params in [
+        json!({"protocolVersion": PROTOCOL_VERSION}),
+        json!({"protocolVersion": "2001-01-01"}),
+        json!({}),
+    ] {
+        let reply = client
+            .request("initialize", params.clone())
+            .expect("a request gets a reply frame");
+        let result = reply.result.expect("initialize is served for any params");
+        assert_eq!(
+            result["protocolVersion"], "2025-11-25",
+            "initialize must not echo {params}"
+        );
+        assert!(
+            result.get("resultType").is_none(),
+            "a 2025-revision result carries no 2026-07-28 field: {result}"
+        );
+    }
+
+    // The handshake is not a session: tools/list follows with no session id, and so does a
+    // second one.
+    for _ in 0..2 {
+        let reply = client
+            .request("tools/list", json!({}))
+            .expect("tools/list is served after the handshake");
+        assert_eq!(reply.result.expect("tools/list answers")["tools"][0]["name"], "query");
+    }
 
     let _ = std::fs::remove_dir_all(&store);
 }

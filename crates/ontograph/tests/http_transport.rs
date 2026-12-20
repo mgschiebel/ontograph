@@ -783,7 +783,8 @@ fn http_transport_introduces_no_sessions_and_no_handshake() {
         json!([PROTOCOL_VERSION])
     );
 
-    // No initialize handshake: the stdio refusal holds over HTTP too.
+    // The compat handshake answers over HTTP identically: an accepted revision, never the native
+    // one, and no session is created.
     let initialize = post(
         server.port,
         "initialize",
@@ -791,11 +792,10 @@ fn http_transport_introduces_no_sessions_and_no_handshake() {
         None,
     );
     let rpc = initialize.rpc();
-    assert!(
-        rpc.get("result").is_none(),
-        "initialize must not negotiate: {rpc}"
+    assert_eq!(
+        rpc["result"]["protocolVersion"], "2025-11-25",
+        "initialize answers a revision the caller accepts, never the native one: {rpc}"
     );
-    assert_eq!(rpc["error"]["code"], -32601, "initialize is unknown");
 
     // No standalone GET stream and no session to DELETE.
     let get = exchange(server.port, "GET", ENDPOINT, None, &[]);

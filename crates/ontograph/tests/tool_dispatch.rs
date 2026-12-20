@@ -346,7 +346,7 @@ fn discover_and_unknown_method_frames_are_unchanged() {
     let (store, digest) = loaded_store();
     let frames = [
         request(1, "server/discover", json!({})),
-        request(2, "initialize", json!({"protocolVersion": "2026-07-28"})),
+        request(2, "resources/list", json!({})),
     ];
 
     let replies = serve_frames(&store, &discover_config(&digest), &frames);
@@ -367,7 +367,7 @@ fn discover_and_unknown_method_frames_are_unchanged() {
     let reply = &replies[1];
     assert!(
         reply.get("result").is_none(),
-        "initialize is still not a supported method: {reply}"
+        "an unserved method is still an error: {reply}"
     );
     assert_eq!(
         reply["error"]["code"], -32601,

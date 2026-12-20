@@ -27,6 +27,13 @@ use std::sync::Mutex;
 /// The only MCP revision this service speaks (#15).
 pub const PROTOCOL_VERSION: &str = "2026-07-28";
 
+/// Revisions the classic `initialize` handshake may answer with (#101). The handshake is fallback
+/// compatibility: a 2026-07-28 client goes `server/discover` -> `tools/list` and never sends it,
+/// but a client whose discover yields nothing usable falls back to `initialize`, and such a
+/// client drops the connection when the result names `PROTOCOL_VERSION`. So the native revision is
+/// never echoed. Newest first: the default when the client asks for something unsupported.
+const HANDSHAKE_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18"];
+
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -291,6 +298,14 @@ pub(crate) fn handle_request(
             Err(error) => Some(error_reply(id.clone(), INTERNAL_ERROR, error.to_string())),
         },
         "tools/call" => Some(call_tool(id, registry, object.get("params"))),
+        // Fallback compatibility (#101): not a session, and not on the fast path -- a 2026-07-28
+        // client goes `server/discover` -> `tools/list`. Only a client whose discover yields
+        // nothing usable reaches `initialize`, and then this is the difference between attaching
+        // and dying.
+        "initialize" => Some(result_reply(
+            id.clone(),
+            initialize_value(object.get("params")),
+        )),
         // A server that declares the tools capability MUST answer tools/list (MCP tools §
         // "Capabilities"); the catalog is discover's served-tool table, which is static.
         "tools/list" => Some(result_reply(id.clone(), tools_list_value())),
@@ -359,6 +374,25 @@ fn result_reply(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
+fn error_reply(id: Value, code: i64, message: String) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+/// The `initialize` result: a classic handshake answered with a revision such a client accepts
+/// (#101). It carries no `resultType`: the caller asked for a pre-2026-07-28 revision, and the
+/// field belongs to the native one.
+fn initialize_value(params: Option<&Value>) -> Value {
+    let requested = params.and_then(|params| params["protocolVersion"].as_str());
+    let version = requested
+        .filter(|version| HANDSHAKE_VERSIONS.contains(version))
+        .unwrap_or(HANDSHAKE_VERSIONS[0]);
+    json!({
+        "protocolVersion": version,
+        "capabilities": {"tools": {}},
+        "serverInfo": {"name": "ontograph", "version": env!("CARGO_PKG_VERSION")},
+    })
+}
+
 /// The `tools/list` result: the same six tools the manifest names, with their `inputSchema`.
 /// The set is static, so the caching hints are the discover TTL and a public scope.
 fn tools_list_value() -> Value {
@@ -379,10 +413,6 @@ fn tools_list_value() -> Value {
         "cacheScope": "public",
         "tools": tools,
     })
-}
-
-fn error_reply(id: Value, code: i64, message: String) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
 /// Typed discover payload to its MCP wire form (service spec §3.1). The typed

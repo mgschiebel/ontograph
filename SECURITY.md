@@ -2,7 +2,7 @@
 
 ## Scope
 
-Ontograph 0.1.1 is a **local, single-user** service: stdio, or Streamable HTTP bound to loopback
+Ontograph 0.1.2 is a **local, single-user** service: stdio, or Streamable HTTP bound to loopback
 only, with no TLS, no authentication and no remote access. The same-uid boundary on the store
 directory and runtime socket is the security boundary. A report that assumes remote exposure is out
 of scope for this release, but a report that breaks the local boundary is not.

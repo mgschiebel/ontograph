@@ -205,9 +205,11 @@ ontograph rollback <store-dir>
   this loopback listener (absent is allowed for non-browser clients); headers over 16 KiB, bodies
   over 1 MiB, or a read over 5 s are refused. The listener still handles **one connection at a
   time**, so slow requests queue. Keep it loopback-only (enforced) and behind a local client.
-- **No harness handshake.** There is no `initialize`; an unknown method is `-32601`. The first call
-  is `server/discover`. Some off-the-shelf harnesses send `initialize` first and will fail; that is
-  untested against third-party harnesses.
+- **Compat `initialize` handshake, fallback only.** A `2026-07-28` client goes
+  `server/discover` -> `tools/list` and sends no handshake. A client whose `discover` yields
+  nothing usable falls back to `initialize`; it is answered with `2025-11-25` or `2025-06-18`,
+  because such a client drops the connection when the result names the native revision. The
+  handshake creates no session and `tools/list` follows unchanged.
 
 ## Packs
 
@@ -294,7 +296,8 @@ arguments in [tools](../reference/tools.md).
 | Fewer rows than expected | The result was bounded and paged. | Follow `handle` + `next_cursor`, or add a narrower `FILTER`/smaller `LIMIT`. |
 | Row text ends `[stale: validity closed]` | The assertion's validity window has closed. | The value is historical; do not treat it as current support. |
 | A query row that used to exist is gone | Its assertion was retracted. | Current view excludes it; `trace` still marks the retracted edge. |
-| `-32601` for `initialize` | No handshake in this revision. | Send `server/discover` first; configure the harness accordingly. |
+| `-32601` for an unknown method | Only `server/discover`, `initialize`, `tools/list` and `tools/call` are served. | Send `server/discover` first; for a client that insists on `initialize`, it is answered. |
+| `initialize` answers `2025-11-25`, not `2026-07-28` | A pre-2026-07-28 harness rejects the native revision silently. | Expected: the handshake is compatibility only; the service still speaks `2026-07-28`. |
 | `coordinator exited before the handshake` | The coordinator died as this shim joined it, for example a concurrent install stopped it. | Start a new shim; nothing is replayed. |
 | `runtime directory … is not a directory` / `is not owned by uid` | A squatted, symlinked or foreign-owned runtime path, usually under `/tmp`. | Remove the path or set `ONTOGRAPH_RUNTIME_DIR` to a directory you own (`0700`). |
 | `-32001` from the shim | The store's coordinator was at its connection or request cap. | Reopen the session; the cap sheds a connection, it does not lose data. |
