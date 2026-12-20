@@ -22,6 +22,8 @@ The service is a stdio MCP server. Point a harness at the binary and the store d
   option and not part of this block.
 - There is no `initialize` handshake and no session. The first call must be `server/discover`;
   the service speaks MCP revision `2026-07-28` and rejects `initialize` as an unknown method.
+- `tools/list` answers the six served tools with their `inputSchema`, so a harness that builds its
+  tool catalog from it needs no shim. A harness that sends `initialize` first still cannot connect.
 
 ## Result carrier
 
@@ -33,5 +35,6 @@ top level; a harness that expects the standard carrier can read `content`/`struc
 Refusals are still results (`status: "refused"`, no `isError`); a genuine fault stays a JSON-RPC
 error frame, and `server/discover` is a plain result with no carrier.
 
-Whether a specific third-party harness accepts that carrier is **untested**. The recorded smoke
-in [transcript.txt](transcript.txt) is the scripted client's run, not a harness run.
+Every `tools/call` result also carries `resultType: "complete"`, which revision `2026-07-28`
+requires. The recorded smoke in [transcript.txt](transcript.txt) is the scripted client's run;
+OpenCode 2.5.1 is the third-party harness known to connect over stdio.

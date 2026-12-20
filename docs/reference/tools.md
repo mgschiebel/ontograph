@@ -17,6 +17,24 @@ transform
 Each call is `tools/call` with `{"name": "<tool>", "arguments": {...}}`. There is no session and
 no `initialize` handshake; the first call is `server/discover`. Arguments are ordinary JSON.
 
+## Discovery (`tools/list`)
+
+A server that declares the `tools` capability must answer `tools/list` (MCP tools §
+"Capabilities"), so this service does. The result is the manifest's served set, in the manifest's
+order, with each tool's JSON Schema:
+
+```json
+{"resultType": "complete", "ttlMs": 60000, "cacheScope": "public",
+ "tools": [{"name": "describe",
+            "description": "Details on one class or predicate: …",
+            "inputSchema": {"type": "object", "required": ["iri"], "properties": {"iri": {"type": "string"}}}}]}
+```
+
+`description` is the same sentence the manifest publishes as `semantics`; `inputSchema` is the
+argument shape described on this page. The set is static — it does not vary by caller or between
+calls — so the result carries the discover TTL and a `public` scope. Every `tools/call` result
+carries `resultType: "complete"` at the top level, beside the envelope and its carrier copies.
+
 ## Attach scope (`graphs`)
 
 Every read — `query`, `describe`, `trace`, `explain` — accepts `graphs: ["<graph IRI>", …]`, the
@@ -199,8 +217,9 @@ completeness.note
 
 A `tools/call` `result` carries MCP's standard tool-result carrier **alongside** the envelope,
 not instead of it: the six envelope fields stay at the top level, `content` is a single
-`{"type": "text", "text": "<envelope JSON>"}` block, and `structuredContent` is the same
-envelope object. A refusal uses the same shape with `status: "refused"` and sets no `isError`.
+`{"type": "text", "text": "<envelope JSON>"}` block, `structuredContent` is the same
+envelope object, and `resultType` is `"complete"` (revision `2026-07-28` requires it on every
+result). A refusal uses the same shape with `status: "refused"` and sets no `isError`.
 A genuine fault stays a JSON-RPC error frame ([failures.md](failures.md)), and
 `server/discover` carries no carrier. Source: `src/transport.rs` `tool_result_carrier`; ticket
 #84.

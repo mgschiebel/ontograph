@@ -13,6 +13,7 @@
 use crate::model::{Quad, Term};
 use crate::response::{PAGE_CAP_BYTES, STATE_HANDLE_TTL_SECONDS};
 use crate::store::{Store, StoreError};
+
 use std::collections::HashSet;
 
 /// MCP revisions this server speaks. Only the sessionless `2026-07-28` revision (#15).
@@ -21,8 +22,8 @@ pub const SUPPORTED_VERSIONS: &[&str] = &["2026-07-28"];
 /// `_meta` key the manifest travels under.
 pub const MANIFEST_KEY: &str = "ontograph/manifest";
 
-/// Freshness window for the discover result (#15 makes `ttlMs` explicit).
-const DISCOVER_TTL_MS: u64 = 60_000;
+/// Freshness window for the discover and tools/list results (#15 makes `ttlMs` explicit).
+pub(crate) const DISCOVER_TTL_MS: u64 = 60_000;
 
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 
@@ -143,11 +144,13 @@ pub struct ManifestCapabilities {
     pub transform: bool,
 }
 
-/// One tool and its one-line semantics.
+/// One tool, its one-line semantics, and the JSON Schema `tools/list` publishes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToolDescriptor {
     pub name: &'static str,
     pub semantics: &'static str,
+    /// `inputSchema` for `tools/list`, as JSON text; the transport parses it on a list call.
+    pub input_schema: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,32 +223,116 @@ pub struct DiscoverResult {
 
 /// The served tools (settled 2026-12-13 on #76; `as_of` joined in #55); there is no Update
 /// tool. `ask`/`validate` join the list with their slices.
-const TOOLS: [ToolDescriptor; 6] = [
+pub(crate) const TOOLS: [ToolDescriptor; 6] = [
     ToolDescriptor {
         name: "query",
         semantics: "Bounded, read-only SPARQL query; no Update.",
+        input_schema: QUERY_SCHEMA,
     },
     ToolDescriptor {
         name: "as_of",
         semantics: "The bounded query over a pinned commit version or RFC3339 instant.",
+        input_schema: AS_OF_SCHEMA,
     },
     ToolDescriptor {
         name: "describe",
         semantics: "Details on one class or predicate: counts, properties and usage; pinnable to a commit.",
+        input_schema: DESCRIBE_SCHEMA,
     },
     ToolDescriptor {
         name: "trace",
         semantics: "Path from one entity to another, marking stale edges explicitly; pinnable to a commit.",
+        input_schema: TRACE_SCHEMA,
     },
     ToolDescriptor {
         name: "explain",
         semantics: "Provenance and derivation for a node, assertion or path; pinnable to a commit.",
+        input_schema: EXPLAIN_SCHEMA,
     },
     ToolDescriptor {
         name: "transform",
         semantics: "Opt-in write of assertions and retractions with actor, validity and policy.",
+        input_schema: TRANSFORM_SCHEMA,
     },
 ];
+
+const QUERY_SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "sparql": {"type": "string"},
+        "graphs": {"type": "array", "items": {"type": "string"}, "description": "Attach set; omitted means urn:graph:default only."},
+        "handle": {"type": "string"},
+        "cursor": {"type": "string"}
+    }
+}"#;
+
+const AS_OF_SCHEMA: &str = r#"{
+    "type": "object",
+    "required": ["sparql"],
+    "properties": {
+        "sparql": {"type": "string"},
+        "version": {"type": "integer", "description": "Commit version to pin."},
+        "at": {"type": "string", "description": "RFC3339 UTC instant to pin."},
+        "graphs": {"type": "array", "items": {"type": "string"}, "description": "Attach set; omitted means urn:graph:default only."},
+        "handle": {"type": "string"},
+        "cursor": {"type": "string"}
+    }
+}"#;
+
+const DESCRIBE_SCHEMA: &str = r#"{
+    "type": "object",
+    "required": ["iri"],
+    "properties": {
+        "iri": {"type": "string"},
+        "graphs": {"type": "array", "items": {"type": "string"}, "description": "Attach set; omitted means urn:graph:default only."},
+        "version": {"type": "integer", "description": "Commit version to pin."},
+        "at": {"type": "string", "description": "RFC3339 UTC instant to pin."}
+    }
+}"#;
+
+const TRACE_SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "from": {"type": "string"},
+        "to": {"type": "string"},
+        "graphs": {"type": "array", "items": {"type": "string"}, "description": "Attach set; omitted means urn:graph:default only."},
+        "handle": {"type": "string"},
+        "cursor": {"type": "string"},
+        "version": {"type": "integer", "description": "Commit version to pin."},
+        "at": {"type": "string", "description": "RFC3339 UTC instant to pin."}
+    }
+}"#;
+
+const EXPLAIN_SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "iri": {"type": "string"},
+        "from": {"type": "string"},
+        "graphs": {"type": "array", "items": {"type": "string"}, "description": "Attach set; omitted means urn:graph:default only."},
+        "handle": {"type": "string"},
+        "cursor": {"type": "string"},
+        "version": {"type": "integer", "description": "Commit version to pin."},
+        "at": {"type": "string", "description": "RFC3339 UTC instant to pin."}
+    }
+}"#;
+
+const TRANSFORM_SCHEMA: &str = r#"{
+    "type": "object",
+    "required": ["actor"],
+    "properties": {
+        "actor": {"type": "string"},
+        "client_id": {"type": "string"},
+        "expected_head": {"type": "integer"},
+        "policy": {"type": "string", "enum": ["fail", "warn", "quarantine"]},
+        "at": {"type": "string"},
+        "valid_from": {"type": "string"},
+        "valid_to": {"type": "string"},
+        "assert": {"type": "array", "items": {"type": "object"}},
+        "retract": {"type": "array", "items": {"type": "string"}},
+        "reinstate": {"type": "array", "items": {"type": "string"}},
+        "trust": {"type": "string", "enum": ["curated", "machine-extracted"]}
+    }
+}"#;
 
 const INSTRUCTIONS: &str = "This server answers from its RDF graph. Use the schema in two-step: \
 read the class and property counts in the discover manifest, then call describe on one class or \
