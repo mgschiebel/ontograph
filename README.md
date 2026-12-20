@@ -54,8 +54,8 @@ batch is `validated`, a violating batch is refused.
 
 ### 2. Discover, then ask
 
-There is no `initialize` handshake and no session. Start the service on the store and send one
-JSON object per line; it replies one line per request, in order. This block is the whole
+There is no session and no `initialize` handshake on this path. Start the service on the store and
+send one JSON object per line; it replies one line per request, in order. This block is the whole
 walkthrough after install:
 
 ```sh
