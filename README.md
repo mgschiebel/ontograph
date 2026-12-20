@@ -4,7 +4,10 @@ Ontograph is a local MCP service that owns an RDF graph and answers agent querie
 citations. It loads a digest-pinned ontology pack, serves six tools over newline-delimited
 JSON-RPC on stdio, and discloses the pack, counts and policies in `server/discover`.
 
-## Status and limits (0.1.0)
+A prebuilt static-musl binary and a self-contained tarball (binary, licence, `Containerfile`,
+example pack) are attached to each GitHub Release; the instructions below build from source.
+
+## Status and limits (0.1.1)
 
 - **Local and single-user.** stdio, or Streamable HTTP bound to loopback only. There is no TLS,
   no authentication and no remote claim; same-uid access is the trust boundary.

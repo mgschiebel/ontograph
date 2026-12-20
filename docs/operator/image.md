@@ -1,8 +1,9 @@
 # Running the release image
 
-The release artefact is the stripped static-musl binary (`ontograph`); the container is one layer
-built around that same binary with no base image or userland. It serves the same stdio and loopback
-HTTP transports as the bare binary. The image is **not published to a registry for 0.1.0** — build
+The release ships a self-contained tarball (the stripped static-musl binary, `LICENSE`, `NOTICE`,
+the `Containerfile` and the example pack) plus the bare binary; the container is one layer built
+around that same binary with no base image or userland. It serves the same stdio and loopback
+HTTP transports as the bare binary. The image is **not published to a registry for 0.1.1** — build
 it locally from the released binary; registry publication is revisited at 1.0.0.
 Sources: `Containerfile`, `scripts/build-image.sh`, `scripts/smoke-image.sh`, `docs/purity.md`;
 ticket #63.
@@ -27,14 +28,14 @@ It builds `target/x86_64-unknown-linux-musl/release/ontograph` with
 that file as the build context, and tags `ontograph:local` by default (`IMAGE=`, `VERSION=`,
 `CONTAINER_ENGINE=` override).
 
-Measured 2026-12-19 on the 0.1.0 tree (built and smoke-tested on this host; the image lives only in
+Measured 2026-12-19 on the 0.1.1 tree (built and smoke-tested on this host; the image lives only in
 the local container runtime):
 
 | Artefact | Size | Notes |
 |---|---|---|
 | Binary | 4,445,096 bytes (4.24 MiB) | static-pie, stripped; 3.76 MiB under T1 |
-| Image | 4,449,758 bytes (4.24 MiB) | one layer, `FROM scratch` |
-| Binary digest | `sha256:3578b31d95a4aa856fa403dd994ceff8402f1f6769db8ae68db030dab2f7b988` | `sha256sum` |
+| Image | 4,449,769 bytes (4.24 MiB) | one layer, `FROM scratch` |
+| Binary digest | `sha256:2c36a46a710d463f8f86acb65e30d637252d6b5833f1c58d68cdb17cd97cf345` | `sha256sum` |
 | TLS provider | **none linked** | no `rustls`, `ring` or OpenSSL in `Cargo.lock`; HTTP is plaintext and loopback-only. When TLS lands, record `ring` (last tier) or a pure-Rust provider here. |
 
 ## Run

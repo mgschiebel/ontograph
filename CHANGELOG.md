@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.1 — 2026-12-19
+
+Packaging release; no behaviour change from 0.1.0.
+
+- The release now includes a self-contained tarball: the static-musl binary (executable bit
+  preserved), `LICENSE`, `NOTICE`, `Containerfile`, the example pack under
+  `docs/examples/minimal-pack/`, `README.md` and this changelog. Installing from the tarball needs
+  nothing else; the bare binary and its checksum remain for scripted installs.
+- Includes the 0.1.0 post-release fixes: the shim reports a killed coordinator with the ADR-0006
+  diagnostic instead of a raw `ECONNRESET`, and the HTTP transport test retries a stolen ephemeral
+  port (both were CI-only flakes); `sha2` bumped in `eval/` and `testpack/`.
+
 ## 0.1.0 — 2026-12-19
 
 First public release. The service is licensed AGPL-3.0-only and is local-only by design.
