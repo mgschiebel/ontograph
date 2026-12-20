@@ -9,9 +9,9 @@ record required by acceptance criterion 2 of #36 and by the purity axis in servi
 | Check | Result | Evidence |
 |---|---|---|
 | Purity tier | **pure Rust (tier 1)**: no C/C++ source compiled, no `cc`/`bindgen`/`cmake`/`-sys` build crate | `Cargo.lock` and `cargo tree -e normal,build` have no such package; poisoned-toolchain build below |
-| T1 size boundary | **≤ 8 MiB (T1)** | 4,445,096 bytes = **4.24 MiB**; 3,943,512 bytes = 3.76 MiB headroom |
+| T1 size boundary | **≤ 8 MiB (T1)** | 4,453,288 bytes = **4.25 MiB**; 3,935,320 bytes = 3.75 MiB headroom |
 | Binary shape | static, stripped | `file`: `ELF 64-bit LSB pie executable … static-pie linked … stripped` |
-| Binary digest | `sha256:2c36a46a710d463f8f86acb65e30d637252d6b5833f1c58d68cdb17cd97cf345` | `sha256sum` on the current artefact (0.1.1 tree, 2026-12-19) |
+| Binary digest | `sha256:d1a3eea36fd5c9863b63c60eb2cffc04ca6c75aae5ba4fef1cee3551dd51d051` | `sha256sum` on the current artefact (0.1.2 tree, 2026-12-20) |
 | TLS provider | **none linked** | `Cargo.lock` has no `rustls`, `ring` or OpenSSL package. HTTP is plaintext and loopback-only. When TLS lands it must record `ring` (last tier) or a pure-Rust provider here. |
 | OCI image | built and smoke-tested from this binary on the 0.1.1 tree (`FROM scratch`) | `scripts/build-image.sh`, `scripts/smoke-image.sh`; see [operator/image.md](operator/image.md) |
 

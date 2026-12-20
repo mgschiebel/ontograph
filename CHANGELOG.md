@@ -1,13 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 — 2026-12-20
+
+The first release a `2026-07-28` harness can attach to without a local shim: the blocker was
+`tools/list`, not the handshake.
 
 - Serve `tools/list`. A server that declares the `tools` capability must answer it (MCP tools §
   "Capabilities"); the result is the discover manifest's served set, in the same order, with each
   tool's `inputSchema`, plus the required `ttlMs`/`cacheScope` hints.
 - Every `tools/call` result now carries `resultType: "complete"`, which revision `2026-07-28`
-  requires on all results. Harnesses that validate results (OpenCode 2.5.1) rejected the service
+  requires on all results. Harnesses that validate results (OpenCode) rejected the service
   without it.
+- Answer `initialize` as fallback compatibility (#101). It is **not** on the path a real client
+  takes: OpenCode 2.6.6 goes `server/discover` -> `tools/list` with no handshake. A client whose
+  `discover` yields nothing usable falls back to `initialize`, and such a client drops the
+  connection when the result names the native `2026-07-28` revision. The result therefore carries
+  `protocolVersion` `2025-11-25` (or `2025-06-18` when asked), `capabilities` and `serverInfo`,
+  and creates no session. Insurance, not the fix: `tools/list` above is what a 2026-07-28 client
+  needed.
 
 ## 0.1.1 — 2026-12-19
 

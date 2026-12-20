@@ -20,10 +20,13 @@ The service is a stdio MCP server. Point a harness at the binary and the store d
 - This block is local-only: stdin/stdout, no URL, no port, no auth, no network listener. The
   binary's only other listener is `--http` bound to a loopback address, which is a separate
   option and not part of this block.
-- There is no `initialize` handshake and no session. The first call must be `server/discover`;
-  the service speaks MCP revision `2026-07-28` and rejects `initialize` as an unknown method.
+- There is no session. The first call is `server/discover`; the service speaks MCP revision
+  `2026-07-28`. If `discover` returns nothing usable to a client, it may fall back to
+  `initialize`; that is answered with `2025-11-25` or `2025-06-18` — never the native revision,
+  which such a client silently rejects. On the normal path no handshake is sent (OpenCode 2.6.6
+  goes straight to `tools/list`).
 - `tools/list` answers the six served tools with their `inputSchema`, so a harness that builds its
-  tool catalog from it needs no shim. A harness that sends `initialize` first still cannot connect.
+  tool catalog from it needs no shim, before or after an `initialize`.
 
 ## Result carrier
 

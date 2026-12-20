@@ -70,7 +70,7 @@ stream on a single bad frame.
 |---|---|
 | `-32700` | The frame is not one JSON object: malformed JSON, or valid JSON that is not an object (array, string, number). The reply carries `id: null`. |
 | `-32600` | The frame is a JSON object but has no `method`. The reply echoes the request `id`. |
-| `-32601` | Unknown method, including `initialize`. |
+| `-32601` | Unknown method; `initialize` is served as a compatibility handshake. |
 | `-32602` | `tools/call` has no tool name, or names a tool the service does not serve. |
 | `-32603` | A tool argument is malformed, or the store fails while serving. |
 | `-32020` | HTTP only: the `MCP-Protocol-Version` header and the request's `params._meta` version are both present and disagree. Returned as HTTP 400. |

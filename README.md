@@ -7,13 +7,15 @@ JSON-RPC on stdio, and discloses the pack, counts and policies in `server/discov
 A prebuilt static-musl binary and a self-contained tarball (binary, licence, `Containerfile`,
 example pack) are attached to each GitHub Release; the instructions below build from source.
 
-## Status and limits (0.1.1)
+## Status and limits (0.1.2)
 
 - **Local and single-user.** stdio, or Streamable HTTP bound to loopback only. There is no TLS,
   no authentication and no remote claim; same-uid access is the trust boundary.
-- **No `initialize` handshake.** `server/discover` is the first call; a harness that requires the
-  classic handshake will not connect. `tools/list` is served, so a harness that discovers tools
-  through it (OpenCode did) connects with no shim.
+- **No sessions; `initialize` is fallback compatibility.** `server/discover` then `tools/list` is
+  the path a `2026-07-28` client takes (OpenCode 2.6.6 does, with no handshake). A client whose
+  `discover` yields nothing usable falls back to `initialize`; it is answered with `2025-11-25` or
+  `2025-06-18`, never the native revision, which such a client silently rejects. No session
+  either way.
 - **Reads only in practice.** `transform` is advertised but refuses while writes are disabled;
   every installation is `strict` with undeclared terms refused.
 - **No logs.** Failures go to stderr; there is nothing to rotate yet.
@@ -177,8 +179,10 @@ the six envelope fields (`status`, `facts`, `citations`, `path`, `ontology_terms
 `{"type": "text", "text": "<envelope JSON>"}` block, and `structuredContent` is the same envelope
 object. A plain client reads the top level; a harness that expects the standard carrier reads
 `content`/`structuredContent`. A refusal is still a result (`status: "refused"`, no `isError`); a
-genuine fault stays a JSON-RPC error frame. Tools are listed through `tools/list`; a harness that
-insists on an `initialize` handshake still cannot connect (OpenCode 2.5.1 connects without one).
+genuine fault stays a JSON-RPC error frame. Tools are listed through `tools/list`, which is all a
+`2026-07-28` client needs (OpenCode 2.6.6 lists the six tools and never handshakes). `initialize`
+is answered only as the legacy fallback, with `2025-11-25` or `2025-06-18`, so a client whose
+`discover` returns nothing usable still attaches instead of dying.
 
 ## Tests
 

@@ -1,7 +1,9 @@
 # Discover
 
-`server/discover` is the mandatory first call. The service speaks MCP revision `2026-07-28` with
-no sessions and no `initialize` handshake; every call is self-contained. A `tools/list` call
+`server/discover` is the mandatory first call for a `2026-07-28` client. The service speaks that
+revision with no sessions; `initialize` is served as fallback compatibility for older harnesses
+(`2025-11-25` or `2025-06-18`, never the native revision) and creates no state. Every call is
+self-contained. A `tools/list` call
 answers the same tool set with each tool's `inputSchema` ([tools.md](tools.md#discovery)). Source:
 `src/discover.rs`, `src/transport.rs`; spec §3.1; #15.
 
