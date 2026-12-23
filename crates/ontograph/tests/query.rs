@@ -725,9 +725,9 @@ fn unsupported_constructs_are_refused_with_a_narrowing_hint() {
             "select",
         ),
         (
-            "SELECT ?s WHERE { ?s ?p ?o MINUS { ?s <urn:ex:p> ?o } }",
+            "SELECT ?s WHERE { ?s ?p ?o FILTER NOT EXISTS { ?s <urn:ex:p> ?o } }",
+            "exists",
             "minus",
-            "optional",
         ),
         ("SELECT ?s WHERE { ?s !<urn:ex:p> ?o }", "!", "path"),
     ];

@@ -30,7 +30,8 @@ Two rules follow from the table:
 - supported | path-one-or-more
 - refused | zero-or-one-path | use the supported property paths /, ^, |, *, +
 - refused | negated-property-set | express the positive property path with alternatives (|) instead
-- refused | minus | use OPTIONAL with a FILTER instead of MINUS
+- supported | minus
+- refused | exists | write the anti-join as MINUS instead of FILTER NOT EXISTS
 - refused | union | use a property path alternative (|) instead of UNION
 - refused | graph | query the default graph instead of a GRAPH block
 - refused | bind | put the condition in FILTER instead of BIND
@@ -55,6 +56,11 @@ variables, IRIs and literals. `STRSTARTS`, `STRENDS` and `CONTAINS` are evaluate
 literals (simple or `xsd:string`); a non-string argument is a type error, which makes that FILTER
 false rather than refusing the query. `REGEX` and every other function — arithmetic, `IF`,
 `COALESCE`, `IN`, `EXISTS` — are refused.
+
+`MINUS` is supported and evaluates as SPARQL specifies: a left row is removed only when a right
+row is compatible with it **and shares at least one variable**, so a pattern with a disjoint
+variable set removes nothing. `FILTER NOT EXISTS` is refused with a hint to write `MINUS`; the
+anti-join is the same question, and one spelling is enough for a bounded subset.
 
 Property paths are the exception worth stating twice, because this is where a reader guessed
 wrong: `/`, `^`, `|`, `*` and `+` are **supported and evaluated** (`path-one-or-more` is a real
