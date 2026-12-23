@@ -39,9 +39,10 @@ Two rules follow from the table:
 - refused | subquery | use a single SELECT without a subquery
 - refused | count | use SELECT with LIMIT and count rows client-side
 - refused | group-by | use SELECT with LIMIT and count rows client-side
+- supported | strstarts
+- supported | strends
+- supported | contains
 - refused | regex | use =, !=, &&, || or BOUND in FILTER
-- refused | strstarts | use =, !=, &&, || or BOUND in FILTER
-- refused | contains | use =, !=, &&, || or BOUND in FILTER
 - refused | ask | select
 - refused | describe | describe
 - refused | from | remove the dataset clause and query the installed graphs
@@ -50,8 +51,10 @@ Two rules follow from the table:
 <!-- /docs-contract:subset -->
 
 What counts as `filter-equality`: `=`, `!=`, `&&`, `||`, `NOT`, `sameTerm` and `BOUND` over
-variables, IRIs and literals. Arithmetic, `IF`, `COALESCE`, `IN`, `EXISTS`, `REGEX`, `CONTAINS`,
-`STRSTARTS` and every other function are the `regex`/`strstarts`/`contains` refusals above.
+variables, IRIs and literals. `STRSTARTS`, `STRENDS` and `CONTAINS` are evaluated over string
+literals (simple or `xsd:string`); a non-string argument is a type error, which makes that FILTER
+false rather than refusing the query. `REGEX` and every other function — arithmetic, `IF`,
+`COALESCE`, `IN`, `EXISTS` — are refused.
 
 Property paths are the exception worth stating twice, because this is where a reader guessed
 wrong: `/`, `^`, `|`, `*` and `+` are **supported and evaluated** (`path-one-or-more` is a real

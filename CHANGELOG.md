@@ -14,6 +14,9 @@ default is unchanged: a fresh install still refuses every transform.
   predicate and leaves zero state.
 - A batch is all-or-nothing: one bad triple in a delta of many applies zero times. Already true of
   the single commit; now pinned by a mixed-batch test.
+- `STRSTARTS`, `STRENDS` and `CONTAINS` are evaluated in `FILTER` over string literals, so the
+  prose corpora that live in this graph can be searched; a non-string argument is a SPARQL type
+  error (filter false), not a refusal. `REGEX` stays refused.
 - The digest stays the seed: writes are deltas with their own assertion identities, so the pack
   binding is never rewritten. Documented in the operator manual and the graph model.
 

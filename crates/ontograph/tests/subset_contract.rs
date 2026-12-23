@@ -74,6 +74,7 @@ fn probe(id: &str) -> &'static str {
         "group-by" => "SELECT ?p (COUNT(?o) AS ?n) WHERE { ?s ?p ?o } GROUP BY ?p",
         "regex" => "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l FILTER (REGEX(?l, \"alp\")) }",
         "strstarts" => "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l FILTER (STRSTARTS(?l, \"al\")) }",
+        "strends" => "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l FILTER (STRENDS(?l, \"ha\")) }",
         "contains" => "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l FILTER (CONTAINS(?l, \"ph\")) }",
         "ask" => "ASK { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l }",
         "describe" => "DESCRIBE <https://example.org/minimal-pack#alpha>",
@@ -170,5 +171,41 @@ fn an_empty_supported_path_is_no_results_not_a_refusal() {
     assert_eq!(
         missing["status"], "no_results",
         "a supported path with no match is an answer: {missing}"
+    );
+}
+
+/// The three string predicates are real matching, not accepted-and-inert: a wrong prefix filters
+/// the row out, and a non-string argument is a type error (FILTER false), not a refusal.
+#[test]
+fn string_filters_match_and_a_type_error_is_false_not_a_refusal() {
+    let store = MemoryStore::open(Path::new("memory")).expect("memory store opens");
+    load_pack(&pack_dir(), &store).expect("the example pack loads");
+
+    let matching = served(
+        &store,
+        &format!(
+            "SELECT ?l WHERE {{ <{PACK}alpha> <{PACK}hasLabel> ?l FILTER (STRSTARTS(?l, \"al\")) }}"
+        ),
+    );
+    assert_eq!(matching["status"], "ok", "{matching}");
+    assert_eq!(matching["facts"].as_array().map(Vec::len), Some(1), "{matching}");
+
+    let not_matching = served(
+        &store,
+        &format!(
+            "SELECT ?l WHERE {{ <{PACK}alpha> <{PACK}hasLabel> ?l FILTER (STRSTARTS(?l, \"zz\")) }}"
+        ),
+    );
+    assert_eq!(not_matching["status"], "no_results", "{not_matching}");
+
+    let type_error = served(
+        &store,
+        &format!(
+            "SELECT ?l WHERE {{ <{PACK}alpha> <{PACK}hasLabel> ?l FILTER (CONTAINS(?l, 42)) }}"
+        ),
+    );
+    assert_eq!(
+        type_error["status"], "no_results",
+        "a non-string argument is a SPARQL type error, so the filter is false: {type_error}"
     );
 }

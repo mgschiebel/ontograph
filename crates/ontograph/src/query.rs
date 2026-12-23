@@ -34,6 +34,7 @@ const RDF_PROPERTY: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#Property"
 
 const RDFS_CLASS: &str = "http://www.w3.org/2000/01/rdf-schema#Class";
 const RDFS_RANGE: &str = "http://www.w3.org/2000/01/rdf-schema#range";
+const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
 
 const OWL_CLASS: &str = "http://www.w3.org/2002/07/owl#Class";
 const OWL_OBJECT_PROPERTY: &str = "http://www.w3.org/2002/07/owl#ObjectProperty";
@@ -423,6 +424,13 @@ fn validate_expression(expression: &al::Expression) -> Result<(), QueryError> {
             validate_expression(right)
         }
         al::Expression::Not(inner) => validate_expression(inner),
+        al::Expression::FunctionCall(
+            al::Function::StrStarts | al::Function::StrEnds | al::Function::Contains,
+            args,
+        ) if args.len() == 2 => {
+            validate_expression(&args[0])?;
+            validate_expression(&args[1])
+        }
         _ => Err(unsupported(
             "expression",
             "use =, !=, &&, || or BOUND in FILTER",
@@ -1292,6 +1300,12 @@ fn eval_bool(expression: &al::Expression, bindings: &BTreeMap<String, Term>) -> 
                 (Some(left), Some(right)) if left == right
             )
         }
+        al::Expression::FunctionCall(function, args) if args.len() == 2 => match function {
+            al::Function::StrStarts => string_match(&args[0], &args[1], bindings, |value, prefix| value.starts_with(prefix)),
+            al::Function::StrEnds => string_match(&args[0], &args[1], bindings, |value, suffix| value.ends_with(suffix)),
+            al::Function::Contains => string_match(&args[0], &args[1], bindings, |value, needle| value.contains(needle)),
+            _ => false,
+        },
         al::Expression::Bound(variable) => bindings.contains_key(variable.as_str()),
         al::Expression::Variable(_) | al::Expression::NamedNode(_) | al::Expression::Literal(_) => {
             eval_value(expression, bindings)
@@ -1299,6 +1313,29 @@ fn eval_bool(expression: &al::Expression, bindings: &BTreeMap<String, Term>) -> 
                 .is_some_and(effective_boolean_value)
         }
         _ => false,
+    }
+}
+
+/// `STRSTARTS`/`STRENDS`/`CONTAINS` over string literals (simple or `xsd:string`). A non-string
+/// argument is a type error, which makes the FILTER false, as SPARQL specifies.
+fn string_match(
+    left: &al::Expression,
+    right: &al::Expression,
+    bindings: &BTreeMap<String, Term>,
+    test: impl Fn(&str, &str) -> bool,
+) -> bool {
+    match (string_value(left, bindings), string_value(right, bindings)) {
+        (Some(left), Some(right)) => test(&left, &right),
+        _ => false,
+    }
+}
+
+fn string_value(expression: &al::Expression, bindings: &BTreeMap<String, Term>) -> Option<String> {
+    match eval_value(expression, bindings) {
+        Some(Term::Literal(literal)) if literal.datatype().as_str() == XSD_STRING => {
+            Some(literal.value().to_owned())
+        }
+        _ => None,
     }
 }
 
