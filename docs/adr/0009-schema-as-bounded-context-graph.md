@@ -30,13 +30,14 @@ page.
    in `query.rs::declarations`, under which a stray data-graph triple could declare a term and a
    schema edit in one context could authorise a write in another. A write is checked against the
    schema graphs of the graphs it targets.
-5. **Strict reads do not straddle a schema epoch.** A schema epoch is the interval between two
-   mutations of one schema graph. An unpinned read sees the head epoch and is always legal; a
-   pinned read resolves to exactly one epoch. A read whose requested window contains a mutation of
-   an attached schema graph is refused, naming the context, the mutation activity IRI and its
-   instant — instead of silently interpreting one window under two vocabularies. Epochs are per
-   schema graph, so a mutation in context A does not refuse a read of context B. `diff` and schema
-   history are the operations allowed to span epochs; they report per epoch.
+5. **A read is always inside one schema epoch; only `changes` spans epochs.** A schema epoch is the
+   interval between two mutations of one schema graph. An unpinned read sees the head epoch; a
+   pinned read resolves to exactly one. No read carries a range, so a read can never mix two
+   vocabularies, and `query` needs no epoch refusal. The `changes` tool (`from`/`to`, or two pins)
+   is the only operation that spans epochs: it reports the delta per epoch, naming the mutation
+   activity IRI and its instant, and it reads the provenance graph so a mutation that was later
+   undone still appears. Epochs are per schema graph, so a mutation in context A is invisible to a
+   read of context B.
 6. **Contradictory current schema statements are violations, not last-writer-wins.** Two current
    `rdfs:subClassOf` assertions for one class are reported under the installation's violation
    policy (`warn` records them, `quarantine` diverts the batch), using the existing machinery.
@@ -83,6 +84,8 @@ urn:graph:quarantine    service-owned violations
 - `server/discover` must report graphs with their role and digest, and the manifest's single pack
   identity becomes a seed identity per schema graph.
 - Term introspection is per context and paged; it cannot be a single unpaged discover payload.
+- `changes` subsumes the diff planned as W5: one tool over an attached graph set, grouping schema
+  graphs per epoch and data graphs per pin, so the tool surface stays inside the 3–8 budget.
 - A schema change and the data migration it implies belong in one transform batch: strict mode
   refuses reads naming a retracted term, so a rename without migration leaves history and no
   current view. Documented practice; nothing enforces it yet.
@@ -92,9 +95,6 @@ urn:graph:quarantine    service-owned violations
 
 ## Not settled here
 
-- **Read-window shape.** The epoch rule (5) needs an argument that expresses a window — a
-  `from`/`to` pair on `query`/`as_of`, or a validity filter admitted in strict mode. That is a wire
-  decision and the rule stays an intention until it lands.
 - **Per-graph CAS.** `expected_head` is dataset-wide, so two agents editing different contexts
   contend. A per-graph head, or a per-graph CAS token, is the honest primitive; not decided.
 - **Aggregate-row citations.** `COUNT`/`GROUP BY` still need a citation shape before R2 can ship.
