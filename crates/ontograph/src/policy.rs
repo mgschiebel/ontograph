@@ -80,8 +80,14 @@ impl PolicyHook for PolicyChecks<'_> {
         };
         let effective = self.requested.bounded_by(self.installation);
 
-        let mut violations = declared_term_violations(&quads, request.add);
+        let declared = query::declarations(&quads);
+        let mut violations = declared_term_violations(&declared, request.add);
         let strict_undeclared = self.mode == PolicyMode::Strict && !violations.is_empty();
+        // A declared predicate given an object of the wrong kind is a structural error, not a
+        // vocabulary policy: it rejects under `fail` in every mode.
+        let range_violations = range_kind_violations(&declared, request.add);
+        let declared_failure = strict_undeclared || !range_violations.is_empty();
+        violations.extend(range_violations);
 
         let shapes: Vec<Quad> = quads
             .iter()
@@ -115,7 +121,7 @@ impl PolicyHook for PolicyChecks<'_> {
         if violations.is_empty() {
             return PolicyOutcome::Allow;
         }
-        if effective == ViolationPolicy::Fail && (strict_undeclared || shape_failure) {
+        if effective == ViolationPolicy::Fail && (declared_failure || shape_failure) {
             return PolicyOutcome::Reject(violations);
         }
         match effective {
@@ -129,8 +135,7 @@ impl PolicyHook for PolicyChecks<'_> {
     }
 }
 
-fn declared_term_violations(quads: &[Quad], add: &[Quad]) -> Vec<Violation> {
-    let declared = query::declarations(quads);
+fn declared_term_violations(declared: &query::Declarations, add: &[Quad]) -> Vec<Violation> {
     let mut violations = Vec::new();
     for quad in add {
         let predicate = quad.predicate.as_str();
@@ -152,6 +157,42 @@ fn declared_term_violations(quads: &[Quad], add: &[Quad]) -> Vec<Violation> {
         }
     }
     violations
+}
+
+/// The `rdfs:range` kind check (#101 W2): a literal where the pack declares a class, or a resource
+/// where it declares a datatype, is refused by name. Domain is not checked: RDF subjects are never
+/// literals, so the only meaningful domain check is class membership, which is inference.
+fn range_kind_violations(declared: &query::Declarations, add: &[Quad]) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    for quad in add {
+        let Some(ranges) = declared.ranges.get(quad.predicate.as_str()) else {
+            continue;
+        };
+        let datatype = ranges.iter().all(|range| is_datatype(range));
+        let class = ranges.iter().all(|range| !is_datatype(range));
+        if datatype == class {
+            // No range, or mixed datatype/class ranges: an OWL intersection, which is inference.
+            continue;
+        }
+        let literal = matches!(quad.object, Term::Literal(_));
+        if (datatype && !literal) || (class && literal) {
+            let expected = if datatype { "a literal" } else { "a resource" };
+            violations.push(Violation {
+                shape: "range-mismatch".into(),
+                detail: format!(
+                    "transform asserts <{}> with an object that is not {expected}, against its \
+                     declared range {ranges:?}",
+                    quad.predicate.as_str()
+                ),
+            });
+        }
+    }
+    violations
+}
+
+fn is_datatype(iri: &str) -> bool {
+    iri.starts_with("http://www.w3.org/2001/XMLSchema#")
+        || iri == "http://www.w3.org/2000/01/rdf-schema#Literal"
 }
 
 /// A shape-derived violation keeps the fields §4.4 requires in the record.
@@ -201,4 +242,77 @@ fn is_service_graph(quad: &Quad) -> bool {
     is_graph(quad, PROVENANCE_GRAPH)
         || is_graph(quad, SHAPES_GRAPH)
         || is_graph(quad, QUARANTINE_GRAPH)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query::Declarations;
+    use std::collections::{HashMap, HashSet};
+
+    fn declared(ranges: &[(&str, &str)]) -> Declarations {
+        let mut map: HashMap<String, HashSet<String>> = HashMap::new();
+        for (predicate, range) in ranges {
+            map.entry((*predicate).to_owned())
+                .or_default()
+                .insert((*range).to_owned());
+        }
+        Declarations {
+            classes: HashSet::new(),
+            properties: HashSet::new(),
+            ranges: map,
+        }
+    }
+
+    fn quad(predicate: &str, object: Term) -> Quad {
+        Quad::new(
+            crate::model::NamedNode::new("urn:ex:s").expect("IRI"),
+            crate::model::NamedNode::new(predicate).expect("IRI"),
+            object,
+            GraphName::DefaultGraph,
+        )
+    }
+
+    fn iri(value: &str) -> Term {
+        Term::NamedNode(crate::model::NamedNode::new(value).expect("IRI"))
+    }
+
+    fn literal() -> Term {
+        Term::Literal(crate::model::Literal::new_simple_literal("x"))
+    }
+
+    #[test]
+    fn a_class_range_refuses_a_literal_and_allows_a_resource() {
+        let rules = declared(&[("urn:ex:p", "urn:ex:Class")]);
+        assert!(
+            range_kind_violations(&rules, &[quad("urn:ex:p", iri("urn:ex:o"))]).is_empty(),
+            "a resource under a class range is fine"
+        );
+        let violations = range_kind_violations(&rules, &[quad("urn:ex:p", literal())]);
+        assert_eq!(violations.len(), 1, "a literal under a class range is refused");
+        assert_eq!(violations[0].shape, "range-mismatch");
+        assert!(violations[0].detail.contains("urn:ex:p"), "{}", violations[0].detail);
+    }
+
+    #[test]
+    fn a_datatype_range_refuses_a_resource_and_allows_a_literal() {
+        let rules = declared(&[("urn:ex:p", "http://www.w3.org/2001/XMLSchema#string")]);
+        let violations = range_kind_violations(&rules, &[quad("urn:ex:p", iri("urn:ex:o"))]);
+        assert_eq!(violations.len(), 1, "a resource under a datatype range is refused");
+        assert!(
+            range_kind_violations(&rules, &[quad("urn:ex:p", literal())]).is_empty(),
+            "a literal under a datatype range is fine"
+        );
+    }
+
+    #[test]
+    fn a_mixed_range_is_not_kind_checked_and_an_undeclared_predicate_is_skipped() {
+        let mixed = declared(&[("urn:ex:p", "urn:ex:Class"), ("urn:ex:p", "http://www.w3.org/2001/XMLSchema#string")]);
+        assert!(
+            range_kind_violations(&mixed, &[quad("urn:ex:p", literal())]).is_empty(),
+            "mixed ranges are an OWL intersection, which is inference"
+        );
+        let none = declared(&[]);
+        assert!(range_kind_violations(&none, &[quad("urn:ex:q", literal())]).is_empty());
+    }
 }
