@@ -33,6 +33,7 @@ const RDF_OBJECT: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#object";
 const RDF_PROPERTY: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#Property";
 
 const RDFS_CLASS: &str = "http://www.w3.org/2000/01/rdf-schema#Class";
+const RDFS_RANGE: &str = "http://www.w3.org/2000/01/rdf-schema#range";
 
 const OWL_CLASS: &str = "http://www.w3.org/2002/07/owl#Class";
 const OWL_OBJECT_PROPERTY: &str = "http://www.w3.org/2002/07/owl#ObjectProperty";
@@ -815,13 +816,29 @@ pub(crate) fn store_error(error: StoreError) -> QueryError {
 pub(crate) struct Declarations {
     pub(crate) classes: HashSet<String>,
     pub(crate) properties: HashSet<String>,
+    /// `rdfs:range` per declared predicate, so a write can refuse a literal where the pack says
+    /// a class belongs. Only named-node ranges are kept.
+    pub(crate) ranges: HashMap<String, HashSet<String>>,
 }
 
 pub(crate) fn declarations(quads: &[Quad]) -> Declarations {
     let mut classes = HashSet::new();
     let mut properties = HashSet::new();
+    let mut ranges: HashMap<String, HashSet<String>> = HashMap::new();
     for quad in quads {
-        if is_service_graph(quad) || quad.predicate.as_str() != RDF_TYPE {
+        if is_service_graph(quad) {
+            continue;
+        }
+        if quad.predicate.as_str() == RDFS_RANGE
+            && let (Some(predicate), Term::NamedNode(range)) = (named_subject(&quad.subject), &quad.object)
+        {
+            ranges
+                .entry(predicate.to_owned())
+                .or_default()
+                .insert(range.as_str().to_owned());
+            continue;
+        }
+        if quad.predicate.as_str() != RDF_TYPE {
             continue;
         }
         let Term::NamedNode(kind) = &quad.object else {
@@ -853,6 +870,7 @@ pub(crate) fn declarations(quads: &[Quad]) -> Declarations {
     Declarations {
         classes,
         properties,
+        ranges,
     }
 }
 

@@ -57,6 +57,7 @@ const ACTOR: &str = "urn:actor:alice";
 const AT: &str = "2026-12-13T10:00:00.000Z";
 const UNDECLARED_PREDICATE: &str = "https://graph-rag.example/t37/pack#ghostPredicate";
 const XSD_INTEGER: &str = "http://www.w3.org/2001/XMLSchema#integer";
+const RDFS_LABEL: &str = "http://www.w3.org/2000/01/rdf-schema#label";
 /// Placeholder only: #32 owns the service approval shape.
 const APPROVAL_PREDICATE: &str = "urn:ex:approvedBy";
 
@@ -357,10 +358,12 @@ fn a_literal_valued_assertion_commits_atomically_and_keeps_its_datatype() {
     let head = store.commit_version().expect("head version");
     let before = state(&store);
     let subject = "urn:ex:t71-literal-story";
-    let satisfies = format!("{FX}satisfies");
+    // A builtin predicate declares no range in the pack, so a literal is legal here; the class
+    // ranges on fx:satisfies are refused by the range check instead.
+    let label = RDFS_LABEL;
     let value = "42";
 
-    let sparql = format!("SELECT ?o WHERE {{ <{subject}> <{satisfies}> ?o }}");
+    let sparql = format!("SELECT ?o WHERE {{ <{subject}> <{label}> ?o }}");
     let frames = [
         tools_call(
             1,
@@ -368,7 +371,7 @@ fn a_literal_valued_assertion_commits_atomically_and_keeps_its_datatype() {
             transform_arguments(
                 "t71-literal",
                 head,
-                json!([literal_assertion(subject, &satisfies, value, XSD_INTEGER)]),
+                json!([literal_assertion(subject, label, value, XSD_INTEGER)]),
             ),
         ),
         tools_call(2, "query", json!({"sparql": sparql})),
@@ -640,6 +643,68 @@ fn ac5_fail_policy_rejects_a_violating_transform_with_zero_state() {
         state(&store),
         baseline,
         "the rejected transform leaves zero state: no quad, no activity, no version bump"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Criterion 5b: a declared range is enforced at write time, not only at read time (#101 W2).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_declared_class_range_refuses_a_literal_object_with_zero_state() {
+    let (store, digest) = loaded_store();
+    let config = discover_config(&digest, WritePolicy::Enabled, PolicyMode::Strict);
+    let head = store.commit_version().expect("head version");
+    let satisfies = format!("{FX}satisfies");
+    let requirement = format!("{FX}Requirement");
+
+    // Control: fx:satisfies declares rdfs:range fx:Requirement, so a resource object commits.
+    let control = [tools_call(
+        1,
+        "transform",
+        transform_arguments(
+            "t101-range-control",
+            head,
+            json!([assertion("urn:ex:s101-control", &satisfies, &requirement)]),
+        ),
+    )];
+    let control_replies = serve_frames(&store, &config, &control);
+    assert_eq!(
+        tool_envelope(&control_replies[0])["status"],
+        "ok",
+        "a resource object satisfies the declared class range"
+    );
+    let baseline = state(&store);
+
+    // Violation: the predicate is declared, so the only violation is the object's kind.
+    let violating = [tools_call(
+        1,
+        "transform",
+        transform_arguments(
+            "t101-range-violation",
+            baseline.head,
+            json!([literal_assertion(
+                "urn:ex:s101-violation",
+                &satisfies,
+                "not a resource",
+                "http://www.w3.org/2001/XMLSchema#string",
+            )]),
+        ),
+    )];
+    let replies = serve_frames(&store, &config, &violating);
+
+    let envelope = assert_refused(&replies[0], "a literal under a declared class range");
+    let note = envelope["completeness"]["note"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a refusal carries its hint: {envelope}"));
+    assert!(
+        note.contains(&satisfies),
+        "the refusal names the offending predicate {satisfies}: {note}"
+    );
+    assert_eq!(
+        state(&store),
+        baseline,
+        "the range refusal leaves zero state: no quad, no activity, no version bump"
     );
 }
 

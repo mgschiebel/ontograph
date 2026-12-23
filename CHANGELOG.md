@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- The write path enforces a declared `rdfs:range`: asserting a literal where the pack declares a
+  class range, or a resource where it declares a datatype, is refused under `fail` in every policy
+  mode, names the predicate and leaves zero state. Write-time undeclared-term rejection was already
+  in place; this closes the second half of the W2 gate, so writes cannot land a triple whose shape
+  contradicts the vocabulary they were validated against.
+
 ## 0.1.2 — 2026-12-20
 
 The first release a `2026-07-28` harness can attach to without a local shim: the blocker was
