@@ -146,9 +146,12 @@ single explanation over the cap is refused with a narrowing hint rather than sen
 
 ## `transform`
 
-Opt-in write. Disabled by default; when disabled the call returns a `refused` result. Approval is
-**not** a field: it is its own dated `urn:tg:approves` assertion (see
-[graph-model.md](graph-model.md#approval)).
+Opt-in write. Disabled by default; when disabled the call returns a `refused` result. Enable it per
+installation with `ontograph install --writes enabled`, which is recorded in the sidecar and
+advertised by `discover` (`policies.writes`, `capabilities.transform`). Enabling writes does not
+relax the write-time gate: an undeclared predicate or class, or an object of the wrong kind against
+a declared `rdfs:range`, rejects the whole batch with zero state. Approval is **not** a field: it is
+its own dated `urn:tg:approves` assertion (see [graph-model.md](graph-model.md#approval)).
 
 | Argument | Type | Meaning |
 |---|---|---|

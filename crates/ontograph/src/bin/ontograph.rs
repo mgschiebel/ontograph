@@ -6,7 +6,7 @@
 //! `rollback` restores the snapshot kept beside it.
 
 use ontograph::coordinator;
-use ontograph::discover::ViolationPolicy;
+use ontograph::discover::{ViolationPolicy, WritePolicy};
 use ontograph::store::{RedbStore, Store};
 use ontograph::{http, install};
 use std::net::SocketAddr;
@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: ontograph <store-dir> [--http 127.0.0.1:<port>]\n       \
-                     ontograph install <store-dir> <pack-dir> [--policy fail|warn|quarantine]\n       \
+                     ontograph install <store-dir> <pack-dir> [--policy fail|warn|quarantine] [--writes enabled]\n       \
                      ontograph rollback <store-dir>\n       \
                      ontograph --version | --help";
 const VERSION: &str = concat!("ontograph ", env!("CARGO_PKG_VERSION"));
@@ -40,37 +40,51 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             let mut policy = ViolationPolicy::Fail;
-            match args.next() {
-                None => {}
-                Some(flag) if flag == "--policy" => {
-                    let Some(value) = args
-                        .next()
-                        .and_then(|value| value.to_str().map(str::to_owned))
-                    else {
-                        eprintln!("{USAGE}");
-                        return ExitCode::from(2);
-                    };
-                    policy = match value.as_str() {
-                        "fail" => ViolationPolicy::Fail,
-                        "warn" => ViolationPolicy::Warn,
-                        "quarantine" => ViolationPolicy::Quarantine,
-                        _ => {
-                            eprintln!("unknown policy {value:?}: use fail, warn or quarantine");
-                            return ExitCode::from(2);
-                        }
-                    };
-                }
-                Some(_) => {
+            let mut writes = WritePolicy::Disabled;
+            while let Some(flag) = args.next() {
+                let Some(value) = args
+                    .next()
+                    .and_then(|value| value.to_str().map(str::to_owned))
+                else {
                     eprintln!("{USAGE}");
                     return ExitCode::from(2);
+                };
+                match flag.to_str() {
+                    Some("--policy") => {
+                        policy = match value.as_str() {
+                            "fail" => ViolationPolicy::Fail,
+                            "warn" => ViolationPolicy::Warn,
+                            "quarantine" => ViolationPolicy::Quarantine,
+                            _ => {
+                                eprintln!("unknown policy {value:?}: use fail, warn or quarantine");
+                                return ExitCode::from(2);
+                            }
+                        };
+                    }
+                    Some("--writes") => {
+                        writes = match value.as_str() {
+                            "enabled" => WritePolicy::Enabled,
+                            "disabled" => WritePolicy::Disabled,
+                            _ => {
+                                eprintln!("unknown writes {value:?}: use enabled or disabled");
+                                return ExitCode::from(2);
+                            }
+                        };
+                    }
+                    _ => {
+                        eprintln!("{USAGE}");
+                        return ExitCode::from(2);
+                    }
                 }
             }
-            if args.next().is_some() {
-                eprintln!("{USAGE}");
-                return ExitCode::from(2);
-            }
             finish(
-                install::install_with_policy(Path::new(&store), Path::new(&pack), policy).and_then(
+                install::install_with_options(
+                    Path::new(&store),
+                    Path::new(&pack),
+                    policy,
+                    writes,
+                )
+                .and_then(
                     |report| {
                         println!("{}", serde_json::to_string(&install::report_json(&report))?);
                         Ok(())

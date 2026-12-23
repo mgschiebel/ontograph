@@ -7,7 +7,7 @@ JSON-RPC on stdio, and discloses the pack, counts and policies in `server/discov
 A prebuilt static-musl binary and a self-contained tarball (binary, licence, `Containerfile`,
 example pack) are attached to each GitHub Release; the instructions below build from source.
 
-## Status and limits (0.1.2)
+## Status and limits (0.2.0)
 
 - **Local and single-user.** stdio, or Streamable HTTP bound to loopback only. There is no TLS,
   no authentication and no remote claim; same-uid access is the trust boundary.
@@ -16,8 +16,9 @@ example pack) are attached to each GitHub Release; the instructions below build 
   `discover` yields nothing usable falls back to `initialize`; it is answered with `2025-11-25` or
   `2025-06-18`, never the native revision, which such a client silently rejects. No session
   either way.
-- **Reads only in practice.** `transform` is advertised but refuses while writes are disabled;
-  every installation is `strict` with undeclared terms refused.
+- **Writes are opt-in.** `transform` refuses until the installation enables it (`install --writes
+  enabled`, recorded and advertised). Every installation is `strict`: undeclared terms and a
+  wrong-kind object against a declared `rdfs:range` reject the whole batch with zero state.
 - **No logs.** Failures go to stderr; there is nothing to rotate yet.
 - **Unbounded history.** Commit history and provenance are retained indefinitely; a pinned read is
   a linear pass over the provenance graph (about 20 ms per 100 commits on the development host).

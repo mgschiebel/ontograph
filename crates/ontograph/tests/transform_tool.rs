@@ -709,6 +709,46 @@ fn a_declared_class_range_refuses_a_literal_object_with_zero_state() {
 }
 
 // ---------------------------------------------------------------------------
+// Criterion 5c: a batch is all-or-nothing. One bad triple in a delta of many applies zero times
+// (#101 W3), so a story half-written is impossible.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_batch_with_one_bad_triple_commits_nothing() {
+    let (store, digest) = loaded_store();
+    let config = discover_config(&digest, WritePolicy::Enabled, PolicyMode::Strict);
+    let head = store.commit_version().expect("head version");
+    let before = state(&store);
+    let satisfies = format!("{FX}satisfies");
+    let requirement = format!("{FX}Requirement");
+
+    // A plausible delta: two good assertions and one that uses a predicate the pack does not
+    // declare, all under one transform.
+    let frames = [tools_call(
+        1,
+        "transform",
+        transform_arguments(
+            "t101-atomic-batch",
+            head,
+            json!([
+                assertion("urn:ex:t101-story-a", RDF_TYPE, STORY),
+                assertion("urn:ex:t101-story-b", RDF_TYPE, STORY),
+                assertion("urn:ex:t101-story-a", &satisfies, &requirement),
+                assertion("urn:ex:t101-story-a", UNDECLARED_PREDICATE, &requirement),
+            ]),
+        ),
+    )];
+    let replies = serve_frames(&store, &config, &frames);
+
+    assert_refused(&replies[0], "a batch containing one undeclared predicate");
+    assert_eq!(
+        state(&store),
+        before,
+        "not one of the four triples landed: no quad, no activity, no version bump"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Criterion 6: approval is not a transform field, is absent from the record, and is a separate
 // assertion.
 // ---------------------------------------------------------------------------
