@@ -59,6 +59,14 @@ page.
    reply naming the graph, never a lost write. A per-graph version counter is not introduced; if
    contention between contexts proves material, it is a store-contract change, measured first.
 
+9. **Aggregate rows cite their exact support, or the query is refused.** `COUNT`/`GROUP BY` rows
+   carry the real citations of every counted quad. No synthesised graph-level citation is minted,
+   and no aggregate is uncited: the no-invention rule that governs every other row applies here
+   too. When a row's citations cannot fit one page, the query is refused with a narrowing hint, the
+   same discipline as any indivisible fact, so the threshold is the page budget rather than a new
+   constant. Ranking and staleness are inherited from the cited row set. `explain` takes a support
+   assertion IRI; an aggregate row is synthetic and has none, so its citations are the entry point.
+
 ## Graph roles
 
 ```
@@ -105,4 +113,6 @@ urn:graph:quarantine    service-owned violations
 
 ## Not settled here
 
-- **Aggregate-row citations.** `COUNT`/`GROUP BY` still need a citation shape before R2 can ship.
+Nothing. The four questions this ADR raised were settled on 2026-12-23: approval is not a gate
+(spec §7), reads carry no range (`changes` spans epochs), writes serialise on their target graph
+set, and aggregate rows cite their exact support or the query is refused.
