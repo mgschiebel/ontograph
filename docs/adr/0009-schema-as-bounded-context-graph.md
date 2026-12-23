@@ -48,6 +48,16 @@ page.
    own terms (`owl:Class`, `owl:ObjectProperty`, `rdfs:domain`, `rdfs:range`), so an agent's schema
    edit is validated on the same write path that validates data. The transform validator already
    checks shapes against `current + batch`, so this needs authored shapes before it needs code.
+8. **Writes serialise on their target graph set; `expected_head` stays dataset-wide.** A transform's
+   target set is the graphs its `assert` quads name plus, for `retract`/`reinstate`, the graphs the
+   named assertions belong to (looked up from provenance). The coordinator serialises transforms
+   whose target sets intersect, acquiring them in a deterministic graph order so two cannot
+   deadlock, and a batch spanning several graphs is serialised on the whole set rather than
+   refused — a schema change and its data migration are one batch (decision 2). `expected_head`
+   remains the dataset version and stays advisory for a writer crossing contexts: it guards one
+   agent's own read-modify-write, and a cross-context writer that loses the race gets a retryable
+   reply naming the graph, never a lost write. A per-graph version counter is not introduced; if
+   contention between contexts proves material, it is a store-contract change, measured first.
 
 ## Graph roles
 
@@ -95,6 +105,4 @@ urn:graph:quarantine    service-owned violations
 
 ## Not settled here
 
-- **Per-graph CAS.** `expected_head` is dataset-wide, so two agents editing different contexts
-  contend. A per-graph head, or a per-graph CAS token, is the honest primitive; not decided.
 - **Aggregate-row citations.** `COUNT`/`GROUP BY` still need a citation shape before R2 can ship.
