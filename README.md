@@ -203,8 +203,9 @@ reference pages in `docs/reference/` are contracts, pinned by `crates/ontograph/
 ## Reference
 
 - [Reference index](docs/reference/README.md): [discover](docs/reference/discover.md),
-  [tools](docs/reference/tools.md), [vocabulary](docs/reference/vocabulary.md),
-  [graph model](docs/reference/graph-model.md), [failures](docs/reference/failures.md).
+  [tools](docs/reference/tools.md), [SPARQL subset](docs/reference/sparql-subset.md),
+  [vocabulary](docs/reference/vocabulary.md), [graph model](docs/reference/graph-model.md),
+  [failures](docs/reference/failures.md).
 - [Pack authoring](docs/guides/pack-authoring.md),
   [schema authoring](docs/guides/schema-authoring.md),
   [validation](docs/guides/validation.md).

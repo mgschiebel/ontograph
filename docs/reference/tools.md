@@ -71,7 +71,7 @@ Bounded, read-only SPARQL. One of:
 
 | Argument | Type | Meaning |
 |---|---|---|
-| `sparql` | string | A `SELECT` query over the supported subset. |
+| `sparql` | string | A `SELECT` query over the supported subset ([sparql-subset.md](sparql-subset.md)). |
 | `graphs` | string[] | Attach set: the graphs this read is scoped to (see above); omitted means `urn:graph:default`. |
 | `handle` + `cursor` | string, string | Continue a paged result; neither `sparql` nor the original query is sent. |
 
