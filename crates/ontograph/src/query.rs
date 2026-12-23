@@ -305,11 +305,10 @@ fn validate(pattern: &al::GraphPattern, top: bool) -> Result<(), QueryError> {
                 "BIND and projection expressions are not part of the bounded subset",
             ))
         }
-        al::GraphPattern::Minus { .. } => Err(unsupported(
-            "minus",
-            "use OPTIONAL with a FILTER instead of MINUS",
-            "MINUS is not part of the bounded subset",
-        )),
+        al::GraphPattern::Minus { left, right } => {
+            validate(left, false)?;
+            validate(right, false)
+        }
         al::GraphPattern::Values { .. } => Err(unsupported(
             "values",
             "write the IRI directly in the triple pattern instead of VALUES",
@@ -424,6 +423,12 @@ fn validate_expression(expression: &al::Expression) -> Result<(), QueryError> {
             validate_expression(right)
         }
         al::Expression::Not(inner) => validate_expression(inner),
+        // NOT EXISTS is an anti-join spelled as an expression; MINUS is the supported spelling.
+        al::Expression::Exists(_) => Err(unsupported(
+            "exists",
+            "write the anti-join as MINUS instead of FILTER NOT EXISTS",
+            "EXISTS is not part of the bounded subset",
+        )),
         al::Expression::FunctionCall(
             al::Function::StrStarts | al::Function::StrEnds | al::Function::Contains,
             args,
@@ -950,6 +955,15 @@ fn eval_pattern(pattern: &al::GraphPattern, data: &[Quad]) -> Vec<Solution> {
             }
             out
         }
+        al::GraphPattern::Minus { left, right } => {
+            let left = eval_pattern(left, data);
+            let right = eval_pattern(right, data);
+            // SPARQL MINUS: drop a left solution when a right solution is compatible with it and
+            // the two share at least one variable (a disjoint pattern removes nothing).
+            left.into_iter()
+                .filter(|solution| !right.iter().any(|candidate| minus_removes(solution, candidate)))
+                .collect()
+        }
         al::GraphPattern::Filter { expr, inner } => eval_pattern(inner, data)
             .into_iter()
             .filter(|solution| eval_bool(expr, &solution.bindings))
@@ -1287,6 +1301,21 @@ fn term_key(term: &Term) -> (u8, String) {
         Term::BlankNode(node) => (1, node.as_str().to_owned()),
         Term::Literal(literal) => (2, literal.value().to_owned()),
     }
+}
+
+/// Whether a MINUS right-hand solution removes the left-hand one: compatible on every shared
+/// variable, and sharing at least one (SPARQL 1.1 §8.3.4: disjoint domains remove nothing).
+fn minus_removes(left: &Solution, right: &Solution) -> bool {
+    let mut shared = false;
+    for (variable, term) in &right.bindings {
+        if let Some(left_term) = left.bindings.get(variable) {
+            if left_term != term {
+                return false;
+            }
+            shared = true;
+        }
+    }
+    shared
 }
 
 fn eval_bool(expression: &al::Expression, bindings: &BTreeMap<String, Term>) -> bool {
