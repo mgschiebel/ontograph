@@ -51,7 +51,7 @@ nothing about them ships (#1, #13, #18). The service must therefore **describe i
 | General chat; domain judgement ("is this requirement good?"); uncited summarisation | out — refused or routed elsewhere | #2 |
 | Arbitrary web fetch/dereference outside the pinned pack | out | #2, #6, #28 |
 | File, document, rendering or projection management | out — client code | #2, #25 |
-| Writes without an actor and approval | out | #2, #8, #25 |
+| Writes without an actor | out | #2, #8, #25 |
 | Multi-tenant hosting | out | #2, #17 |
 
 ### 1.4 Generic invariant and call budget
@@ -651,7 +651,10 @@ These are exclusions, not preferences to revisit in the build (#1, #2, #17, #25)
 - No npm-first distribution channel.
 - No general assistant: no chat, domain judgement, uncited summarisation or arbitrary web crawl.
 - No file, document, projection, rendering or editor service; those are client code.
-- No write without an actor and approval; no generic triple mutation or SPARQL Update for agents.
+- No write without an actor; no generic triple mutation or SPARQL Update for agents. Approval is an
+  optional dated assertion, not a gate: the local profile has no identity to enforce one, so where
+  an installation wants sign-off, the approver asserts `urn:tg:approves` and `explain` shows it
+  (2026-12-23).
 - No paywalled standards as a normative basis: ISO/IEC, CIS and equivalents are excluded on
   principle, even where realistic.
 - No single fixed ontology and no tuning to one consumer's model; the BDD ontology is the reference
@@ -743,8 +746,9 @@ stated; otherwise the decision is left open.
    boundary the spec names when the microVM profile is selected: guest, container, or both per
    profile.
 9. **Approval in the Transform record.** #8 requires approval to be a separate dated assertion; #30's
-   Transform record has no approval field and its gates do not test approval. This is incomplete
-   coverage, not a contradiction; the approval shape is `UNRESOLVED` (§8 item 3).
+   Transform record has no approval field and its gates do not test approval. **Resolved
+   2026-12-23:** that is the decision, not a gap — approval is an optional assertion `explain` can
+   cite, and no write gate is built on it (§7).
 10. **Containerised artefact vs static-musl binary.** #18 says the release artefact is a containerised
     MCP server and flags the collision with #16's static-musl microVM. #17 resolves it: one static-musl
     binary, shipped in an OCI image by default, with bare/microVM as targets. **Resolved by #17.**

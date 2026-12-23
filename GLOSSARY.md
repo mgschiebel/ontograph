@@ -158,7 +158,8 @@ _Avoid_: TTL, expiry, timestamp
 
 **Approval**:
 A dated **assertion** by an actor that something is accepted (`urn:tg:approves`, object = the
-approved **assertion IRI**), never a field on a **Transform** record; distinct from a test passing.
+approved **assertion IRI**), never a field on a **Transform** record; distinct from a test passing,
+and never a write gate: the local profile has no identity to enforce one (2026-12-23).
 _Avoid_: sign-off flag, status approval
 
 **Extraction trust**:
