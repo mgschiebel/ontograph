@@ -1040,3 +1040,84 @@ fn an_idempotent_reinstall_cannot_change_the_policy() {
     let manifest = discover_manifest(&mut client);
     assert_eq!(manifest["policies"]["violation_policy"], "warn");
 }
+
+// ---------------------------------------------------------------------------
+// #101 W1: writes are a per-install deployment choice, recorded in the sidecar and reported by
+// discover. Enabling them does not relax the write-time gate, which is covered by
+// tests/transform_tool.rs.
+// ---------------------------------------------------------------------------
+
+fn install_with_writes(store: &Path, pack: &Path, writes: &str) -> Output {
+    run(vec![
+        "install".into(),
+        store.as_os_str().to_owned(),
+        pack.as_os_str().to_owned(),
+        "--writes".into(),
+        writes.into(),
+    ])
+}
+
+fn transform_with_no_arguments(client: &mut StdioClient) -> Value {
+    let reply = client
+        .request(
+            "tools/call",
+            json!({"name": "transform", "arguments": {}}),
+        )
+        .expect("tools/call answers");
+    if let Some(error) = reply.error {
+        return json!({"error": error.message});
+    }
+    reply.result.expect("a tools/call result")
+}
+
+#[test]
+fn writes_are_disabled_by_default_and_enabled_by_the_install_flag() {
+    let temp = TempDir::new("writes-policy");
+    let store = temp.path().join("store");
+    let pack = fixture_pack();
+
+    assert_success(
+        &run(vec![
+            "install".into(),
+            store.as_os_str().to_owned(),
+            pack.as_os_str().to_owned(),
+        ]),
+        "ontograph install",
+    );
+
+    let mut client = spawn_server(&store);
+    let manifest = discover_manifest(&mut client);
+    assert_eq!(manifest["policies"]["writes"], "disabled");
+    assert_eq!(manifest["capabilities"]["transform"], false);
+    let refused = transform_with_no_arguments(&mut client);
+    assert_eq!(
+        refused["status"], "refused",
+        "a disabled installation refuses before parsing arguments: {refused}"
+    );
+    drop(client);
+
+    // A matching reinstall applies the deployment choice; the data is untouched because the
+    // loader sees the same binding and commits nothing.
+    assert_success(
+        &install_with_writes(&store, &pack, "enabled"),
+        "ontograph install --writes enabled",
+    );
+
+    let mut client = spawn_server(&store);
+    let manifest = discover_manifest(&mut client);
+    assert_eq!(manifest["policies"]["writes"], "enabled");
+    assert_eq!(manifest["capabilities"]["transform"], true);
+    let reached = transform_with_no_arguments(&mut client);
+    assert!(
+        reached["error"].is_string(),
+        "an enabled installation parses the arguments and faults on the missing actor: {reached}"
+    );
+    drop(client);
+
+    // The choice is durable: a fresh server reads it from the sidecar.
+    let mut client = spawn_server(&store);
+    assert_eq!(
+        discover_manifest(&mut client)["policies"]["writes"],
+        "enabled"
+    );
+}

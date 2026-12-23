@@ -1,12 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — unreleased
 
-- The write path enforces a declared `rdfs:range`: asserting a literal where the pack declares a
-  class range, or a resource where it declares a datatype, is refused under `fail` in every policy
-  mode, names the predicate and leaves zero state. Write-time undeclared-term rejection was already
-  in place; this closes the second half of the W2 gate, so writes cannot land a triple whose shape
-  contradicts the vocabulary they were validated against.
+Writes stop being advertised-but-refused, with the gate that must hold before they can land. The
+default is unchanged: a fresh install still refuses every transform.
+
+- `ontograph install --writes enabled` serves writes; `disabled` stays the default. The choice is
+  recorded in `pack.json`, applied by a matching reinstall without rebuilding the graph, and
+  advertised through `discover` (`policies.writes`, `capabilities.transform`). Approval remains an
+  optional dated assertion, not a gate (spec §7).
+- A declared `rdfs:range` is enforced on the write path: a literal where the pack declares a class,
+  or a resource where it declares a datatype, is refused under `fail` in every mode, names the
+  predicate and leaves zero state.
+- A batch is all-or-nothing: one bad triple in a delta of many applies zero times. Already true of
+  the single commit; now pinned by a mixed-batch test.
+- The digest stays the seed: writes are deltas with their own assertion identities, so the pack
+  binding is never rewritten. Documented in the operator manual and the graph model.
 
 ## 0.1.2 — 2026-12-20
 

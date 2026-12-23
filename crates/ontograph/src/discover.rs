@@ -85,9 +85,22 @@ pub enum UndeclaredTerms {
     Flagged,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum WritePolicy {
+    /// The installation refuses every transform.
+    #[default]
     Disabled,
+    /// `transform` is served; the #101 W2 gate (declared terms and ranges) still applies.
     Enabled,
 }
 

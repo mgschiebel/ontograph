@@ -86,7 +86,13 @@ The metadata statement recording which pack digest an ingested graph was loaded 
 name is linked by `prov:wasDerivedFrom` to a content-addressed pack entity
 `urn:graph:pack:<sha256 hex>` whose `prov:value` is `sha256:<hex>`. It is written in the same
 commit as the data. The RDF default graph is named `urn:graph:default` in bindings and citations.
-Source: `GLOSSARY.md` *Graph binding*, *Pack digest*, *Default graph*; ADR-0002; ADR-0004.
+The binding is the **seed** identity of the graph and is never rewritten by a write. A later
+transform is a delta: each asserted quad gains an assertion IRI and a modification annotation, and
+the head version advances. So a store is the seed digest plus the head plus the transform history;
+reinstalling the same pack is idempotent and preserves the deltas, and a different digest for the
+same graph is refused rather than merged.
+
+Source: `GLOSSARY.md` *Graph binding*, *Pack digest*, *Default graph*; ADR-0002; ADR-0003; ADR-0004.
 
 ## Citations
 

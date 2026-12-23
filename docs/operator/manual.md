@@ -182,7 +182,7 @@ and run instructions, including the `/data/store` mount rule and the loopback-HT
 ```text
 ontograph <store-dir>                          # stdio server, the harness case
 ontograph <store-dir> --http 127.0.0.1:<port>  # Streamable HTTP on /mcp
-ontograph install <store-dir> <pack-dir>
+ontograph install <store-dir> <pack-dir> [--policy fail|warn|quarantine] [--writes enabled]
 ontograph rollback <store-dir>
 ```
 
@@ -193,11 +193,20 @@ ontograph rollback <store-dir>
   (`--http address 0.0.0.0:18799 is not loopback`). Binding `127.0.0.1` is the only supported
   form. TLS is not implemented and there is no auth on the listener; the stdin/stdout transport has
   no auth either. Do not put a proxy in front of this release.
-- **Policies are fixed.** Every installation this binary starts is `mode: strict`,
-  `undeclared_terms: refused`, `writes: disabled`. There is no flag, environment variable or config
-  file that changes them. The config type supports lenient/writes-enabled for embedding, but the
-  shipped binary exposes neither. `transform` is advertised and served, but refuses while writes
-  are disabled. Do not plan a deployment that needs writes on this build.
+- **Policies are fixed; writes are a deployment choice.** Every installation this binary starts is
+  `mode: strict`, `undeclared_terms: refused`. `install --writes enabled` serves `transform`;
+  `disabled` is the default and is recorded in `pack.json` with the package's policy, reported by
+  `discover` (`policies.writes`, `capabilities.transform`). A matching reinstall applies a change;
+  it does not rebuild the graph. **Enabling writes does not relax the gate**: an undeclared
+  predicate or class, or an object of the wrong kind against a declared `rdfs:range`, rejects the
+  whole batch with zero state. See `docs/guides/validation.md`.
+- **Write semantics, when enabled.** `expected_head` is an optional CAS base: a stale value refuses
+  the transform and changes nothing; omit it to accept the current head. `policy: "fail"` rejects a
+  violating batch, `"warn"` commits it and records the violation, `"quarantine"` writes the batch
+  and its violations to `urn:graph:quarantine` and refuses a batch carrying `retract`/`reinstate`.
+  `valid_from`/`valid_to` are the truth interval, so `as_of` reads see a fact only while it is
+  valid; a `valid_to` in the past makes it historical immediately, not deleted. A batch applies
+  entirely or not at all.
 - **`discover` is the source of truth** for what is served: only served tools appear, and
   `capabilities.transform` is false because it does not work. See
   [discover](../reference/discover.md).
@@ -221,9 +230,14 @@ unknown licence id or an undocumented role installs and is listed under
 `manifest.accepted_unverified` (#83). The field contract is in
 [pack authoring](../guides/pack-authoring.md#manifest-fields).
 
-- **The digest is the manifest hash.** It is not stored inside the manifest. The loader verifies
-  every payload against its pin before parsing, so a manifest digest plus a successful install
-  covers the payload bytes.
+- **The digest is the manifest hash, and writes never move it.** It is not stored inside the
+  manifest. The loader verifies every payload against its pin before parsing, so a manifest digest
+  plus a successful install covers the payload bytes. Later transforms are deltas on top: each
+  asserted quad gets an assertion IRI and a modification annotation (ADR-0003), and the `#66`
+  binding still names the seed. So a store's state is the seed digest plus the head version plus
+  the transform history, which is what makes a delta reproducible; reinstalling the same pack is
+  idempotent and preserves the writes, and a different digest for the same graph is refused rather
+  than merged.
 - **Refusals are import exclusions, not fetches.** A refused `owl:imports` target is recorded,
   skipped and the load continues. Any other unpinned import is a hard failure naming the IRI.
   Nothing is ever fetched. An unused refusal, or one naming a pinned entry, refuses the install

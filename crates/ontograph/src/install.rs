@@ -43,6 +43,9 @@ pub struct PackRecord {
     /// #54: the installation's violation policy. Old sidecars mean `fail`.
     #[serde(default)]
     pub violation_policy: ViolationPolicy,
+    /// #101 W1: whether this installation serves writes. Old sidecars mean disabled.
+    #[serde(default)]
+    pub writes: WritePolicy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +133,20 @@ pub fn install_with_policy(
     pack_dir: &Path,
     policy: ViolationPolicy,
 ) -> Result<InstallReport, Box<dyn std::error::Error>> {
+    install_with_options(store_dir, pack_dir, policy, WritePolicy::Disabled)
+}
+
+/// Install with an explicit violation policy and write policy (#101 W1). Enabling writes is a
+/// deployment choice recorded in the sidecar; it does not relax the write-time gate.
+///
+/// # Errors
+/// Any pack verification refusal, store failure, or a different digest for the same graph.
+pub fn install_with_options(
+    store_dir: &Path,
+    pack_dir: &Path,
+    policy: ViolationPolicy,
+    writes: WritePolicy,
+) -> Result<InstallReport, Box<dyn std::error::Error>> {
     let store_dir = &normalize_store(store_dir);
     refuse_symlinked_store(store_dir)?;
     // Serialise installs on the store's start lock for the whole operation: the existing record is
@@ -139,6 +156,7 @@ pub fn install_with_policy(
     let _start_lock = crate::coordinator::lock_start(store_dir)?;
     let (mut record, manifest_digest) = read_manifest(pack_dir)?;
     record.violation_policy = policy;
+    record.writes = writes;
     let config = config_for(&record);
 
     if store_dir.exists()
@@ -164,6 +182,9 @@ pub fn install_with_policy(
             let loaded = load_pack_with_policy(pack_dir, &store, record.violation_policy)?;
             let mut existing = existing;
             existing.validation = loaded.validation;
+            // A write-policy change is a deployment decision, not a loosening of validation, so it
+            // is applied on a matching reinstall.
+            existing.writes = record.writes;
             fs::write(
                 store_dir.join(RECORD_FILE),
                 serde_json::to_vec_pretty(&existing)?,
@@ -303,7 +324,7 @@ fn config_for(record: &PackRecord) -> DiscoverConfig {
             version: record.version.clone(),
             digest: record.digest.clone(),
         },
-        writes: WritePolicy::Disabled,
+        writes: record.writes,
         mode: PolicyMode::Strict,
         refusals: record.refusals.clone(),
         validation: record.validation,
@@ -355,6 +376,7 @@ fn read_manifest(dir: &Path) -> Result<(PackRecord, String), Box<dyn std::error:
             refusals,
             validation: Validation::default(),
             violation_policy: ViolationPolicy::Fail,
+            writes: WritePolicy::default(),
         },
         manifest_digest,
     ))
@@ -434,6 +456,13 @@ pub fn runtime_config(store: &dyn Store, store_dir: &Path) -> Result<DiscoverCon
         .as_ref()
         .map(|record| record.refusals.clone())
         .unwrap_or_default();
+    // A sidecar whose digest does not match the binding cannot speak for the graph; writes stay
+    // disabled until it agrees.
+    let writes = if matched {
+        record.as_ref().map_or(WritePolicy::Disabled, |record| record.writes)
+    } else {
+        WritePolicy::Disabled
+    };
     let pack = match (binding, record) {
         (Some(binding), Some(record)) if record.digest != binding => PackIdentity {
             id: "mismatch".to_owned(),
@@ -458,7 +487,7 @@ pub fn runtime_config(store: &dyn Store, store_dir: &Path) -> Result<DiscoverCon
     };
     Ok(DiscoverConfig {
         pack,
-        writes: WritePolicy::Disabled,
+        writes,
         mode: PolicyMode::Strict,
         refusals,
         validation,
