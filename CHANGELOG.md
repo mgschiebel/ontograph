@@ -14,6 +14,8 @@ default is unchanged: a fresh install still refuses every transform.
   predicate and leaves zero state.
 - A batch is all-or-nothing: one bad triple in a delta of many applies zero times. Already true of
   the single commit; now pinned by a mixed-batch test.
+- `MINUS` is evaluated as an anti-join with SPARQL's compatibility rule (a disjoint pattern
+  removes nothing); `FILTER NOT EXISTS` is refused with a hint to write `MINUS`.
 - `STRSTARTS`, `STRENDS` and `CONTAINS` are evaluated in `FILTER` over string literals, so the
   prose corpora that live in this graph can be searched; a non-string argument is a SPARQL type
   error (filter false), not a refusal. `REGEX` stays refused.
