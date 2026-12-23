@@ -70,6 +70,31 @@ _Avoid_: schema, model, metamodel
 The term set — IRIs and labels — an **ontology** is written from.
 _Avoid_: terminology, dictionary
 
+**Schema graph**:
+The bounded graph holding one **bounded context**'s classes and properties; agent-owned and mutable,
+its validity-bounded assertions are the vocabulary a strict read is checked against (ADR-0009).
+_Avoid_: ontology graph, tbox, schema store
+
+**Bounded context graph**:
+One ubiquitous language: a **schema graph** plus the data graphs aligned to it. The unit of
+ontology, never the project, which is only a client-side **attach set** (ADR-0009).
+_Avoid_: project, namespace, dataset
+
+**Context map**:
+A graph of explicit translation assertions between two **bounded contexts**; it trades meaning
+across a boundary and never asserts identity (ADR-0009).
+_Avoid_: merge, sameAs mapping, crosswalk
+
+**Schema epoch**:
+The interval between two mutations of one **schema graph**. An unpinned read sees the head epoch; a
+strict read whose window straddles a mutation is refused, naming the mutation (ADR-0009).
+_Avoid_: version, generation, revision
+
+**Meta-shapes**:
+Install-owned SHACL in `urn:graph:shapes` that validates a **schema graph**'s own terms, so an
+agent's schema edit is checked on the same write path as its data (ADR-0009).
+_Avoid_: schema validation, linting rules
+
 **Frozen vocabulary**:
 A **vocabulary** unchanged since 2009–2017 (RDFS, OWL, SKOS, SHACL, PROV-O, DCMI), safe to embed as a
 label table.

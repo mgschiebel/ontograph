@@ -212,7 +212,9 @@ reference pages in `docs/reference/` are contracts, pinned by `crates/ontograph/
   [recorded transcript](docs/operator/transcript.txt).
 - [Release image](docs/operator/image.md): build, run, size/TLS record and container limits.
 - Internals: [service spec](docs/spec/service-spec.md),
-  [ADR-0004 (bulk pack citations)](docs/adr/0004-pack-data-citations.md), [GLOSSARY](GLOSSARY.md).
+  [ADR-0004 (bulk pack citations)](docs/adr/0004-pack-data-citations.md),
+  [ADR-0009 (schema as a bounded-context graph)](docs/adr/0009-schema-as-bounded-context-graph.md),
+  [GLOSSARY](GLOSSARY.md).
 
 ## Licence
 
