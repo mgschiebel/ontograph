@@ -86,8 +86,9 @@ across a boundary and never asserts identity (ADR-0009).
 _Avoid_: merge, sameAs mapping, crosswalk
 
 **Schema epoch**:
-The interval between two mutations of one **schema graph**. An unpinned read sees the head epoch; a
-strict read whose window straddles a mutation is refused, naming the mutation (ADR-0009).
+The interval between two mutations of one **schema graph**. An unpinned read sees the head epoch and
+a pinned read resolves to one; no read carries a range, so no read mixes two vocabularies. The
+**changes** operation is the only one that spans epochs, reporting each (ADR-0009).
 _Avoid_: version, generation, revision
 
 **Meta-shapes**:
