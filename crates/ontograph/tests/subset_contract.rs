@@ -64,6 +64,7 @@ fn probe(id: &str) -> &'static str {
         "zero-or-one-path" => "SELECT ?g WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn>? ?g }",
         "negated-property-set" => "SELECT ?o WHERE { <https://example.org/minimal-pack#alpha> !<https://example.org/minimal-pack#dependsOn> ?o }",
         "minus" => "SELECT ?c WHERE { ?c a <http://www.w3.org/2002/07/owl#Class> MINUS { ?c <https://example.org/minimal-pack#hasLabel> \"alpha\" } }",
+        "exists" => "SELECT ?c WHERE { ?c a <http://www.w3.org/2002/07/owl#Class> FILTER NOT EXISTS { ?c <https://example.org/minimal-pack#hasLabel> ?l } }",
         "union" => "SELECT ?o WHERE { { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn> ?o } UNION { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?o } }",
         "graph" => "SELECT ?s WHERE { GRAPH ?g { ?s ?p ?o } }",
         "bind" => "SELECT ?d WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn> ?x BIND(?x AS ?d) }",
@@ -207,5 +208,38 @@ fn string_filters_match_and_a_type_error_is_false_not_a_refusal() {
     assert_eq!(
         type_error["status"], "no_results",
         "a non-string argument is a SPARQL type error, so the filter is false: {type_error}"
+    );
+}
+
+/// MINUS removes on compatibility, not on mere presence: a right-hand pattern that shares no
+/// variable must remove nothing, and a shared variable with the same value does remove the row.
+#[test]
+fn minus_removes_only_compatible_rows_that_share_a_variable() {
+    let store = MemoryStore::open(Path::new("memory")).expect("memory store opens");
+    load_pack(&pack_dir(), &store).expect("the example pack loads");
+
+    // Left: the three Component instances. Right: only alpha, matched through a shared `?s`.
+    let removed = served(
+        &store,
+        &format!(
+            "SELECT ?s WHERE {{ ?s a <{PACK}Component> MINUS {{ ?s <{PACK}hasLabel> \"alpha\" }} }}"
+        ),
+    );
+    assert_eq!(removed["status"], "ok", "{removed}");
+    assert_eq!(
+        removed["facts"].as_array().map(Vec::len),
+        Some(2),
+        "alpha is removed by the shared-variable join: {removed}"
+    );
+
+    // Disjoint variable sets: SPARQL MINUS removes nothing, so all three rows survive.
+    let disjoint = served(
+        &store,
+        &format!("SELECT ?s WHERE {{ ?s a <{PACK}Component> MINUS {{ ?x a ?y }} }}"),
+    );
+    assert_eq!(
+        disjoint["facts"].as_array().map(Vec::len),
+        Some(3),
+        "a disjoint MINUS pattern removes nothing: {disjoint}"
     );
 }
