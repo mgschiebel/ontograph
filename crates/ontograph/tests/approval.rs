@@ -48,7 +48,9 @@
 //! here still run under `PolicyMode::Lenient` with `warn`, as #53's placeholder approval did, so
 //! the shape is tested over the same seam as the rest of this file.
 
-use ontograph::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
+use ontograph::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
 use ontograph::model::{GraphName, NamedNode, Quad, Term};
 use ontograph::pack::load_pack;
 use ontograph::store::{MemoryStore, Store};
@@ -93,6 +95,7 @@ fn loaded_store() -> (MemoryStore, String) {
 
 fn discover_config(digest: &str, writes: WritePolicy, mode: PolicyMode) -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://graph-rag.example/t37/pack".to_owned(),
             version: "1".to_owned(),
@@ -275,9 +278,7 @@ fn assertion_for(quads: &[Quad], subject: &str, predicate: &str, object: &str) -
 
     let expected = |iri: &str| Term::NamedNode(NamedNode::new(iri).expect("absolute IRI"));
     for statement in statements {
-        let matches = |field: &str, term: &Term| {
-            object_of(quads, statement, field) == Some(term)
-        };
+        let matches = |field: &str, term: &Term| object_of(quads, statement, field) == Some(term);
         if matches(RDF_SUBJECT, &expected(subject))
             && matches(RDF_PREDICATE, &expected(predicate))
             && matches(RDF_OBJECT, &expected(object))
@@ -291,7 +292,11 @@ fn assertion_for(quads: &[Quad], subject: &str, predicate: &str, object: &str) -
     );
 }
 
-fn literal_value<'a>(quads: &'a [Quad], subject: &str, predicate: &str) -> Option<&'a oxrdf::Literal> {
+fn literal_value<'a>(
+    quads: &'a [Quad],
+    subject: &str,
+    predicate: &str,
+) -> Option<&'a oxrdf::Literal> {
     match object_of(quads, subject, predicate) {
         Some(Term::Literal(literal)) => Some(literal),
         _ => None,
@@ -300,28 +305,34 @@ fn literal_value<'a>(quads: &'a [Quad], subject: &str, predicate: &str) -> Optio
 
 fn query_story(store: &MemoryStore, config: &DiscoverConfig) -> Value {
     let sparql = format!("SELECT ?s ?o WHERE {{ ?s <{RDF_TYPE}> <{STORY}> }}");
-    tool_envelope(&serve_frames(
-        store,
-        config,
-        &[tools_call(1, "query", json!({"sparql": sparql}))],
-    )[0])
+    tool_envelope(
+        &serve_frames(
+            store,
+            config,
+            &[tools_call(1, "query", json!({"sparql": sparql}))],
+        )[0],
+    )
 }
 
 fn query_approval(store: &MemoryStore, config: &DiscoverConfig) -> Value {
     let sparql = format!("SELECT ?a WHERE {{ <{ACTOR}> <{TG_APPROVES}> ?a }}");
-    tool_envelope(&serve_frames(
-        store,
-        config,
-        &[tools_call(1, "query", json!({"sparql": sparql}))],
-    )[0])
+    tool_envelope(
+        &serve_frames(
+            store,
+            config,
+            &[tools_call(1, "query", json!({"sparql": sparql}))],
+        )[0],
+    )
 }
 
 fn trace_to(store: &MemoryStore, config: &DiscoverConfig, entity: &str) -> Value {
-    tool_envelope(&serve_frames(
-        store,
-        config,
-        &[tools_call(1, "trace", json!({"to": entity}))],
-    )[0])
+    tool_envelope(
+        &serve_frames(
+            store,
+            config,
+            &[tools_call(1, "trace", json!({"to": entity}))],
+        )[0],
+    )
 }
 
 fn facts_contain(envelope: &Value, needle: &str) -> bool {

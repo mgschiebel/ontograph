@@ -72,14 +72,14 @@
 use ontograph::discover::PolicyMode;
 use ontograph::model::{GraphName, Literal, NamedNode, Quad, Term};
 use ontograph::page::{PageConfig, PageError, PageErrorKind, PageStore};
-use ontograph::query::{execute, parse, QueryConfig, MAX_LIMIT};
+use ontograph::query::{MAX_LIMIT, QueryConfig, execute, parse};
 use ontograph::response::{
-    ExtractionTrust, Fact, ToolResponse, ENVELOPE_RESERVE_BYTES, PAGE_CAP_BYTES,
-    STATE_HANDLE_TTL_SECONDS,
+    ENVELOPE_RESERVE_BYTES, ExtractionTrust, Fact, PAGE_CAP_BYTES, STATE_HANDLE_TTL_SECONDS,
+    ToolResponse,
 };
 use ontograph::store::{MemoryStore, Store, TransformRequest};
 use ontograph::transport::usable_payload_bytes;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 /// The #15 oversized result that must page cleanly (service spec §3.4).
@@ -144,7 +144,10 @@ fn carried(response: &ToolResponse) -> Value {
     object
         .as_object_mut()
         .expect("a tool result serializes to a JSON object")
-        .insert("content".to_owned(), json!([{"type": "text", "text": text}]));
+        .insert(
+            "content".to_owned(),
+            json!([{"type": "text", "text": text}]),
+        );
     object
         .as_object_mut()
         .expect("a tool result serializes to a JSON object")
@@ -285,9 +288,11 @@ fn the_page_cap_is_enforced_at_the_declared_size_not_only_at_the_default() {
     let full = full_response((0..200).map(fact).collect());
     let mut store = PageStore::new(config(declared));
 
-    let mut pages = vec![store
-        .first(full.clone(), 1_000)
-        .expect("a legal result of 200 small facts pages")];
+    let mut pages = vec![
+        store
+            .first(full.clone(), 1_000)
+            .expect("a legal result of 200 small facts pages"),
+    ];
     let handle = text_field_of(&pages[0], "handle")
         .expect("a result past one page mints an explicit handle");
     while let Some(cursor) = text_field_of(pages.last().unwrap(), "next_cursor") {
@@ -351,9 +356,11 @@ fn a_779_kb_legal_result_pages_cleanly_with_no_truncated_frame() {
     );
 
     let mut store = PageStore::new(config(PAGE_CAP_BYTES));
-    let mut pages = vec![store
-        .first(full.clone(), 1_000)
-        .expect("a 779 KB legal result pages; it is not refused and not truncated")];
+    let mut pages = vec![
+        store
+            .first(full.clone(), 1_000)
+            .expect("a 779 KB legal result pages; it is not refused and not truncated"),
+    ];
     let handle = text_field_of(&pages[0], "handle")
         .expect("a result this large mints an explicit state handle");
     assert!(

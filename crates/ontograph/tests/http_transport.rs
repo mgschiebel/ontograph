@@ -213,7 +213,9 @@ fn try_spawn_http(name: &str, quads: Vec<Quad>) -> Result<HttpServer, String> {
             std::thread::sleep(Duration::from_millis(50));
             if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
                 std::fs::remove_dir_all(&dir).ok();
-                return Err(format!("the port was taken before the server bound ({status})"));
+                return Err(format!(
+                    "the port was taken before the server bound ({status})"
+                ));
             }
             return Ok(HttpServer { child, dir, port });
         }
@@ -824,8 +826,16 @@ fn local_stdio_is_unchanged_and_http_is_operator_configuration() {
     );
     let mut advertised = manifest_tool_names(&stdio_discover);
     advertised.sort();
-    let mut served =
-        ["query", "as_of", "describe", "schema", "trace", "explain", "transform"].map(str::to_owned);
+    let mut served = [
+        "query",
+        "as_of",
+        "describe",
+        "schema",
+        "trace",
+        "explain",
+        "transform",
+    ]
+    .map(str::to_owned);
     served.sort();
     assert_eq!(
         advertised, served,
@@ -1099,7 +1109,10 @@ fn the_loopback_origin_is_allowed() {
         &[("Origin", &origin)],
     );
     assert_eq!(reply.status, 200, "the listener's own origin is allowed");
-    assert_eq!(reply.rpc()["result"]["supportedVersions"], json!([PROTOCOL_VERSION]));
+    assert_eq!(
+        reply.rpc()["result"]["supportedVersions"],
+        json!([PROTOCOL_VERSION])
+    );
 }
 
 #[test]
@@ -1111,10 +1124,7 @@ fn an_oversized_header_block_is_rejected() {
         "POST",
         ENDPOINT,
         Some("{}"),
-        &[
-            ("Content-Type", "application/json"),
-            ("X-Fill", &filler),
-        ],
+        &[("Content-Type", "application/json"), ("X-Fill", &filler)],
     );
     assert_eq!(reply.status, 431, "a 16 KiB header cap is enforced");
 }

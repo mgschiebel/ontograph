@@ -23,7 +23,9 @@
 //! The text wording is deliberately not pinned: the test only requires that the text parses to
 //! the same JSON object as `structuredContent`.
 
-use ontograph::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
+use ontograph::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
 use ontograph::pack::load_pack;
 use ontograph::store::{Commit, MemoryStore, Snapshot, Store, StoreError, TransformRequest};
 use ontograph::transport;
@@ -49,6 +51,7 @@ fn loaded_store() -> (MemoryStore, String) {
 
 fn discover_config(digest: &str) -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://graph-rag.example/t37/pack".to_owned(),
             version: "1".to_owned(),
@@ -79,7 +82,11 @@ fn request(id: u64, method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 }
 
-fn serve_frames(store: &(dyn Store + Send + Sync), config: &DiscoverConfig, frames: &[Value]) -> Vec<Value> {
+fn serve_frames(
+    store: &(dyn Store + Send + Sync),
+    config: &DiscoverConfig,
+    frames: &[Value],
+) -> Vec<Value> {
     let mut input = String::new();
     for frame in frames {
         input.push_str(&frame.to_string());
@@ -135,10 +142,7 @@ fn carrier_text_object(result: &Value) -> Value {
     let text = block["text"]
         .as_str()
         .unwrap_or_else(|| panic!("the text block carries string `text`: {block}"));
-    assert!(
-        !text.is_empty(),
-        "the text block is non-empty: {block}"
-    );
+    assert!(!text.is_empty(), "the text block is non-empty: {block}");
     let parsed: Value = serde_json::from_str(text)
         .unwrap_or_else(|error| panic!("the text block is serialized JSON: {text:?}: {error}"));
     assert!(
@@ -151,11 +155,9 @@ fn carrier_text_object(result: &Value) -> Value {
 /// The carrier's structured half, and the claim that it equals the text block's object.
 fn structured_content(result: &Value) -> Value {
     let parsed = carrier_text_object(result);
-    let structured = result
-        .get("structuredContent")
-        .unwrap_or_else(|| {
-            panic!("tools/call result carries no `structuredContent` (the MCP carrier): {result}")
-        });
+    let structured = result.get("structuredContent").unwrap_or_else(|| {
+        panic!("tools/call result carries no `structuredContent` (the MCP carrier): {result}")
+    });
     assert_eq!(
         structured, &parsed,
         "structuredContent equals the object parsed from the text block: {result}"
@@ -169,7 +171,9 @@ fn assert_not_is_error(result: &Value) {
     match result.get("isError") {
         None => {}
         Some(Value::Bool(false)) => {}
-        Some(other) => panic!("a tool result must not set `isError` (refusals are answers): {other}"),
+        Some(other) => {
+            panic!("a tool result must not set `isError` (refusals are answers): {other}")
+        }
     }
 }
 
@@ -311,7 +315,9 @@ impl Store for FaultStore {
     }
 
     fn snapshot(&self) -> Result<Snapshot, StoreError> {
-        Err(StoreError::Backend("fault-store cannot snapshot".to_owned()))
+        Err(StoreError::Backend(
+            "fault-store cannot snapshot".to_owned(),
+        ))
     }
 }
 

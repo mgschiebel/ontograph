@@ -467,6 +467,22 @@ fn manifest_value(manifest: &DiscoverManifest) -> Value {
         "graphs": {
             "scope": manifest.graphs.scope,
             "default": manifest.graphs.default,
+            "installed": manifest
+                .graphs
+                .installed
+                .iter()
+                .map(|graph| {
+                    json!({
+                        "iri": graph.iri,
+                        "role": graph.role,
+                        "pack": {
+                            "id": graph.pack.id,
+                            "version": graph.pack.version,
+                            "digest": graph.pack.digest,
+                        },
+                    })
+                })
+                .collect::<Vec<_>>(),
         },
         "validation": validation(manifest.validation),
         "refusals": manifest
@@ -529,6 +545,7 @@ mod tests {
 
     fn config() -> DiscoverConfig {
         DiscoverConfig {
+            graph_bindings: Vec::new(),
             pack: PackIdentity {
                 id: "urn:ex:pack".into(),
                 version: "v1".into(),

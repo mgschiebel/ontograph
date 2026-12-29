@@ -17,7 +17,7 @@ use crate::query::{
 use crate::response::{Completeness, ExtractionTrust, Fact, Status, ToolResponse};
 use crate::scope::Scope;
 use crate::store::Store;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 const RDF_PROPERTY: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#Property";
@@ -85,7 +85,10 @@ pub fn schema(
             continue;
         };
         if is_term_kind(kind.as_str()) {
-            declarations.entry(subject.to_owned()).or_default().push(quad.clone());
+            declarations
+                .entry(subject.to_owned())
+                .or_default()
+                .push(quad.clone());
         }
     }
     for quad in &data {

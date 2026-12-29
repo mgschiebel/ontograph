@@ -24,7 +24,9 @@
 //! carries the §3.3 envelope alongside MCP's `content`/`structuredContent` carrier, pinned by
 //! `tests/mcp_carrier.rs` (#84); the helper's other shapes are historical tolerance.
 
-use ontograph::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
+use ontograph::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
 use ontograph::pack::load_pack;
 use ontograph::store::{MemoryStore, Store};
 use ontograph::transport;
@@ -50,6 +52,7 @@ fn loaded_store() -> (MemoryStore, String) {
 
 fn discover_config(digest: &str) -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://graph-rag.example/t37/pack".to_owned(),
             version: "1".to_owned(),

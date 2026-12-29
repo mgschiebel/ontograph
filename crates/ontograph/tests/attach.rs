@@ -40,6 +40,7 @@ fn loaded_store() -> (MemoryStore, String) {
 
 fn discover_config(digest: &str) -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://graph-rag.example/t37/pack".to_owned(),
             version: "1".to_owned(),
@@ -240,6 +241,7 @@ fn the_default_graph_is_exempt_from_the_attach_pre_check() {
         })
         .expect("seed raw default data");
     let config = DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "unconfigured".to_owned(),
             version: "unconfigured".to_owned(),

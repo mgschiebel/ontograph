@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: ontograph <store-dir> [--http 127.0.0.1:<port>]\n       \
-                     ontograph install <store-dir> <pack-dir> [--policy fail|warn|quarantine] [--writes enabled]\n       \
+                     ontograph install <store-dir> <pack-dir> [--policy fail|warn|quarantine] [--writes enabled] [--graph <iri>]\n       \
                      ontograph rollback <store-dir>\n       \
                      ontograph --version | --help";
 const VERSION: &str = concat!("ontograph ", env!("CARGO_PKG_VERSION"));
@@ -41,6 +41,7 @@ fn main() -> ExitCode {
             };
             let mut policy = ViolationPolicy::Fail;
             let mut writes = WritePolicy::Disabled;
+            let mut graph = "urn:graph:default".to_owned();
             while let Some(flag) = args.next() {
                 let Some(value) = args
                     .next()
@@ -71,6 +72,7 @@ fn main() -> ExitCode {
                             }
                         };
                     }
+                    Some("--graph") => graph = value,
                     _ => {
                         eprintln!("{USAGE}");
                         return ExitCode::from(2);
@@ -83,13 +85,12 @@ fn main() -> ExitCode {
                     Path::new(&pack),
                     policy,
                     writes,
+                    &graph,
                 )
-                .and_then(
-                    |report| {
-                        println!("{}", serde_json::to_string(&install::report_json(&report))?);
-                        Ok(())
-                    },
-                ),
+                .and_then(|report| {
+                    println!("{}", serde_json::to_string(&install::report_json(&report))?);
+                    Ok(())
+                }),
             )
         }
         Some("__coordinator") => {

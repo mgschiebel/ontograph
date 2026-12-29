@@ -10,7 +10,10 @@
 //! Every failure names the page, the section marker and the observed code value, so a drifted
 //! page or a drifted service says which one moved.
 
-use ontograph::discover::{DiscoverConfig, MANIFEST_KEY, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
+use ontograph::discover::{
+    DiscoverConfig, MANIFEST_KEY, PackIdentity, PolicyMode, Validation, ViolationPolicy,
+    WritePolicy,
+};
 use ontograph::model::{GraphName, NamedNode, Quad, Term};
 use ontograph::policy::PolicyChecks;
 use ontograph::response::{
@@ -77,6 +80,7 @@ fn sorted(values: Vec<String>) -> Vec<String> {
 
 fn sample_config(writes: WritePolicy) -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "urn:example:docs-contract-pack".to_owned(),
             version: "1".to_owned(),
@@ -389,7 +393,13 @@ fn transform_written_urn_terms() -> Vec<String> {
         retract: &[],
         reinstate: &[],
     };
-    let hook = PolicyChecks::new(&store, PolicyMode::Lenient, ViolationPolicy::Warn, ViolationPolicy::Warn, Validation::Unvalidated);
+    let hook = PolicyChecks::new(
+        &store,
+        PolicyMode::Lenient,
+        ViolationPolicy::Warn,
+        ViolationPolicy::Warn,
+        Validation::Unvalidated,
+    );
     let committed = commit_with_trust(&store, &hook, &first, ExtractionTrust::Curated)
         .expect("the warn transform commits and records its violation");
     let assertion_iri = committed
@@ -417,7 +427,13 @@ fn transform_written_urn_terms() -> Vec<String> {
         retract: &[],
         reinstate: &[],
     };
-    let hook = PolicyChecks::new(&store, PolicyMode::Lenient, ViolationPolicy::Warn, ViolationPolicy::Warn, Validation::Unvalidated);
+    let hook = PolicyChecks::new(
+        &store,
+        PolicyMode::Lenient,
+        ViolationPolicy::Warn,
+        ViolationPolicy::Warn,
+        Validation::Unvalidated,
+    );
     commit_with_trust(&store, &hook, &second, ExtractionTrust::MachineExtracted)
         .expect("the approval assertion commits");
 
@@ -480,7 +496,13 @@ fn strict_mode_declares_service_terms_for_the_approval_transform() {
         retract: &[],
         reinstate: &[],
     };
-    let hook = PolicyChecks::new(&store, PolicyMode::Strict, ViolationPolicy::Fail, ViolationPolicy::Fail, Validation::Unvalidated);
+    let hook = PolicyChecks::new(
+        &store,
+        PolicyMode::Strict,
+        ViolationPolicy::Fail,
+        ViolationPolicy::Fail,
+        Validation::Unvalidated,
+    );
     let committed = commit_with_trust(&store, &hook, &transform, ExtractionTrust::Curated)
         .expect("urn:tg:approves is a declared service term under strict");
     let approval_assertion = committed
@@ -549,7 +571,13 @@ fn strict_mode_declares_service_terms_for_the_approval_transform() {
         retract: &[],
         reinstate: &[],
     };
-    let hook = PolicyChecks::new(&store, PolicyMode::Strict, ViolationPolicy::Fail, ViolationPolicy::Fail, Validation::Unvalidated);
+    let hook = PolicyChecks::new(
+        &store,
+        PolicyMode::Strict,
+        ViolationPolicy::Fail,
+        ViolationPolicy::Fail,
+        Validation::Unvalidated,
+    );
     assert!(
         matches!(
             commit_with_trust(&store, &hook, &refused, ExtractionTrust::Curated),

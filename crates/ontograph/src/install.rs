@@ -9,10 +9,13 @@
 //! disagree with `server/discover`.
 
 use crate::discover::{
-    self, DiscoverConfig, ManifestCapabilities, ManifestPolicies, PackCounts, PackIdentity,
-    PolicyMode, Validation, ViolationPolicy, WritePolicy,
+    self, DiscoverConfig, GraphBinding, ManifestCapabilities, ManifestPolicies, PackCounts,
+    PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
 };
-use crate::pack::{ManifestMetadata, load_pack_with_policy};
+use crate::pack::{
+    ManifestMetadata, load_pack_with_policy, load_pack_with_policy_into, stored_pack_digest,
+    stored_pack_digests,
+};
 use crate::store::{RedbStore, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -46,6 +49,46 @@ pub struct PackRecord {
     /// #101 W1: whether this installation serves writes. Old sidecars mean disabled.
     #[serde(default)]
     pub writes: WritePolicy,
+    /// #101 W8: records for named graphs installed with `--graph`. The flat fields above are the
+    /// default graph's record (a store with only named graphs mirrors its first graph there for
+    /// legacy readers). Old sidecars have no `graphs` and are default-graph-only.
+    #[serde(default)]
+    pub graphs: Vec<GraphRecord>,
+}
+
+/// One named graph's installed-pack record (#101 W8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphRecord {
+    pub graph: String,
+    pub id: String,
+    pub version: String,
+    pub digest: String,
+    #[serde(default)]
+    pub entries: Vec<String>,
+    #[serde(default)]
+    pub refusals: Vec<Refusal>,
+    #[serde(default)]
+    pub validation: Validation,
+    #[serde(default)]
+    pub violation_policy: ViolationPolicy,
+    #[serde(default)]
+    pub writes: WritePolicy,
+}
+
+impl GraphRecord {
+    fn from_flat(graph: &str, record: &PackRecord) -> Self {
+        Self {
+            graph: graph.to_owned(),
+            id: record.id.clone(),
+            version: record.version.clone(),
+            digest: record.digest.clone(),
+            entries: record.entries.clone(),
+            refusals: record.refusals.clone(),
+            validation: record.validation,
+            violation_policy: record.violation_policy,
+            writes: record.writes,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,7 +176,13 @@ pub fn install_with_policy(
     pack_dir: &Path,
     policy: ViolationPolicy,
 ) -> Result<InstallReport, Box<dyn std::error::Error>> {
-    install_with_options(store_dir, pack_dir, policy, WritePolicy::Disabled)
+    install_with_options(
+        store_dir,
+        pack_dir,
+        policy,
+        WritePolicy::Disabled,
+        DEFAULT_GRAPH,
+    )
 }
 
 /// Install with an explicit violation policy and write policy (#101 W1). Enabling writes is a
@@ -146,9 +195,11 @@ pub fn install_with_options(
     pack_dir: &Path,
     policy: ViolationPolicy,
     writes: WritePolicy,
+    graph: &str,
 ) -> Result<InstallReport, Box<dyn std::error::Error>> {
     let store_dir = &normalize_store(store_dir);
     refuse_symlinked_store(store_dir)?;
+    crate::pack::check_target_graph(graph)?;
     // Serialise installs on the store's start lock for the whole operation: the existing record is
     // read and acted on under the lock, so a second install sees the first's result instead of
     // interleaving renames and clobbering `.previous`. A shim that wants to start a coordinator
@@ -157,11 +208,33 @@ pub fn install_with_options(
     let (mut record, manifest_digest) = read_manifest(pack_dir)?;
     record.violation_policy = policy;
     record.writes = writes;
-    let config = config_for(&record);
 
-    if store_dir.exists()
-        && let Some(existing) = stored_record(store_dir)
+    let existing_record = if store_dir.exists() {
+        stored_record(store_dir)
+    } else {
+        None
+    };
+
+    // Adding a graph to an existing store: additive, under the start lock, one commit, never a
+    // whole-store rebuild (#101 W8).
+    if graph != DEFAULT_GRAPH
+        && let Some(existing) = existing_record.clone()
+        && store_dir.join("store.redb").exists()
     {
+        return install_named_graph(
+            store_dir,
+            pack_dir,
+            &manifest_digest,
+            &record,
+            existing,
+            graph,
+        );
+    }
+
+    let config = config_for(&record, graph);
+    let mut existing = existing_record;
+
+    if let Some(existing) = &mut existing {
         if existing.digest == record.digest {
             if existing.violation_policy != record.violation_policy {
                 return Err(format!(
@@ -180,7 +253,6 @@ pub fn install_with_options(
             crate::coordinator::stop(store_dir)?;
             let store = RedbStore::open(store_dir)?;
             let loaded = load_pack_with_policy(pack_dir, &store, record.violation_policy)?;
-            let mut existing = existing;
             existing.validation = loaded.validation;
             // A write-policy change is a deployment decision, not a loosening of validation, so it
             // is applied on a matching reinstall.
@@ -190,7 +262,7 @@ pub fn install_with_options(
                 serde_json::to_vec_pretty(&existing)?,
             )?;
             let mut report = install_report(&store, &config)?;
-            report.refusals = existing.refusals;
+            report.refusals = existing.refusals.clone();
             report.manifest = Some(loaded.manifest);
             report.validation = loaded.validation;
             return Ok(report);
@@ -208,6 +280,15 @@ pub fn install_with_options(
             )
             .into());
         }
+        // A replacement on the default graph swaps the whole store; refuse when named graphs are
+        // installed alongside it, since the swap would drop them. Use `--graph` to add instead.
+        if !existing.graphs.is_empty() {
+            return Err(format!(
+                "refused replacing the whole store: named graphs are installed; use \
+                 install --graph <iri> to add a graph instead of replacing every graph"
+            )
+            .into());
+        }
     }
 
     let staging = sibling(store_dir, &format!(".installing-{}", std::process::id()))?;
@@ -219,11 +300,185 @@ pub fn install_with_options(
         &manifest_digest,
         &record,
         &config,
+        graph,
     );
     if outcome.is_err() {
         let _ = fs::remove_dir_all(&staging);
     }
     outcome
+}
+
+/// Add a pack into a named graph of an existing store (#101 W8): same digest is an idempotent
+/// no-op, a different digest for that graph is refused, and the commit adds the graph's quads
+/// plus its binding in one transform. The live coordinator is stopped under the start lock; the
+/// previous store snapshot is copied to `.previous` before the commit so `rollback` still undoes
+/// the last install.
+fn install_named_graph(
+    store_dir: &Path,
+    pack_dir: &Path,
+    manifest_digest: &str,
+    record: &PackRecord,
+    mut existing: PackRecord,
+    graph: &str,
+) -> Result<InstallReport, Box<dyn std::error::Error>> {
+    crate::coordinator::stop(store_dir)?;
+    let store = RedbStore::open(store_dir)?;
+    let bindings = stored_pack_digests(&store)?;
+    let bound = bindings.get(graph).cloned();
+
+    if let Some(bound_hex) = bound {
+        let expected = format!("sha256:{bound_hex}");
+        let graph_record = existing
+            .graphs
+            .iter()
+            .find(|candidate| candidate.graph == graph)
+            .cloned();
+        if let Some(graph_record) = graph_record
+            && graph_record.digest == expected
+        {
+            if graph_record.violation_policy != record.violation_policy {
+                return Err(format!(
+                    "refused policy change from {} to {} on an existing install: a policy change \
+                     needs a fresh install, not an idempotent reinstall",
+                    graph_record.violation_policy.as_str(),
+                    record.violation_policy.as_str()
+                )
+                .into());
+            }
+            let loaded =
+                load_pack_with_policy_into(pack_dir, &store, record.violation_policy, graph)?;
+            let mut updated = graph_record.clone();
+            updated.validation = loaded.validation;
+            updated.writes = record.writes;
+            upsert_graph_record(&mut existing, updated.clone());
+            fs::write(
+                store_dir.join(RECORD_FILE),
+                serde_json::to_vec_pretty(&existing)?,
+            )?;
+            let config = config_for_graph(&existing, &updated, &bindings);
+            let mut report = install_report(&store, &config)?;
+            report.refusals = existing
+                .graphs
+                .iter()
+                .find(|candidate| candidate.graph == graph)
+                .map(|candidate| candidate.refusals.clone())
+                .unwrap_or_default();
+            report.manifest = Some(loaded.manifest);
+            report.validation = loaded.validation;
+            return Ok(report);
+        }
+        return Err(format!(
+            "refused rebind of <{graph}>: graph holds {expected}{}; loading sha256:{manifest_digest} \
+             would replace it; a different digest for the same graph requires migration, not install",
+            existing
+                .graphs
+                .iter()
+                .find(|candidate| candidate.graph == graph)
+                .map(|candidate| format!(" ({} {})", candidate.id, candidate.version))
+                .unwrap_or_default()
+        )
+        .into());
+    }
+
+    // Additive: snapshot the store so rollback can undo this install, then one atomic commit.
+    snapshot_store(store_dir)?;
+    let loaded = match load_pack_with_policy_into(pack_dir, &store, record.violation_policy, graph)
+    {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            if let Ok(previous) = sibling(store_dir, ".previous") {
+                let _ = fs::remove_dir_all(previous);
+            }
+            return Err(error.into());
+        }
+    };
+    if loaded.pack_digest != manifest_digest {
+        return Err(format!(
+            "pack digest mismatch: manifest bytes hash to {manifest_digest}, loader loaded {}",
+            loaded.pack_digest
+        )
+        .into());
+    }
+    let graph_record = GraphRecord {
+        graph: graph.to_owned(),
+        id: record.id.clone(),
+        version: record.version.clone(),
+        digest: format!("sha256:{manifest_digest}"),
+        entries: record.entries.clone(),
+        refusals: record.refusals.clone(),
+        validation: loaded.validation,
+        violation_policy: record.violation_policy,
+        writes: record.writes,
+    };
+    upsert_graph_record(&mut existing, graph_record.clone());
+    fs::write(
+        store_dir.join(RECORD_FILE),
+        serde_json::to_vec_pretty(&existing)?,
+    )?;
+    let bindings = stored_pack_digests(&store)?;
+    let config = config_for_graph(&existing, &graph_record, &bindings);
+    let mut report = install_report(&store, &config)?;
+    report.refusals = record.refusals.clone();
+    report.manifest = Some(loaded.manifest);
+    report.validation = loaded.validation;
+    Ok(report)
+}
+
+/// Copy the store directory to its `.previous` sibling (excluding the transient coordinator
+/// pointer) so a later `rollback` restores the state before an additive install.
+fn snapshot_store(store_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let previous = sibling(store_dir, ".previous")?;
+    if previous.exists() {
+        fs::remove_dir_all(&previous)?;
+    }
+    let staging = sibling(store_dir, &format!(".previous-{}", std::process::id()))?;
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir(&staging)?;
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o700))?;
+    for entry in fs::read_dir(store_dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "coordinator.runtime" {
+            continue;
+        }
+        let target = staging.join(&name);
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    fs::rename(&staging, &previous)?;
+    Ok(())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+fn upsert_graph_record(record: &mut PackRecord, graph_record: GraphRecord) {
+    if let Some(slot) = record
+        .graphs
+        .iter_mut()
+        .find(|candidate| candidate.graph == graph_record.graph)
+    {
+        *slot = graph_record;
+    } else {
+        record.graphs.push(graph_record);
+    }
+    record
+        .graphs
+        .sort_by(|left, right| left.graph.cmp(&right.graph));
 }
 
 /// Restore the snapshot kept beside the store by the most recent install.
@@ -266,12 +521,13 @@ fn stage_and_swap(
     manifest_digest: &str,
     record: &PackRecord,
     config: &DiscoverConfig,
+    graph: &str,
 ) -> Result<InstallReport, Box<dyn std::error::Error>> {
     let report = {
         let store = RedbStore::open(staging)?;
         // The #41 loader verifies every payload pin, resolves imports/refusals and writes the
         // #66 binding in the same commit as the data.
-        let loaded = load_pack_with_policy(pack_dir, &store, record.violation_policy)?;
+        let loaded = load_pack_with_policy_into(pack_dir, &store, record.violation_policy, graph)?;
         if loaded.pack_digest != manifest_digest {
             return Err(format!(
                 "pack digest mismatch: manifest bytes hash to {manifest_digest}, loader loaded {}",
@@ -288,6 +544,21 @@ fn stage_and_swap(
 
     let mut record = record.clone();
     record.validation = report.validation;
+    if graph != DEFAULT_GRAPH {
+        // A fresh store installed into a named graph: the flat fields mirror the record for
+        // legacy readers; the graph list carries the record itself.
+        record.graphs.push(GraphRecord {
+            graph: graph.to_owned(),
+            id: record.id.clone(),
+            version: record.version.clone(),
+            digest: record.digest.clone(),
+            entries: record.entries.clone(),
+            refusals: record.refusals.clone(),
+            validation: record.validation,
+            violation_policy: record.violation_policy,
+            writes: record.writes,
+        });
+    }
     fs::write(
         staging.join(RECORD_FILE),
         serde_json::to_vec_pretty(&record)?,
@@ -317,18 +588,119 @@ fn stage_and_swap(
     Ok(report)
 }
 
-fn config_for(record: &PackRecord) -> DiscoverConfig {
+fn config_for(record: &PackRecord, graph: &str) -> DiscoverConfig {
+    if graph == DEFAULT_GRAPH {
+        let mut bindings = vec![GraphBinding {
+            graph: DEFAULT_GRAPH.to_owned(),
+            pack: PackIdentity {
+                id: record.id.clone(),
+                version: record.version.clone(),
+                digest: record.digest.clone(),
+            },
+        }];
+        for graph_record in &record.graphs {
+            bindings.push(GraphBinding {
+                graph: graph_record.graph.clone(),
+                pack: PackIdentity {
+                    id: graph_record.id.clone(),
+                    version: graph_record.version.clone(),
+                    digest: graph_record.digest.clone(),
+                },
+            });
+        }
+        return DiscoverConfig {
+            pack: bindings[0].pack.clone(),
+            writes: record.writes,
+            mode: PolicyMode::Strict,
+            refusals: record.refusals.clone(),
+            validation: record.validation,
+            violation_policy: record.violation_policy,
+            graph_bindings: bindings,
+        };
+    }
+    let graph_record = record
+        .graphs
+        .iter()
+        .find(|candidate| candidate.graph == graph)
+        .cloned()
+        .unwrap_or_else(|| GraphRecord::from_flat(graph, record));
+    let mut bindings = Vec::new();
+    for candidate in &record.graphs {
+        bindings.push(GraphBinding {
+            graph: candidate.graph.clone(),
+            pack: PackIdentity {
+                id: candidate.id.clone(),
+                version: candidate.version.clone(),
+                digest: candidate.digest.clone(),
+            },
+        });
+    }
+    if !bindings.iter().any(|binding| binding.graph == graph) {
+        bindings.push(GraphBinding {
+            graph: graph.to_owned(),
+            pack: PackIdentity {
+                id: graph_record.id.clone(),
+                version: graph_record.version.clone(),
+                digest: graph_record.digest.clone(),
+            },
+        });
+    }
     DiscoverConfig {
         pack: PackIdentity {
-            id: record.id.clone(),
-            version: record.version.clone(),
-            digest: record.digest.clone(),
+            id: graph_record.id.clone(),
+            version: graph_record.version.clone(),
+            digest: graph_record.digest.clone(),
         },
         writes: record.writes,
         mode: PolicyMode::Strict,
-        refusals: record.refusals.clone(),
-        validation: record.validation,
-        violation_policy: record.violation_policy,
+        refusals: graph_record.refusals.clone(),
+        validation: graph_record.validation,
+        violation_policy: graph_record.violation_policy,
+        graph_bindings: bindings,
+    }
+}
+
+/// The discover config for an install report of one graph record, with every binding the store
+/// holds so the manifest's `graphs.installed` is complete.
+fn config_for_graph(
+    _record: &PackRecord,
+    graph_record: &GraphRecord,
+    bindings: &std::collections::BTreeMap<String, String>,
+) -> DiscoverConfig {
+    let graph_bindings: Vec<GraphBinding> = bindings
+        .iter()
+        .map(|(graph, hex)| {
+            let pack = if graph == &graph_record.graph {
+                PackIdentity {
+                    id: graph_record.id.clone(),
+                    version: graph_record.version.clone(),
+                    digest: format!("sha256:{hex}"),
+                }
+            } else {
+                PackIdentity {
+                    id: "installed".to_owned(),
+                    version: "installed".to_owned(),
+                    digest: format!("sha256:{hex}"),
+                }
+            };
+            GraphBinding {
+                graph: graph.clone(),
+                pack,
+            }
+        })
+        .collect();
+    DiscoverConfig {
+        pack: PackIdentity {
+            id: graph_record.id.clone(),
+            version: graph_record.version.clone(),
+            digest: graph_record.digest.clone(),
+        },
+        writes: graph_record.writes,
+        mode: PolicyMode::Strict,
+        refusals: graph_record.refusals.clone(),
+        validation: graph_record.validation,
+        violation_policy: graph_record.violation_policy,
+        graph_bindings,
     }
 }
 
@@ -377,6 +749,7 @@ fn read_manifest(dir: &Path) -> Result<(PackRecord, String), Box<dyn std::error:
             validation: Validation::default(),
             violation_policy: ViolationPolicy::Fail,
             writes: WritePolicy::default(),
+            graphs: Vec::new(),
         },
         manifest_digest,
     ))
@@ -432,16 +805,87 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// # Errors
 /// A store read failure or an unreadable pack binding.
 pub fn runtime_config(store: &dyn Store, store_dir: &Path) -> Result<DiscoverConfig, StoreError> {
-    let binding = crate::pack::stored_pack_digest(store)
+    let all_bindings =
+        stored_pack_digests(store).map_err(|error| StoreError::Backend(error.to_string()))?;
+    let binding = stored_pack_digest(store)
         .map_err(|error| StoreError::Backend(error.to_string()))?
         .map(|hex| format!("sha256:{hex}"));
     let record = stored_record(store_dir);
+    let graph_bindings: Vec<GraphBinding> = all_bindings
+        .iter()
+        .map(|(graph, hex)| {
+            let digest = format!("sha256:{hex}");
+            let pack = if graph == DEFAULT_GRAPH {
+                match &record {
+                    Some(record) if record.digest == digest => PackIdentity {
+                        id: record.id.clone(),
+                        version: record.version.clone(),
+                        digest,
+                    },
+                    Some(_) => PackIdentity {
+                        id: "mismatch".to_owned(),
+                        version: "mismatch".to_owned(),
+                        digest: "sha256:mismatch".to_owned(),
+                    },
+                    None => PackIdentity {
+                        id: "unconfigured".to_owned(),
+                        version: "unconfigured".to_owned(),
+                        digest,
+                    },
+                }
+            } else {
+                match record
+                    .as_ref()
+                    .and_then(|record| record.graphs.iter().find(|entry| &entry.graph == graph))
+                {
+                    Some(entry) if entry.digest == digest => PackIdentity {
+                        id: entry.id.clone(),
+                        version: entry.version.clone(),
+                        digest,
+                    },
+                    Some(_) => PackIdentity {
+                        id: "mismatch".to_owned(),
+                        version: "mismatch".to_owned(),
+                        digest: "sha256:mismatch".to_owned(),
+                    },
+                    None => PackIdentity {
+                        id: "unconfigured".to_owned(),
+                        version: "unconfigured".to_owned(),
+                        digest,
+                    },
+                }
+            };
+            GraphBinding {
+                graph: graph.clone(),
+                pack,
+            }
+        })
+        .collect();
     let matched =
         matches!((&binding, &record), (Some(binding), Some(record)) if record.digest == *binding);
+    // Top-level policy and pack: the default graph's record when the default graph is bound;
+    // otherwise the first installed graph record whose digest matches (a named-only store).
+    let named_primary: Option<GraphRecord> = if binding.is_none() {
+        record.as_ref().and_then(|record| {
+            record
+                .graphs
+                .iter()
+                .find(|entry| {
+                    all_bindings
+                        .get(&entry.graph)
+                        .is_some_and(|hex| format!("sha256:{hex}") == entry.digest)
+                })
+                .cloned()
+        })
+    } else {
+        None
+    };
     let validation = if matched {
         record
             .as_ref()
             .map_or(Validation::Unvalidated, |record| record.validation)
+    } else if let Some(entry) = &named_primary {
+        entry.validation
     } else {
         Validation::Unvalidated
     };
@@ -449,17 +893,27 @@ pub fn runtime_config(store: &dyn Store, store_dir: &Path) -> Result<DiscoverCon
         record
             .as_ref()
             .map_or(ViolationPolicy::Fail, |record| record.violation_policy)
+    } else if let Some(entry) = &named_primary {
+        entry.violation_policy
     } else {
         ViolationPolicy::Fail
     };
-    let refusals = record
-        .as_ref()
-        .map(|record| record.refusals.clone())
-        .unwrap_or_default();
+    let refusals = if let Some(entry) = &named_primary {
+        entry.refusals.clone()
+    } else {
+        record
+            .as_ref()
+            .map(|record| record.refusals.clone())
+            .unwrap_or_default()
+    };
     // A sidecar whose digest does not match the binding cannot speak for the graph; writes stay
     // disabled until it agrees.
     let writes = if matched {
-        record.as_ref().map_or(WritePolicy::Disabled, |record| record.writes)
+        record
+            .as_ref()
+            .map_or(WritePolicy::Disabled, |record| record.writes)
+    } else if let Some(entry) = &named_primary {
+        entry.writes
     } else {
         WritePolicy::Disabled
     };
@@ -479,10 +933,17 @@ pub fn runtime_config(store: &dyn Store, store_dir: &Path) -> Result<DiscoverCon
             ),
             digest: binding,
         },
-        (None, _) => PackIdentity {
-            id: "unconfigured".to_owned(),
-            version: "unconfigured".to_owned(),
-            digest: "sha256:unconfigured".to_owned(),
+        (None, _) => match named_primary {
+            Some(ref entry) => PackIdentity {
+                id: entry.id.clone(),
+                version: entry.version.clone(),
+                digest: entry.digest.clone(),
+            },
+            None => PackIdentity {
+                id: "unconfigured".to_owned(),
+                version: "unconfigured".to_owned(),
+                digest: "sha256:unconfigured".to_owned(),
+            },
         },
     };
     Ok(DiscoverConfig {
@@ -492,5 +953,6 @@ pub fn runtime_config(store: &dyn Store, store_dir: &Path) -> Result<DiscoverCon
         refusals,
         validation,
         violation_policy,
+        graph_bindings,
     })
 }

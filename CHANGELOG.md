@@ -23,6 +23,14 @@ default is unchanged: a fresh install still refuses every transform.
 - `STRSTARTS`, `STRENDS` and `CONTAINS` are evaluated in `FILTER` over string literals, so the
   prose corpora that live in this graph can be searched; a non-string argument is a SPARQL type
   error (filter false), not a refusal. `REGEX` stays refused.
+- `install --graph <iri>` adds a pack to a named graph of an existing store without rebuilding it:
+  the loader binds the digest per graph (`prov:wasDerivedFrom` on the graph IRI), one commit writes
+  the graph's quads and its binding, a different digest for a bound graph is refused, shapes stay
+  store-scoped, and `rollback` restores the snapshot taken before the additive install.
+  `server/discover` lists every bound graph under `graphs.installed` with its role and pack
+  (`id`, `version`, `digest`); the top-level `pack` remains the default graph's identity. Each
+  named install records its own pack identity, validation, policy and write flag in `pack.json`
+  under `graphs` (older sidecars stay valid as default-graph-only).
 - The digest stays the seed: writes are deltas with their own assertion identities, so the pack
   binding is never rewritten. Documented in the operator manual and the graph model.
 

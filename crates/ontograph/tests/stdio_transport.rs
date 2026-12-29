@@ -292,7 +292,10 @@ fn initialize_is_a_compat_handshake_that_never_names_the_native_revision() {
         let reply = client
             .request("tools/list", json!({}))
             .expect("tools/list is served after the handshake");
-        assert_eq!(reply.result.expect("tools/list answers")["tools"][0]["name"], "query");
+        assert_eq!(
+            reply.result.expect("tools/list answers")["tools"][0]["name"],
+            "query"
+        );
     }
 
     let _ = std::fs::remove_dir_all(&store);

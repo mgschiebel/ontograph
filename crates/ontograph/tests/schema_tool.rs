@@ -26,6 +26,7 @@ fn pack_dir() -> PathBuf {
 
 fn config(digest: &str) -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "schema-test".to_owned(),
             version: "1".to_owned(),
@@ -114,11 +115,15 @@ fn schema_lists_declared_terms_with_domain_and_range() {
         .as_array()
         .expect("ontology_terms lists the terms");
     assert!(
-        terms.iter().any(|term| term == &json!(format!("{PACK}Component"))),
+        terms
+            .iter()
+            .any(|term| term == &json!(format!("{PACK}Component"))),
         "ontology_terms names the listed terms: {terms:?}"
     );
     assert!(
-        envelope["citations"].as_array().is_some_and(|c| !c.is_empty()),
+        envelope["citations"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty()),
         "the facts cite the pack binding: {envelope}"
     );
 }
@@ -129,11 +134,7 @@ fn schema_reads_only_the_attach_set() {
     let out_of_scope = serve(
         &store,
         &config,
-        &[call(
-            1,
-            "schema",
-            json!({"graphs": ["urn:graph:other"]}),
-        )],
+        &[call(1, "schema", json!({"graphs": ["urn:graph:other"]}))],
     );
     assert_eq!(
         out_of_scope[0]["result"]["status"], "no_results",

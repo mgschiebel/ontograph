@@ -33,6 +33,7 @@ const UNBOUND_GRAPH: &str = "urn:graph:unbound";
 
 fn config() -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "unconfigured".to_owned(),
             version: "unconfigured".to_owned(),

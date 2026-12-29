@@ -51,12 +51,13 @@
 //! already holds whatever shapes the installer loaded.
 
 use ontograph::discover::{
-    discover, DiscoverConfig, ManifestCapabilities, ManifestPolicies, PackIdentity, PolicyMode,
-    UndeclaredTerms, Validation, WritePolicy, ViolationPolicy, };
+    DiscoverConfig, ManifestCapabilities, ManifestPolicies, PackIdentity, PolicyMode,
+    UndeclaredTerms, Validation, ViolationPolicy, WritePolicy, discover,
+};
 use ontograph::install::install_report;
 use ontograph::model::{GraphName, NamedNode, Quad};
 use ontograph::pack::load_pack;
-use ontograph::query::{execute, parse, QueryConfig, QueryErrorKind};
+use ontograph::query::{QueryConfig, QueryErrorKind, execute, parse};
 use ontograph::store::{MemoryStore, Store, TransformRequest};
 use ontograph::transport;
 use serde_json::Value;
@@ -75,6 +76,7 @@ fn fixture_pack_dir() -> PathBuf {
 
 fn config(mode: PolicyMode) -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://graph-rag.example/t37/pack".into(),
             version: "1".into(),
@@ -295,6 +297,7 @@ fn install_report_reports_write_mode_and_capabilities_honestly() {
     );
 
     let writable = DiscoverConfig {
+        graph_bindings: Vec::new(),
         writes: WritePolicy::Enabled,
         ..config(PolicyMode::Strict)
     };

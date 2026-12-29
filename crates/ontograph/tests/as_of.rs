@@ -41,6 +41,7 @@ fn loaded_memory() -> (MemoryStore, String) {
 
 fn config(digest: &str) -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://graph-rag.example/t37/pack".to_owned(),
             version: "1".to_owned(),
@@ -974,7 +975,15 @@ fn a_pinned_explain_does_not_report_a_later_approval() {
     assert_story(&store, &config, EARLY, 1, T1, T1);
     let approved = assertion_for(&store, EARLY);
     // Approval is its own dated assertion (ADR-0005), written one commit later.
-    assert_triple(&store, &config, "urn:actor:alice", "urn:tg:approves", &approved, 2, T2);
+    assert_triple(
+        &store,
+        &config,
+        "urn:actor:alice",
+        "urn:tg:approves",
+        &approved,
+        2,
+        T2,
+    );
 
     let current = read(&store, &config, "explain", json!({"iri": approved}));
     assert_eq!(current["status"], "ok", "{current}");

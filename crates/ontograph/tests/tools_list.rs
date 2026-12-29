@@ -32,6 +32,7 @@ fn fixture_store() -> (MemoryStore, DiscoverConfig) {
     let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/test-pack");
     let loaded = load_pack(&pack, &store).expect("the #37 fixture pack loads");
     let config = DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://graph-rag.example/t37/pack".to_owned(),
             version: "1".to_owned(),

@@ -77,6 +77,7 @@ fn loaded_store() -> (MemoryStore, String) {
 
 fn discover_config(digest: &str, writes: WritePolicy, mode: PolicyMode) -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://graph-rag.example/t37/pack".to_owned(),
             version: "1".to_owned(),
@@ -1151,6 +1152,7 @@ fn add_story_shape(store: &MemoryStore) {
 
 fn config_with_policy(digest: &str, policy: ViolationPolicy) -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         violation_policy: policy,
         ..discover_config(digest, WritePolicy::Enabled, PolicyMode::Strict)
     }
@@ -1405,6 +1407,7 @@ fn a_transform_cannot_target_a_service_graph() {
 fn a_missing_shapes_graph_fails_closed_when_the_install_reports_shapes() {
     let (store, digest) = loaded_store();
     let config = DiscoverConfig {
+        graph_bindings: Vec::new(),
         validation: Validation::Validated,
         ..discover_config(&digest, WritePolicy::Enabled, PolicyMode::Strict)
     };

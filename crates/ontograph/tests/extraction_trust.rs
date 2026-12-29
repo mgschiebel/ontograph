@@ -36,7 +36,9 @@
 //! The pack test therefore scans the provenance graph for a curated trust literal instead of
 //! pinning its subject; the transform tests do pin the per-assertion subject.
 
-use ontograph::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
+use ontograph::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
 use ontograph::model::{GraphName, NamedNode, Quad, Term};
 use ontograph::pack::load_pack;
 use ontograph::store::{MemoryStore, Store};
@@ -76,6 +78,7 @@ fn loaded_store() -> (MemoryStore, String) {
 
 fn discover_config(digest: &str, writes: WritePolicy) -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://graph-rag.example/t37/pack".to_owned(),
             version: "1".to_owned(),
@@ -374,10 +377,7 @@ fn pack_loaded_fact_reads_curated_and_the_store_holds_a_curated_trust_literal() 
         &[tools_call(1, "query", json!({"sparql": sparql}))],
     );
     let query = tool_envelope(&replies[0]);
-    assert_eq!(
-        query["status"], "ok",
-        "a loaded pack is queryable: {query}"
-    );
+    assert_eq!(query["status"], "ok", "a loaded pack is queryable: {query}");
 
     let facts = query["facts"]
         .as_array()
@@ -549,7 +549,10 @@ fn one_result_distinguishes_curated_and_machine_extracted_facts() {
     let replies = serve_frames(&store, &config, &frames);
     assert_eq!(tool_envelope(&replies[0])["status"], "ok");
     let query = tool_envelope(&replies[1]);
-    assert_eq!(query["status"], "ok", "both facts are in one result: {query}");
+    assert_eq!(
+        query["status"], "ok",
+        "both facts are in one result: {query}"
+    );
 
     let facts = query["facts"].as_array().expect("facts array");
     assert_eq!(
@@ -822,11 +825,7 @@ fn mixed_instance_transform(id: u64, head: u64) -> Value {
             "t62-mixed-instance",
             head,
             Some("machine-extracted"),
-            json!([assertion(
-                STORY_1,
-                &format!("{FX}satisfies"),
-                REQUIREMENT_2,
-            )]),
+            json!([assertion(STORY_1, &format!("{FX}satisfies"), REQUIREMENT_2,)]),
         ),
     )
 }
@@ -858,11 +857,9 @@ fn citation_pairs(envelope: &Value) -> HashSet<(String, String)> {
             let graph = citation["graph"]
                 .as_str()
                 .unwrap_or_else(|| panic!("every citation names its graph: {citation}"));
-            let trust = citation["extractionTrust"]
-                .as_str()
-                .unwrap_or_else(|| {
-                    panic!("every citation carries a string extractionTrust: {citation}")
-                });
+            let trust = citation["extractionTrust"].as_str().unwrap_or_else(|| {
+                panic!("every citation carries a string extractionTrust: {citation}")
+            });
             (graph.to_owned(), trust.to_owned())
         })
         .collect()
@@ -1000,7 +997,10 @@ fn a_multi_triple_query_row_folds_trust_conservatively_and_splits_citations_like
     );
 
     let describe = tool_envelope(&replies[1]);
-    assert_eq!(describe["status"], "ok", "describe answers for fx:Story: {describe}");
+    assert_eq!(
+        describe["status"], "ok",
+        "describe answers for fx:Story: {describe}"
+    );
 
     let query = tool_envelope(&replies[2]);
     assert_eq!(

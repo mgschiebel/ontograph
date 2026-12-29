@@ -843,7 +843,8 @@ pub(crate) fn declarations(quads: &[Quad]) -> Declarations {
             continue;
         }
         if quad.predicate.as_str() == RDFS_RANGE
-            && let (Some(predicate), Term::NamedNode(range)) = (named_subject(&quad.subject), &quad.object)
+            && let (Some(predicate), Term::NamedNode(range)) =
+                (named_subject(&quad.subject), &quad.object)
         {
             ranges
                 .entry(predicate.to_owned())
@@ -961,7 +962,11 @@ fn eval_pattern(pattern: &al::GraphPattern, data: &[Quad]) -> Vec<Solution> {
             // SPARQL MINUS: drop a left solution when a right solution is compatible with it and
             // the two share at least one variable (a disjoint pattern removes nothing).
             left.into_iter()
-                .filter(|solution| !right.iter().any(|candidate| minus_removes(solution, candidate)))
+                .filter(|solution| {
+                    !right
+                        .iter()
+                        .any(|candidate| minus_removes(solution, candidate))
+                })
                 .collect()
         }
         al::GraphPattern::Filter { expr, inner } => eval_pattern(inner, data)
@@ -1330,9 +1335,19 @@ fn eval_bool(expression: &al::Expression, bindings: &BTreeMap<String, Term>) -> 
             )
         }
         al::Expression::FunctionCall(function, args) if args.len() == 2 => match function {
-            al::Function::StrStarts => string_match(&args[0], &args[1], bindings, |value, prefix| value.starts_with(prefix)),
-            al::Function::StrEnds => string_match(&args[0], &args[1], bindings, |value, suffix| value.ends_with(suffix)),
-            al::Function::Contains => string_match(&args[0], &args[1], bindings, |value, needle| value.contains(needle)),
+            al::Function::StrStarts => {
+                string_match(&args[0], &args[1], bindings, |value, prefix| {
+                    value.starts_with(prefix)
+                })
+            }
+            al::Function::StrEnds => string_match(&args[0], &args[1], bindings, |value, suffix| {
+                value.ends_with(suffix)
+            }),
+            al::Function::Contains => {
+                string_match(&args[0], &args[1], bindings, |value, needle| {
+                    value.contains(needle)
+                })
+            }
             _ => false,
         },
         al::Expression::Bound(variable) => bindings.contains_key(variable.as_str()),

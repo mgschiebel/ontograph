@@ -355,7 +355,7 @@ fn proxy(
                 return Err(format!(
                     "coordinator exited; the session is over and will not be replayed ({error})"
                 )
-                .into())
+                .into());
             }
         }
     }

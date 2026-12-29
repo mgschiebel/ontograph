@@ -17,7 +17,7 @@ store/                 the directory you pass to every command (0700)
   store.redb           the graph and provenance (redb)
   pack.json            install sidecar: pack id, version, digest, entries, refusals, validation, policy
   coordinator.runtime  transient: the socket of the store's live coordinator (0600); removed on exit
-store.previous         previous snapshot, kept by the last replacement install
+store.previous         previous snapshot, kept by the last replacement or --graph install
 store.installing-<pid> staging directory, only while an install is running
 store.rollback-<pid>   discarded directory, only while a rollback is running
 
@@ -182,13 +182,24 @@ and run instructions, including the `/data/store` mount rule and the loopback-HT
 ```text
 ontograph <store-dir>                          # stdio server, the harness case
 ontograph <store-dir> --http 127.0.0.1:<port>  # Streamable HTTP on /mcp
-ontograph install <store-dir> <pack-dir> [--policy fail|warn|quarantine] [--writes enabled]
+ontograph install <store-dir> <pack-dir> [--policy fail|warn|quarantine] [--writes enabled] [--graph <iri>]
 ontograph rollback <store-dir>
 ```
 
 - **Store directory** is the installation unit. `ontograph <store-dir>` opens it and **creates it
   if missing**; a typo path silently yields an empty, unconfigured store rather than an error.
   Always install first, or check for `unconfigured` in `discover`.
+- **One store, several graphs.** `install --graph <iri>` puts a pack's data into that named graph
+  and adds it to an existing store without rebuilding the store: the commit holds the graph's
+  quads and its pack binding, each graph keeps its own digest, and `discover` lists them under
+  `graphs.installed`. The graph IRI must be absolute; service graphs (`urn:graph:shapes`,
+  `urn:graph:provenance`, `urn:graph:quarantine`) are refused. Shapes remain store-scoped: a
+  second pack may add shapes only while the shapes graph is empty (or when the same pack digest
+  already seeded them). Without `--graph`, install targets `urn:graph:default` and keeps the
+  legacy replacement behaviour: a genuinely different pack rebuilds the whole store (refused once
+  named graphs exist, so their data is not dropped), and `rollback` restores the previous
+  snapshot. An additive `--graph` install also snapshots the store to `.previous`, so `rollback`
+  undoes it as a unit.
 - **HTTP is loopback only.** `--http` rejects any non-loopback address
   (`--http address 0.0.0.0:18799 is not loopback`). Binding `127.0.0.1` is the only supported
   form. TLS is not implemented and there is no auth on the listener; the stdin/stdout transport has
