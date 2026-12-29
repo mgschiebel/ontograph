@@ -42,7 +42,9 @@
 //! deep view while the manifest stays a couple of KiB with no per-term ontology in it.
 
 use ontograph::describe::describe;
-use ontograph::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, discover, Validation, ViolationPolicy, };
+use ontograph::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy, discover,
+};
 use ontograph::model::{GraphName, Literal, NamedNode, Quad, Term};
 use ontograph::pack::{LoadedPack, load_pack};
 use ontograph::policy::{PolicyHook, PolicyOutcome};
@@ -63,7 +65,13 @@ const T1: &str = "2026-01-02T00:00:00Z";
 /// The tools the server actually serves (settled 2026-12-13 on #76); the manifest advertises
 /// these and no others.
 const SERVED_TOOLS: [&str; 7] = [
-    "query", "as_of", "describe", "trace", "explain", "transform", "schema",
+    "query",
+    "as_of",
+    "describe",
+    "trace",
+    "explain",
+    "transform",
+    "schema",
 ];
 
 // ---------------------------------------------------------------------------
@@ -558,6 +566,7 @@ fn a_retracted_transform_assertion_is_neither_counted_nor_cited() {
 fn discover_manifest_stays_compact_after_a_pack_load() {
     let (store, loaded) = load_fixture();
     let config = DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://graph-rag.example/t37/pack".to_owned(),
             version: "1".to_owned(),
@@ -565,9 +574,9 @@ fn discover_manifest_stays_compact_after_a_pack_load() {
         },
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Strict,
-            refusals: Vec::new(),
-            validation: Validation::Unvalidated,
-            violation_policy: ViolationPolicy::Fail,
+        refusals: Vec::new(),
+        validation: Validation::Unvalidated,
+        violation_policy: ViolationPolicy::Fail,
     };
 
     let manifest = discover(&store, &config).expect("discover reads the loaded pack");

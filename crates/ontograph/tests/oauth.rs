@@ -76,7 +76,9 @@
 //! }
 //! ```
 
-use ontograph::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
+use ontograph::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
 use ontograph::oauth::{
     AuthConfig, AuthError, ResourceServer, StaticBearer, TokenClaims, TokenVerifier,
 };
@@ -322,6 +324,7 @@ fn caller_identity_surfaces_as_client_id_never_a_did_or_webid() {
 fn local_stdio_requires_no_mcp_auth() {
     let store = MemoryStore::open(Path::new(".")).expect("memory store opens");
     let config = DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "urn:ex:pack".to_owned(),
             version: "v1".to_owned(),
@@ -329,9 +332,9 @@ fn local_stdio_requires_no_mcp_auth() {
         },
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Strict,
-            refusals: Vec::new(),
-            validation: Validation::Unvalidated,
-            violation_policy: ViolationPolicy::Fail,
+        refusals: Vec::new(),
+        validation: Validation::Unvalidated,
+        violation_policy: ViolationPolicy::Fail,
     };
     let request = json!({
         "jsonrpc": "2.0",

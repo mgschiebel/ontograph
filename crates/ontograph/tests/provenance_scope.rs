@@ -38,6 +38,7 @@ fn loaded_store() -> (MemoryStore, String) {
 
 fn config(digest: &str) -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://graph-rag.example/t37/pack".to_owned(),
             version: "1".to_owned(),

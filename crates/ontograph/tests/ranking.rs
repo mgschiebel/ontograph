@@ -39,7 +39,9 @@
 //! `structuredContent`, pinned by `tests/mcp_carrier.rs` (#84); the helper below still accepts the
 //! same three historical shapes as `tests/tool_refusals.rs`, for tolerance rather than uncertainty.
 
-use ontograph::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
+use ontograph::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
 use ontograph::model::{GraphName, Literal, NamedNode, Quad, Term};
 use ontograph::pack::load_pack;
 use ontograph::store::{MemoryStore, Store, TransformRequest};
@@ -191,12 +193,7 @@ fn assertion_quads(
 
 /// A creation entry: `startedAtTime` is the assertion time the fold and recency read, and
 /// `headVersion` is the commit order.
-fn activity_quads(
-    activity: &str,
-    started_at: &str,
-    version: u64,
-    generated: &str,
-) -> Vec<Quad> {
+fn activity_quads(activity: &str, started_at: &str, version: u64, generated: &str) -> Vec<Quad> {
     let mut quads = vec![
         prov(activity, RDF_TYPE, Term::NamedNode(node(PROV_ACTIVITY))),
         prov(activity, PROV_STARTED, literal(started_at)),
@@ -260,6 +257,7 @@ fn seed_ranked(rows: &[Ranked]) -> (MemoryStore, String) {
 
 fn discover_config(digest: &str) -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://graph-rag.example/t37/pack".to_owned(),
             version: "1".to_owned(),
@@ -397,7 +395,9 @@ fn validity_by_object(envelope: &Value) -> Vec<(String, Option<String>, Option<S
         .map(|(object, citation)| {
             let validity = &citation["validity"];
             assert!(
-                validity.is_object() && validity.get("from").is_some() && validity.get("to").is_some(),
+                validity.is_object()
+                    && validity.get("from").is_some()
+                    && validity.get("to").is_some(),
                 "citation validity carries `from` and `to` for {object}: {citation}"
             );
             (
@@ -447,7 +447,11 @@ fn validity_outranks_recency() {
     assert_eq!(
         validity,
         vec![
-            (iri("story-2"), Some("2020-01-01T00:00:00Z".to_owned()), None),
+            (
+                iri("story-2"),
+                Some("2020-01-01T00:00:00Z".to_owned()),
+                None
+            ),
             (
                 iri("story-1"),
                 Some("2025-01-01T00:00:00Z".to_owned()),
@@ -734,23 +738,32 @@ const OWL_OBJECT_PROPERTY: &str = "http://www.w3.org/2002/07/owl#ObjectProperty"
 const SAME_VALID_FROM: &str = "2020-01-01T00:00:00Z";
 
 fn default_graph_quad(subject: &str, predicate: &str, object: Term) -> Quad {
-    Quad::new(node(subject), node(predicate), object, GraphName::DefaultGraph)
-}
-
-fn declaration(local: &str, kind: &str) -> Quad {
-    default_graph_quad(
-        &iri(local),
-        RDF_TYPE,
-        Term::NamedNode(node(kind)),
+    Quad::new(
+        node(subject),
+        node(predicate),
+        object,
+        GraphName::DefaultGraph,
     )
 }
 
+fn declaration(local: &str, kind: &str) -> Quad {
+    default_graph_quad(&iri(local), RDF_TYPE, Term::NamedNode(node(kind)))
+}
+
 fn sub_property(child: &str, parent: &str) -> Quad {
-    default_graph_quad(&iri(child), RDFS_SUBPROPERTY, Term::NamedNode(node(&iri(parent))))
+    default_graph_quad(
+        &iri(child),
+        RDFS_SUBPROPERTY,
+        Term::NamedNode(node(&iri(parent))),
+    )
 }
 
 fn sub_class(child: &str, parent: &str) -> Quad {
-    default_graph_quad(&iri(child), RDFS_SUBCLASS, Term::NamedNode(node(&iri(parent))))
+    default_graph_quad(
+        &iri(child),
+        RDFS_SUBCLASS,
+        Term::NamedNode(node(&iri(parent))),
+    )
 }
 
 /// Assert one data quad at the shared ranking inputs (open validity, one assertion time).
@@ -877,9 +890,7 @@ fn query_envelope(store: &MemoryStore, digest: &str, sparql: &str) -> Value {
 
 /// Matches the two facts whose predicates are `fx:verifies` and its declared subproperty.
 fn predicate_ranking_query() -> String {
-    format!(
-        "PREFIX fx: <{FX}>\nSELECT ?o WHERE {{ fx:test-1 (fx:verifies|fx:subVerifies) ?o }}"
-    )
+    format!("PREFIX fx: <{FX}>\nSELECT ?o WHERE {{ fx:test-1 (fx:verifies|fx:subVerifies) ?o }}")
 }
 
 /// Matches typed subjects whose class is `fx:Story` or its declared subclass.
@@ -1223,7 +1234,11 @@ fn explicit_order_by_is_not_reranked() {
         "the service ranking is newest assertion first, the opposite of ascending ?o"
     );
 
-    let ordered = five_objects(&five_ranked_envelope(&store, &digest, " ORDER BY ?o LIMIT 2"));
+    let ordered = five_objects(&five_ranked_envelope(
+        &store,
+        &digest,
+        " ORDER BY ?o LIMIT 2",
+    ));
     assert_eq!(
         ordered,
         vec![iri("story-1"), iri("story-2")],

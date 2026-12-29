@@ -7,7 +7,7 @@
 //! process-level surface a reader of `docs/examples/minimal-pack/README.md` uses.
 
 use ontograph::transport::StdioClient;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,10 +25,8 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "ontograph-t81-example-{}-{n}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ontograph-t81-example-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("temp dir");
         Self(dir)
@@ -162,14 +160,13 @@ fn the_documented_minimal_pack_installs_and_answers_a_strict_query() {
 
     let mut command = Command::new(binary());
     command.arg(&store);
-    let mut client = StdioClient::spawn(&mut command)
-        .expect("the installed store starts a stdio server");
+    let mut client =
+        StdioClient::spawn(&mut command).expect("the installed store starts a stdio server");
     let discovered = client
         .discover()
         .unwrap_or_else(|error| panic!("server/discover: {error:?}"));
     assert_eq!(
-        discovered["_meta"]["ontograph/manifest"]["pack"]["digest"],
-        expected_digest,
+        discovered["_meta"]["ontograph/manifest"]["pack"]["digest"], expected_digest,
         "discover and the install report cannot disagree about the pack: {discovered}"
     );
 
@@ -180,7 +177,10 @@ fn the_documented_minimal_pack_installs_and_answers_a_strict_query() {
         )
         .unwrap_or_else(|error| panic!("tools/call query: {error}"));
     let answer = envelope(reply.result.as_ref().expect("query result"));
-    assert_eq!(answer["status"], "ok", "the example answers in strict mode: {answer}");
+    assert_eq!(
+        answer["status"], "ok",
+        "the example answers in strict mode: {answer}"
+    );
     assert_eq!(
         answer["facts"],
         json!([{"text": "?label = \"alpha\"", "extractionTrust": "curated"}]),
@@ -189,9 +189,9 @@ fn the_documented_minimal_pack_installs_and_answers_a_strict_query() {
     assert!(
         answer["citations"]
             .as_array()
-            .is_some_and(|citations| citations.iter().any(
-                |citation| citation["packDigest"] == expected_digest
-            )),
+            .is_some_and(|citations| citations
+                .iter()
+                .any(|citation| citation["packDigest"] == expected_digest)),
         "the answer cites the example pack digest: {answer}"
     );
 }

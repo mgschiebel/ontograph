@@ -43,6 +43,7 @@ Published under `_meta["ontograph/manifest"]`. It is compact, not a full ontolog
 | `capabilities.transform` | True only when writes are enabled; `transform` is served but refuses while writes are off. |
 | `graphs.scope` | `per-call`: every read takes a `graphs` attach set; the service holds no workspace. See [tools.md](tools.md). |
 | `graphs.default` | `urn:graph:default`: the graph a read sees when `graphs` is omitted. |
+| `graphs.installed` | One entry per graph carrying a pack binding: `{iri, role, pack: {id, version, digest}}`. `role` is `schema` when the graph declares classes or properties, else `data`. A store seeded with `install --graph <iri>` lists each graph with its own pack digest; `pack` remains the top-level identity of the default graph (or the first installed graph when the default graph is unbound). |
 | `validation` | `unvalidated` or `validated`. `validated` means shapes with `role: shapes` were checked and the batch had zero violations; a bare shape triple is not a result. |
 | `refusals` | The pack's declared import exclusions, `[{iri, reason}]`: loadable caveats, also echoed by the install report. An unused refusal refuses the install. |
 

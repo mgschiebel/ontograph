@@ -57,12 +57,14 @@
 //! A stale edge closes the statement's validity (`urn:tg:validTo`); a retracted edge adds
 //! a later `prov:invalidated` entry and never deletes the data.
 
-use ontograph::discover::{DiscoverConfig, PackIdentity, PolicyMode, WritePolicy, Validation, ViolationPolicy, };
+use ontograph::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
 use ontograph::model::{GraphName, Literal, NamedNode, Quad, Term};
 use ontograph::pack::load_pack;
 use ontograph::page::{PageConfig, PageStore};
 use ontograph::response::{
-    Citation, ExtractionTrust, Validity, PAGE_CAP_BYTES, STATE_HANDLE_TTL_SECONDS,
+    Citation, ExtractionTrust, PAGE_CAP_BYTES, STATE_HANDLE_TTL_SECONDS, Validity,
 };
 use ontograph::store::{MemoryStore, Store, TransformRequest};
 use ontograph::tools::{ToolRequest, service_registry};
@@ -271,6 +273,7 @@ fn retracted_assertion(assertion: &str, activity: &str, at: &str, version: u64) 
 
 fn trace(store: &MemoryStore, digest: &str, arguments: Value) -> Value {
     let config = DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://graph-rag.example/t37/pack".to_owned(),
             version: "1".to_owned(),
@@ -278,9 +281,9 @@ fn trace(store: &MemoryStore, digest: &str, arguments: Value) -> Value {
         },
         writes: WritePolicy::Disabled,
         mode: PolicyMode::Lenient,
-            refusals: Vec::new(),
-            validation: Validation::Unvalidated,
-            violation_policy: ViolationPolicy::Fail,
+        refusals: Vec::new(),
+        validation: Validation::Unvalidated,
+        violation_policy: ViolationPolicy::Fail,
     };
     let frame = json!({
         "jsonrpc": "2.0",
@@ -432,16 +435,23 @@ fn fresh_pages() -> Mutex<PageStore> {
 /// refusal must be a result (with a hint), never a protocol fault (§3.4, #70).
 fn dispatch_trace(store: &MemoryStore, pages: &Mutex<PageStore>, arguments: Value) -> Value {
     let store: &(dyn Store + Send + Sync) = store;
-    let registry = service_registry(store, PolicyMode::Lenient, pages, WritePolicy::Disabled, ViolationPolicy::Fail, Validation::Unvalidated);
+    let registry = service_registry(
+        store,
+        PolicyMode::Lenient,
+        pages,
+        WritePolicy::Disabled,
+        ViolationPolicy::Fail,
+        Validation::Unvalidated,
+    );
     let request = ToolRequest {
         tool: "trace".to_owned(),
         input: arguments.to_string(),
     };
     match registry.dispatch(&request) {
         Some(Ok(response)) => serde_json::to_value(response).expect("a trace result serializes"),
-        Some(Err(error)) => panic!(
-            "trace pagination must answer with a refusal result, not a fault: {error}"
-        ),
+        Some(Err(error)) => {
+            panic!("trace pagination must answer with a refusal result, not a fault: {error}")
+        }
         None => panic!("trace is registered"),
     }
 }
@@ -535,8 +545,9 @@ fn forward_trace_returns_the_fixture_path_in_order() {
         "the fixture path exists, so the forward trace is an answer: {envelope}"
     );
 
-    let verifies = first_describing(&envelope, "test-1", "story-1")
-        .unwrap_or_else(|| panic!("the forward path must carry `test-1 verifies story-1`: {envelope}"));
+    let verifies = first_describing(&envelope, "test-1", "story-1").unwrap_or_else(|| {
+        panic!("the forward path must carry `test-1 verifies story-1`: {envelope}")
+    });
     let satisfies = first_describing(&envelope, "story-1", "requirement-1").unwrap_or_else(|| {
         panic!("the forward path must continue to `story-1 satisfies requirement-1`: {envelope}")
     });
@@ -650,7 +661,10 @@ fn every_path_triple_carries_its_own_citation() {
             assert!(
                 !citation.graph.is_empty()
                     && !citation.assertor.is_empty()
-                    && citation.pack_digest.as_ref().is_some_and(|digest| !digest.is_empty()),
+                    && citation
+                        .pack_digest
+                        .as_ref()
+                        .is_some_and(|digest| !digest.is_empty()),
                 "path triple {index} ({triple}) has an incomplete citation: {citation:?}"
             );
         }
@@ -850,8 +864,7 @@ fn a_trace_larger_than_the_page_cap_pages_without_truncation() {
     let mut entries = Vec::new();
     for (index, frame) in frames.iter().enumerate() {
         let body = serde_json::to_vec(frame).expect("every page serializes");
-        let parsed: Value =
-            serde_json::from_slice(&body).expect("every page frame parses as JSON");
+        let parsed: Value = serde_json::from_slice(&body).expect("every page frame parses as JSON");
         assert_eq!(parsed, *frame, "page {} round-trips", index + 1);
         assert!(
             body.len() <= usable_payload_bytes(PAGE_CAP_BYTES),
@@ -863,20 +876,19 @@ fn a_trace_larger_than_the_page_cap_pages_without_truncation() {
         );
 
         let completeness = &frame["completeness"];
-        let returned = completeness["returned"]
-            .as_u64()
-            .expect("returned") as usize;
-        let page_offset = completeness["offset"]
-            .as_u64()
-            .expect("offset") as usize;
-        let remaining = completeness["remaining"]
-            .as_u64()
-            .expect("remaining") as usize;
+        let returned = completeness["returned"].as_u64().expect("returned") as usize;
+        let page_offset = completeness["offset"].as_u64().expect("offset") as usize;
+        let remaining = completeness["remaining"].as_u64().expect("remaining") as usize;
         let page_total = completeness["total_matches"]
             .as_u64()
             .expect("total_matches") as usize;
 
-        assert_eq!(page_total, total, "page {} reports the whole result", index + 1);
+        assert_eq!(
+            page_total,
+            total,
+            "page {} reports the whole result",
+            index + 1
+        );
         assert_eq!(
             page_offset,
             offset,

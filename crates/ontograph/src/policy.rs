@@ -289,16 +289,28 @@ mod tests {
             "a resource under a class range is fine"
         );
         let violations = range_kind_violations(&rules, &[quad("urn:ex:p", literal())]);
-        assert_eq!(violations.len(), 1, "a literal under a class range is refused");
+        assert_eq!(
+            violations.len(),
+            1,
+            "a literal under a class range is refused"
+        );
         assert_eq!(violations[0].shape, "range-mismatch");
-        assert!(violations[0].detail.contains("urn:ex:p"), "{}", violations[0].detail);
+        assert!(
+            violations[0].detail.contains("urn:ex:p"),
+            "{}",
+            violations[0].detail
+        );
     }
 
     #[test]
     fn a_datatype_range_refuses_a_resource_and_allows_a_literal() {
         let rules = declared(&[("urn:ex:p", "http://www.w3.org/2001/XMLSchema#string")]);
         let violations = range_kind_violations(&rules, &[quad("urn:ex:p", iri("urn:ex:o"))]);
-        assert_eq!(violations.len(), 1, "a resource under a datatype range is refused");
+        assert_eq!(
+            violations.len(),
+            1,
+            "a resource under a datatype range is refused"
+        );
         assert!(
             range_kind_violations(&rules, &[quad("urn:ex:p", literal())]).is_empty(),
             "a literal under a datatype range is fine"
@@ -307,7 +319,10 @@ mod tests {
 
     #[test]
     fn a_mixed_range_is_not_kind_checked_and_an_undeclared_predicate_is_skipped() {
-        let mixed = declared(&[("urn:ex:p", "urn:ex:Class"), ("urn:ex:p", "http://www.w3.org/2001/XMLSchema#string")]);
+        let mixed = declared(&[
+            ("urn:ex:p", "urn:ex:Class"),
+            ("urn:ex:p", "http://www.w3.org/2001/XMLSchema#string"),
+        ]);
         assert!(
             range_kind_violations(&mixed, &[quad("urn:ex:p", literal())]).is_empty(),
             "mixed ranges are an OWL intersection, which is inference"

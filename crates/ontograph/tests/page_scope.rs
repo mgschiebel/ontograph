@@ -33,7 +33,7 @@
 //! `explain`'s path form runs through `ExplainTool`, which shares the server's `PageStore`; the
 //! tool pages the path rather than sending it whole (#75).
 
-use ontograph::discover::{PolicyMode, WritePolicy, ViolationPolicy, Validation, };
+use ontograph::discover::{PolicyMode, Validation, ViolationPolicy, WritePolicy};
 use ontograph::model::{GraphName, Literal, NamedNode, Quad, Term};
 use ontograph::pack::load_pack;
 use ontograph::page::{PageConfig, PageStore};
@@ -205,9 +205,24 @@ fn assertion_quads(data: &Quad, assertion: &str, assertor: &str, from: &str) -> 
 /// count as managed and current.
 fn activity_quads(activity: &str, at: &str, version: u64, generated: &[&str]) -> Vec<Quad> {
     let mut quads = vec![
-        Quad::new(node(activity), node(RDF_TYPE), named(PROV_ACTIVITY), provenance()),
-        Quad::new(node(activity), node(PROV_STARTED), literal(at), provenance()),
-        Quad::new(node(activity), node(TG_VALID_FROM), literal(at), provenance()),
+        Quad::new(
+            node(activity),
+            node(RDF_TYPE),
+            named(PROV_ACTIVITY),
+            provenance(),
+        ),
+        Quad::new(
+            node(activity),
+            node(PROV_STARTED),
+            literal(at),
+            provenance(),
+        ),
+        Quad::new(
+            node(activity),
+            node(TG_VALID_FROM),
+            literal(at),
+            provenance(),
+        ),
         Quad::new(
             node(activity),
             node(TG_HEAD_VERSION),
@@ -266,8 +281,7 @@ fn query_store(rows: usize) -> MemoryStore {
     store
 }
 
-const QUERY: &str =
-    "SELECT ?s ?o WHERE { ?s <urn:ex:label> ?o } LIMIT 100";
+const QUERY: &str = "SELECT ?s ?o WHERE { ?s <urn:ex:label> ?o } LIMIT 100";
 
 // ---------------------------------------------------------------------------
 // `trace`: a fan-out whose edges have distinguishable citations
@@ -346,7 +360,14 @@ fn try_dispatch(
     arguments: Value,
 ) -> Result<ToolResponse, String> {
     let store: &(dyn Store + Send + Sync) = store;
-    let registry = service_registry(store, PolicyMode::Lenient, pages, WritePolicy::Disabled, ViolationPolicy::Fail, Validation::Unvalidated);
+    let registry = service_registry(
+        store,
+        PolicyMode::Lenient,
+        pages,
+        WritePolicy::Disabled,
+        ViolationPolicy::Fail,
+        Validation::Unvalidated,
+    );
     let request = ToolRequest {
         tool: tool.to_owned(),
         input: arguments.to_string(),
@@ -359,8 +380,9 @@ fn try_dispatch(
 }
 
 fn dispatch(store: &MemoryStore, pages: &Mutex<PageStore>, tool: &str, arguments: Value) -> Value {
-    let response = try_dispatch(store, pages, tool, arguments)
-        .unwrap_or_else(|error| panic!("{tool} must answer with a tool result, not a fault: {error}"));
+    let response = try_dispatch(store, pages, tool, arguments).unwrap_or_else(|error| {
+        panic!("{tool} must answer with a tool result, not a fault: {error}")
+    });
     serde_json::to_value(response).expect("the tool result serializes")
 }
 
@@ -451,7 +473,10 @@ fn carried(page: &Value) -> Value {
     object
         .as_object_mut()
         .expect("a page is a JSON object")
-        .insert("content".to_owned(), json!([{"type": "text", "text": text}]));
+        .insert(
+            "content".to_owned(),
+            json!([{"type": "text", "text": text}]),
+        );
     object
         .as_object_mut()
         .expect("a page is a JSON object")
@@ -614,7 +639,9 @@ fn paged_query_converges_on_bytes_not_one_page_per_row() {
         .unwrap_or_else(|| panic!("a paged result publishes full_result_bytes: {}", frames[0]));
     let carried_full = carried_full_query_bytes(&frames, total);
     assert_eq!(
-        full_bytes.parse::<usize>().expect("full_result_bytes is a byte count"),
+        full_bytes
+            .parse::<usize>()
+            .expect("full_result_bytes is a byte count"),
         carried_full,
         "full_result_bytes counts the carried payload (#84), not the bare envelope: {}",
         frames[0]
@@ -711,8 +738,8 @@ fn paged_query_keeps_the_page_contract_fields_and_rows() {
 
     let frames = page_through(&store, &pages, "query", json!({"sparql": QUERY}));
     let total = number(&frames[0], "total_matches");
-    let full_bytes = field(&frames[0], "full_result_bytes")
-        .expect("a paged result publishes full_result_bytes");
+    let full_bytes =
+        field(&frames[0], "full_result_bytes").expect("a paged result publishes full_result_bytes");
 
     let mut offset = 0usize;
     let mut rows = Vec::new();
@@ -773,8 +800,7 @@ fn paged_query_keeps_the_page_contract_fields_and_rows() {
         );
         if last {
             assert_eq!(
-                remaining,
-                0,
+                remaining, 0,
                 "the final page has nothing remaining: {frame}"
             );
             assert!(
@@ -849,7 +875,12 @@ fn paged_explain_path_keeps_path_and_citations_parallel() {
     let (store, digest, leaves) = fan_out_store(140, 180);
     let tool_pages = fresh_pages();
 
-    let frames = page_through(&store, &tool_pages, "explain", json!({"from": iri("test-1")}));
+    let frames = page_through(
+        &store,
+        &tool_pages,
+        "explain",
+        json!({"from": iri("test-1")}),
+    );
     assert!(
         frames.len() > 1,
         "the fan-out path is larger than one page, got {} page(s)",
@@ -972,10 +1003,7 @@ fn an_unpaged_result_keeps_its_off_span_vector() {
         .first(response, 1_000)
         .expect("a result inside the cap is answered as one page, not refused");
 
-    assert!(
-        page.completeness.complete,
-        "one page is complete: {page:?}"
-    );
+    assert!(page.completeness.complete, "one page is complete: {page:?}");
     assert_eq!(
         page.facts, full_facts,
         "every fact survives the single-page path"
@@ -1047,7 +1075,12 @@ fn oversized_explanation_store() -> MemoryStore {
     let assertion = "urn:assertion:t75-big";
     let activity = "urn:activity:t75-big";
     let mut quads = vec![data.clone()];
-    quads.extend(assertion_quads(&data, assertion, "did:example:t75", VALID_FROM));
+    quads.extend(assertion_quads(
+        &data,
+        assertion,
+        "did:example:t75",
+        VALID_FROM,
+    ));
     quads.push(Quad::new(
         node(assertion),
         node(PROV_GENERATED_BY),
@@ -1095,7 +1128,11 @@ fn a_small_explain_by_iri_stays_one_complete_frame() {
         json!({"iri": "urn:assertion:t72-edge-0000"}),
     );
 
-    assert_eq!(answer["status"], json!("ok"), "the small explanation answers: {answer}");
+    assert_eq!(
+        answer["status"],
+        json!("ok"),
+        "the small explanation answers: {answer}"
+    );
     assert_eq!(
         answer["completeness"]["complete"],
         json!(true),

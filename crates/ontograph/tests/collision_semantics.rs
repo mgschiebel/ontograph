@@ -35,6 +35,7 @@ const G2: &str = "urn:graph:team-b";
 
 fn config() -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "unconfigured".to_owned(),
             version: "unconfigured".to_owned(),

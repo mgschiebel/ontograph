@@ -350,6 +350,7 @@ fn explain_store() -> (MemoryStore, String) {
 
 fn explain(store: &MemoryStore, digest: &str, arguments: Value) -> Value {
     let config = DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://graph-rag.example/t37/pack".to_owned(),
             version: "1".to_owned(),
@@ -422,6 +423,7 @@ fn envelope(reply: &Value) -> Value {
 
 fn writer_config(digest: &str) -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://graph-rag.example/t37/pack".to_owned(),
             version: "1".to_owned(),

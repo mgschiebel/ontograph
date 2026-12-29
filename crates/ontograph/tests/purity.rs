@@ -63,7 +63,9 @@ fn release_image_is_scratch_with_only_the_binary() {
         "the release image must have no base image or userland"
     );
     assert!(
-        !text.lines().any(|line| line.trim_start().starts_with("RUN ")),
+        !text
+            .lines()
+            .any(|line| line.trim_start().starts_with("RUN ")),
         "the release image must not run a package manager or shell at build time"
     );
     assert!(

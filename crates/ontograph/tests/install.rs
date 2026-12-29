@@ -1059,10 +1059,7 @@ fn install_with_writes(store: &Path, pack: &Path, writes: &str) -> Output {
 
 fn transform_with_no_arguments(client: &mut StdioClient) -> Value {
     let reply = client
-        .request(
-            "tools/call",
-            json!({"name": "transform", "arguments": {}}),
-        )
+        .request("tools/call", json!({"name": "transform", "arguments": {}}))
         .expect("tools/call answers");
     if let Some(error) = reply.error {
         return json!({"error": error.message});
@@ -1119,5 +1116,153 @@ fn writes_are_disabled_by_default_and_enabled_by_the_install_flag() {
     assert_eq!(
         discover_manifest(&mut client)["policies"]["writes"],
         "enabled"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// #101 W8: install --graph adds a named graph to an existing store; bindings are per graph.
+// ---------------------------------------------------------------------------
+
+fn install_graph(store: &Path, pack: &Path, graph: &str) -> Output {
+    run(vec![
+        "install".into(),
+        store.as_os_str().to_owned(),
+        pack.as_os_str().to_owned(),
+        "--graph".into(),
+        graph.into(),
+    ])
+}
+
+#[test]
+fn install_graph_adds_a_named_graph_without_rebuilding_the_store() {
+    let temp = TempDir::new("named-graph");
+    let store = temp.path().join("store");
+    let first_digest = manifest_digest(&fixture_pack());
+    let (second_dir, second_digest) = second_pack(temp.path());
+
+    assert_success(&install(&store, &fixture_pack()), "first install");
+    let ctx = "https://example.org/ctx/schema";
+    let added = install_graph(&store, &second_dir, ctx);
+    assert_success(&added, "install --graph");
+    assert_eq!(
+        digest_hex(&section(&install_report(&added), "pack")["digest"]),
+        second_digest,
+        "the report names the graph's own pack"
+    );
+
+    let mut client = spawn_server(&store);
+    let manifest = discover_manifest(&mut client);
+    let installed = manifest["graphs"]["installed"]
+        .as_array()
+        .unwrap_or_else(|| panic!("installed graphs are listed: {manifest}"));
+    let by_iri = |iri: &str| {
+        installed
+            .iter()
+            .find(|entry| entry["iri"] == json!(iri))
+            .unwrap_or_else(|| panic!("no installed entry for {iri}: {installed:?}"))
+            .clone()
+    };
+    assert_eq!(
+        digest_hex(&by_iri("urn:graph:default")["pack"]["digest"]),
+        first_digest,
+        "the default graph keeps its own binding"
+    );
+    assert_eq!(
+        digest_hex(&by_iri(ctx)["pack"]["digest"]),
+        second_digest,
+        "the named graph carries its own digest"
+    );
+    assert_eq!(
+        digest_hex(&manifest["pack"]["digest"]),
+        first_digest,
+        "the top-level pack stays the default graph's"
+    );
+
+    // The named graph answers in its attach set, and the default graph is untouched.
+    let scoped = client
+        .request(
+            "tools/call",
+            json!({"name": "query", "arguments": {
+                "sparql": SATISFIES_QUERY,
+                "graphs": [ctx],
+            }}),
+        )
+        .expect("attach-scoped query");
+    let scoped = scoped.result.expect("a result frame");
+    let facts = fact_texts(&tool_envelope(&scoped));
+    assert!(
+        facts.contains("requirement-2"),
+        "the named graph holds the second pack's facts: {facts}"
+    );
+    let default_facts = fact_texts(&query(&mut client, SATISFIES_QUERY));
+    assert!(
+        default_facts.contains("requirement-1") && !default_facts.contains("requirement-2"),
+        "the default graph is not rebuilt by an additive install: {default_facts}"
+    );
+
+    // Same digest into the same graph is idempotent.
+    let again = install_graph(&store, &second_dir, ctx);
+    assert_success(&again, "idempotent named reinstall");
+
+    // A different digest for a bound graph is refused and leaves the store untouched.
+    let refused = install_graph(&store, &fixture_pack(), ctx);
+    assert!(
+        !refused.status.success(),
+        "a different digest for a bound named graph is refused"
+    );
+    assert!(
+        stderr_text(&refused).contains("refused rebind"),
+        "the refusal names the rebind: {}",
+        stderr_text(&refused)
+    );
+
+    // An invalid or service target is refused on the CLI.
+    let bad = install_graph(&store, &fixture_pack(), "not an iri");
+    assert!(!bad.status.success(), "a relative graph IRI is refused");
+    let service = install_graph(&store, &fixture_pack(), "urn:graph:shapes");
+    assert!(
+        !service.status.success(),
+        "a service graph target is refused"
+    );
+}
+
+#[test]
+fn rollback_restores_the_store_before_an_additive_install() {
+    let temp = TempDir::new("named-rollback");
+    let store = temp.path().join("store");
+    let (second_dir, _) = second_pack(temp.path());
+    assert_success(&install(&store, &fixture_pack()), "first install");
+    let ctx = "https://example.org/ctx/schema";
+    assert_success(&install_graph(&store, &second_dir, ctx), "additive install");
+
+    assert_success(&rollback(&store), "rollback");
+
+    let mut client = spawn_server(&store);
+    let manifest = discover_manifest(&mut client);
+    let installed: Vec<&str> = manifest["graphs"]["installed"]
+        .as_array()
+        .expect("installed list")
+        .iter()
+        .filter_map(|entry| entry["iri"].as_str())
+        .collect();
+    assert_eq!(
+        installed,
+        vec!["urn:graph:default"],
+        "rollback restores the store before the additive install: {manifest}"
+    );
+    let scoped = client
+        .request(
+            "tools/call",
+            json!({"name": "query", "arguments": {
+                "sparql": SATISFIES_QUERY,
+                "graphs": [ctx],
+            }}),
+        )
+        .expect("attach-scoped query");
+    let scoped = scoped.result.expect("a result frame");
+    assert_eq!(
+        tool_envelope(&scoped)["status"],
+        "no_results",
+        "the added graph is gone after rollback"
     );
 }

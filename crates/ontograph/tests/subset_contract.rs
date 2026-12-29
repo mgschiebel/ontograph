@@ -6,7 +6,9 @@
 //!
 //! The page is read, never the source, so "documented" and "served" cannot drift apart silently.
 
-use ontograph::discover::{DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy};
+use ontograph::discover::{
+    DiscoverConfig, PackIdentity, PolicyMode, Validation, ViolationPolicy, WritePolicy,
+};
 use ontograph::pack::load_pack;
 use ontograph::store::{MemoryStore, Store};
 use ontograph::transport;
@@ -16,8 +18,7 @@ use std::path::{Path, PathBuf};
 const PACK: &str = "https://example.org/minimal-pack#";
 
 fn page() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/reference/sparql-subset.md");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/sparql-subset.md");
     std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
 }
@@ -50,39 +51,93 @@ fn rows() -> Vec<(String, String, Option<String>)> {
 
 fn probe(id: &str) -> &'static str {
     match id {
-        "bgp" => "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l }",
-        "optional" => "SELECT ?l ?d WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l OPTIONAL { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn> ?d } }",
-        "filter-equality" => "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l FILTER (?l = \"alpha\") }",
-        "order-by" => "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l } ORDER BY ?l",
-        "limit" => "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l } LIMIT 10",
-        "offset" => "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l } LIMIT 10 OFFSET 0",
-        "path-sequence" => "SELECT ?g WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn>/<https://example.org/minimal-pack#dependsOn> ?g }",
-        "path-inverse" => "SELECT ?s WHERE { ?s ^<https://example.org/minimal-pack#dependsOn> <https://example.org/minimal-pack#beta> }",
-        "path-alternative" => "SELECT ?o WHERE { <https://example.org/minimal-pack#alpha> (<https://example.org/minimal-pack#dependsOn>|<https://example.org/minimal-pack#hasLabel>) ?o }",
-        "path-zero-or-more" => "SELECT ?g WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn>* ?g }",
-        "path-one-or-more" => "SELECT ?g WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn>+ ?g }",
-        "zero-or-one-path" => "SELECT ?g WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn>? ?g }",
-        "negated-property-set" => "SELECT ?o WHERE { <https://example.org/minimal-pack#alpha> !<https://example.org/minimal-pack#dependsOn> ?o }",
-        "minus" => "SELECT ?c WHERE { ?c a <http://www.w3.org/2002/07/owl#Class> MINUS { ?c <https://example.org/minimal-pack#hasLabel> \"alpha\" } }",
-        "exists" => "SELECT ?c WHERE { ?c a <http://www.w3.org/2002/07/owl#Class> FILTER NOT EXISTS { ?c <https://example.org/minimal-pack#hasLabel> ?l } }",
-        "union" => "SELECT ?o WHERE { { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn> ?o } UNION { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?o } }",
+        "bgp" => {
+            "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l }"
+        }
+        "optional" => {
+            "SELECT ?l ?d WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l OPTIONAL { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn> ?d } }"
+        }
+        "filter-equality" => {
+            "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l FILTER (?l = \"alpha\") }"
+        }
+        "order-by" => {
+            "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l } ORDER BY ?l"
+        }
+        "limit" => {
+            "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l } LIMIT 10"
+        }
+        "offset" => {
+            "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l } LIMIT 10 OFFSET 0"
+        }
+        "path-sequence" => {
+            "SELECT ?g WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn>/<https://example.org/minimal-pack#dependsOn> ?g }"
+        }
+        "path-inverse" => {
+            "SELECT ?s WHERE { ?s ^<https://example.org/minimal-pack#dependsOn> <https://example.org/minimal-pack#beta> }"
+        }
+        "path-alternative" => {
+            "SELECT ?o WHERE { <https://example.org/minimal-pack#alpha> (<https://example.org/minimal-pack#dependsOn>|<https://example.org/minimal-pack#hasLabel>) ?o }"
+        }
+        "path-zero-or-more" => {
+            "SELECT ?g WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn>* ?g }"
+        }
+        "path-one-or-more" => {
+            "SELECT ?g WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn>+ ?g }"
+        }
+        "zero-or-one-path" => {
+            "SELECT ?g WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn>? ?g }"
+        }
+        "negated-property-set" => {
+            "SELECT ?o WHERE { <https://example.org/minimal-pack#alpha> !<https://example.org/minimal-pack#dependsOn> ?o }"
+        }
+        "minus" => {
+            "SELECT ?c WHERE { ?c a <http://www.w3.org/2002/07/owl#Class> MINUS { ?c <https://example.org/minimal-pack#hasLabel> \"alpha\" } }"
+        }
+        "exists" => {
+            "SELECT ?c WHERE { ?c a <http://www.w3.org/2002/07/owl#Class> FILTER NOT EXISTS { ?c <https://example.org/minimal-pack#hasLabel> ?l } }"
+        }
+        "union" => {
+            "SELECT ?o WHERE { { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn> ?o } UNION { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?o } }"
+        }
         "graph" => "SELECT ?s WHERE { GRAPH ?g { ?s ?p ?o } }",
-        "bind" => "SELECT ?d WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn> ?x BIND(?x AS ?d) }",
-        "values" => "SELECT ?o WHERE { VALUES ?o { <https://example.org/minimal-pack#beta> } <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn> ?o }",
-        "distinct" => "SELECT DISTINCT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l }",
-        "subquery" => "SELECT ?l WHERE { { SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l } } }",
+        "bind" => {
+            "SELECT ?d WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn> ?x BIND(?x AS ?d) }"
+        }
+        "values" => {
+            "SELECT ?o WHERE { VALUES ?o { <https://example.org/minimal-pack#beta> } <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#dependsOn> ?o }"
+        }
+        "distinct" => {
+            "SELECT DISTINCT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l }"
+        }
+        "subquery" => {
+            "SELECT ?l WHERE { { SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l } } }"
+        }
         "count" => "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }",
         "group-by" => "SELECT ?p (COUNT(?o) AS ?n) WHERE { ?s ?p ?o } GROUP BY ?p",
-        "regex" => "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l FILTER (REGEX(?l, \"alp\")) }",
-        "strstarts" => "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l FILTER (STRSTARTS(?l, \"al\")) }",
-        "strends" => "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l FILTER (STRENDS(?l, \"ha\")) }",
-        "contains" => "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l FILTER (CONTAINS(?l, \"ph\")) }",
-        "ask" => "ASK { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l }",
+        "regex" => {
+            "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l FILTER (REGEX(?l, \"alp\")) }"
+        }
+        "strstarts" => {
+            "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l FILTER (STRSTARTS(?l, \"al\")) }"
+        }
+        "strends" => {
+            "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l FILTER (STRENDS(?l, \"ha\")) }"
+        }
+        "contains" => {
+            "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l FILTER (CONTAINS(?l, \"ph\")) }"
+        }
+        "ask" => {
+            "ASK { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l }"
+        }
         "describe" => "DESCRIBE <https://example.org/minimal-pack#alpha>",
         "from" => "SELECT ?s FROM <urn:graph:default> WHERE { ?s ?p ?o }",
-        "limit-over-cap" => "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l } LIMIT 101",
+        "limit-over-cap" => {
+            "SELECT ?l WHERE { <https://example.org/minimal-pack#alpha> <https://example.org/minimal-pack#hasLabel> ?l } LIMIT 101"
+        }
         "service" => "SELECT ?s WHERE { SERVICE <https://example.org/s> { ?s ?p ?o } }",
-        other => panic!("docs/reference/sparql-subset.md names a probe the test does not know: {other}"),
+        other => {
+            panic!("docs/reference/sparql-subset.md names a probe the test does not know: {other}")
+        }
     }
 }
 
@@ -92,6 +147,7 @@ fn pack_dir() -> PathBuf {
 
 fn served(store: &MemoryStore, sparql: &str) -> Value {
     let config = DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "docs-subset".to_owned(),
             version: "1".to_owned(),
@@ -124,7 +180,11 @@ fn every_documented_construct_answers_as_the_page_says() {
     load_pack(&pack_dir(), &store).expect("the example pack loads");
 
     let rows = rows();
-    assert!(rows.len() >= 20, "the subset page lists the probes: {}", rows.len());
+    assert!(
+        rows.len() >= 20,
+        "the subset page lists the probes: {}",
+        rows.len()
+    );
 
     for (status, id, hint) in rows {
         let result = served(&store, probe(&id));
@@ -161,13 +221,15 @@ fn an_empty_supported_path_is_no_results_not_a_refusal() {
 
     let result = served(&store, probe("path-one-or-more"));
     assert_eq!(result["status"], "ok", "alpha -> beta -> gamma: {result}");
-    assert_eq!(result["facts"].as_array().map(Vec::len), Some(2), "{result}");
+    assert_eq!(
+        result["facts"].as_array().map(Vec::len),
+        Some(2),
+        "{result}"
+    );
 
     let missing = served(
         &store,
-        &format!(
-            "SELECT ?g WHERE {{ <{PACK}gamma> <{PACK}dependsOn>+ ?g }}"
-        ),
+        &format!("SELECT ?g WHERE {{ <{PACK}gamma> <{PACK}dependsOn>+ ?g }}"),
     );
     assert_eq!(
         missing["status"], "no_results",
@@ -189,7 +251,11 @@ fn string_filters_match_and_a_type_error_is_false_not_a_refusal() {
         ),
     );
     assert_eq!(matching["status"], "ok", "{matching}");
-    assert_eq!(matching["facts"].as_array().map(Vec::len), Some(1), "{matching}");
+    assert_eq!(
+        matching["facts"].as_array().map(Vec::len),
+        Some(1),
+        "{matching}"
+    );
 
     let not_matching = served(
         &store,

@@ -36,6 +36,7 @@ const STATE_HANDLE_TTL_SECONDS: u64 = 900;
 
 fn sample_config() -> DiscoverConfig {
     DiscoverConfig {
+        graph_bindings: Vec::new(),
         pack: PackIdentity {
             id: "https://example.org/payments".into(),
             version: "v1".into(),
@@ -244,6 +245,7 @@ fn manifest_policies_follow_the_deployment_configuration() {
     );
 
     let lenient = DiscoverConfig {
+        graph_bindings: Vec::new(),
         writes: WritePolicy::Enabled,
         mode: PolicyMode::Lenient,
         ..sample_config()
@@ -274,6 +276,7 @@ fn manifest_capabilities_follow_the_served_tools() {
     );
 
     let writes_on = DiscoverConfig {
+        graph_bindings: Vec::new(),
         writes: WritePolicy::Enabled,
         ..sample_config()
     };

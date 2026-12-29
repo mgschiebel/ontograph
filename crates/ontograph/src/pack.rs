@@ -23,7 +23,7 @@ use oxrdf::Triple;
 use oxttl::TurtleParser;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path};
 
@@ -171,7 +171,7 @@ struct Verified {
     bytes: Vec<u8>,
 }
 
-/// Load one pack directory into `store`, committing at most once.
+/// Load one pack directory into `store`'s default graph, committing at most once.
 pub fn load_pack<S: Store>(dir: &Path, store: &S) -> Result<LoadedPack, PackError> {
     load_pack_with_policy(dir, store, ViolationPolicy::Fail)
 }
@@ -184,6 +184,27 @@ pub fn load_pack_with_policy<S: Store>(
     store: &S,
     policy: ViolationPolicy,
 ) -> Result<LoadedPack, PackError> {
+    load_pack_with_policy_into(dir, store, policy, DEFAULT_GRAPH)
+}
+
+/// Load one pack into a named target graph (#101 W8): the graph binding is per graph, so a store
+/// holds several packs side by side. Shapes entries still commit to the store-scoped shapes graph.
+pub fn load_pack_into<S: Store>(
+    dir: &Path,
+    store: &S,
+    graph: &str,
+) -> Result<LoadedPack, PackError> {
+    load_pack_with_policy_into(dir, store, ViolationPolicy::Fail, graph)
+}
+
+/// [`load_pack_with_policy`] into an explicit target graph.
+pub fn load_pack_with_policy_into<S: Store>(
+    dir: &Path,
+    store: &S,
+    policy: ViolationPolicy,
+    graph: &str,
+) -> Result<LoadedPack, PackError> {
+    let target = target_graph(graph)?;
     let manifest_bytes = fs::read(dir.join("manifest.json")).map_err(|error| {
         PackError::new(
             PackErrorKind::Manifest,
@@ -452,15 +473,16 @@ pub fn load_pack_with_policy<S: Store>(
 
     let order = topological_order(&verified, &edges)?;
 
-    // Reload: the provenance binding is the source of truth for what is already ingested.
-    // The same digest is an idempotent no-op; a different digest for the same graph is
-    // refused before anything is committed.
-    if let Some(existing) = stored_pack_digest(store)? {
-        if existing != pack_digest {
+    // Reload: the provenance binding is the source of truth for what is already ingested. The
+    // binding is per graph: the same digest for the target graph is an idempotent no-op, a
+    // different digest for that graph is refused; other graphs are untouched.
+    let existing_bindings = stored_pack_digests(store)?;
+    if let Some(existing) = existing_bindings.get(graph) {
+        if existing != &pack_digest {
             return Err(PackError::new(
                 PackErrorKind::Verify,
                 format!(
-                    "refused rebind of <{DEFAULT_GRAPH}>: store holds {PACK_IRI_PREFIX}{existing}, loading {PACK_IRI_PREFIX}{pack_digest}"
+                    "refused rebind of <{graph}>: graph holds {PACK_IRI_PREFIX}{existing}, loading {PACK_IRI_PREFIX}{pack_digest}"
                 ),
             ));
         }
@@ -475,10 +497,40 @@ pub fn load_pack_with_policy<S: Store>(
         });
     }
 
+    // Shapes are store-scoped, not per-graph: a second pack may only install shapes when the
+    // shapes graph is empty or the same pack (same digest) already seeded it. Re-adding the same
+    // shapes is skipped.
+    let has_shapes = verified
+        .iter()
+        .any(|payload| payload.entry.role.as_deref() == Some("shapes"));
+    let shapes_present = store
+        .snapshot()?
+        .quads()?
+        .iter()
+        .any(|quad| quad.graph_name == GraphName::NamedNode(named(SHAPES_GRAPH)));
+    if has_shapes
+        && shapes_present
+        && !existing_bindings
+            .values()
+            .any(|digest| digest == &pack_digest)
+    {
+        return Err(PackError::new(
+            PackErrorKind::Verify,
+            format!(
+                "refused shapes: <{SHAPES_GRAPH}> is store-scoped and already holds shapes from another pack"
+            ),
+        ));
+    }
+    let skip_shapes = has_shapes && shapes_present;
+
     // One commit, in dependency order, with the #66 digest binding in the same transform.
     let mut quads = Vec::new();
     for from in &order {
-        let graph = entry_graph(&verified[*from].entry);
+        let entry = &verified[*from].entry;
+        if skip_shapes && entry.role.as_deref() == Some("shapes") {
+            continue;
+        }
+        let graph = entry_graph(entry, &target);
         quads.extend(prepared[*from].iter().cloned().map(|mut quad| {
             quad.graph_name = graph.clone();
             quad
@@ -487,15 +539,26 @@ pub fn load_pack_with_policy<S: Store>(
     // #56: the load activity records the version of the commit it is part of, so the install is a
     // pinnable commit (commit N = expected_head + 1) like any transform.
     let expected_head = store.commit_version()?;
-    quads.extend(binding_quads(&pack_digest, expected_head + 1));
+    let activity = activity_iri(&pack_digest, graph);
+    quads.extend(binding_quads(
+        &pack_digest,
+        expected_head + 1,
+        &target,
+        &activity,
+    ));
     if !violations.is_empty() {
-        quads.extend(pack_violation_quads(&pack_digest, &violations));
+        quads.extend(pack_violation_quads(&activity, &violations));
     }
+    let transform_id = if graph == DEFAULT_GRAPH {
+        format!("pack:{pack_digest}")
+    } else {
+        format!("pack:{pack_digest}@{graph}")
+    };
     let commit = store.commit_transform(&TransformRequest {
         add: &quads,
         retract: &[],
         expected_head: Some(expected_head),
-        transform_id: &format!("pack:{pack_digest}"),
+        transform_id: &transform_id,
     })?;
 
     // Post-store import check: mapped edges and imported content are actually present.
@@ -510,7 +573,7 @@ pub fn load_pack_with_policy<S: Store>(
                 .map_err(|error| PackError::new(PackErrorKind::Manifest, error.to_string()))?,
             NamedNode::new(verified[*to].entry.iri.clone())
                 .map_err(|error| PackError::new(PackErrorKind::Manifest, error.to_string()))?,
-            entry_graph(&verified[*from].entry),
+            entry_graph(&verified[*from].entry, &target),
         );
         if !snapshot.contains(&import_quad)? {
             return Err(PackError::new(
@@ -522,7 +585,7 @@ pub fn load_pack_with_policy<S: Store>(
             ));
         }
         if let Some(first) = parsed[*to].first().cloned()
-            && !snapshot.contains(&first_with_graph(first, &verified[*to].entry))?
+            && !snapshot.contains(&first_with_graph(first, &verified[*to].entry, &target))?
         {
             return Err(PackError::new(
                 PackErrorKind::Verify,
@@ -608,13 +671,19 @@ fn named(iri: &str) -> NamedNode {
 /// The #66 binding plus the four #69 citation quads: the default graph is derived from and
 /// attributed to the content-addressed pack, generated by one deterministic load activity whose
 /// `prov:startedAtTime` is the load time. One commit, so data and provenance share a version.
-fn binding_quads(digest: &str, version: u64) -> [Quad; 8] {
+fn binding_quads(
+    digest: &str,
+    version: u64,
+    graph: &GraphName,
+    activity_iri: &NamedNode,
+) -> [Quad; 8] {
     let provenance = named(PROVENANCE_GRAPH);
     let pack = named(&format!("{PACK_IRI_PREFIX}{digest}"));
-    let activity = named(&format!("{ACTIVITY_IRI_PREFIX}{digest}"));
+    let activity = activity_iri.clone();
+    let graph_subject = graph_subject(graph);
     [
         Quad::new(
-            named(DEFAULT_GRAPH),
+            graph_subject.clone(),
             named(PROV_DERIVED_FROM),
             pack.clone(),
             provenance.clone(),
@@ -626,13 +695,13 @@ fn binding_quads(digest: &str, version: u64) -> [Quad; 8] {
             provenance.clone(),
         ),
         Quad::new(
-            named(DEFAULT_GRAPH),
+            graph_subject.clone(),
             named(PROV_ATTRIBUTED_TO),
             pack,
             provenance.clone(),
         ),
         Quad::new(
-            named(DEFAULT_GRAPH),
+            graph_subject.clone(),
             named(PROV_GENERATED_BY),
             Term::NamedNode(activity.clone()),
             provenance.clone(),
@@ -663,7 +732,7 @@ fn binding_quads(digest: &str, version: u64) -> [Quad; 8] {
             provenance.clone(),
         ),
         Quad::new(
-            named(DEFAULT_GRAPH),
+            graph_subject,
             named(TG_EXTRACTION_TRUST),
             Term::Literal(Literal::new_simple_literal("curated")),
             provenance,
@@ -671,23 +740,78 @@ fn binding_quads(digest: &str, version: u64) -> [Quad; 8] {
     ]
 }
 
-/// Where an entry's quads live: shapes entries form the shapes graph, everything else is data.
-fn entry_graph(entry: &Entry) -> GraphName {
-    if entry.role.as_deref() == Some("shapes") {
-        GraphName::NamedNode(named(SHAPES_GRAPH))
-    } else {
-        GraphName::DefaultGraph
+/// The subject a binding is written about: `urn:graph:default` for the unnamed graph, else the
+/// graph IRI itself.
+fn graph_subject(graph: &GraphName) -> NamedNode {
+    match graph {
+        GraphName::DefaultGraph => named(DEFAULT_GRAPH),
+        GraphName::NamedNode(node) => node.clone(),
+        GraphName::BlankNode(_) => named(DEFAULT_GRAPH),
     }
 }
 
-fn first_with_graph(mut quad: Quad, entry: &Entry) -> Quad {
-    quad.graph_name = entry_graph(entry);
+/// The load activity IRI: the pack's own for the default graph (existing stores), a per-graph one
+/// for a named graph so two graphs sharing a pack digest do not collide on one activity.
+fn activity_iri(digest: &str, graph: &str) -> NamedNode {
+    if graph == DEFAULT_GRAPH {
+        named(&format!("{ACTIVITY_IRI_PREFIX}{digest}"))
+    } else {
+        named(&format!(
+            "{ACTIVITY_IRI_PREFIX}{digest}:{}",
+            sha256_hex(graph.as_bytes())
+        ))
+    }
+}
+
+/// Refuse a target graph that is not an absolute IRI or that names service structure (#101 W8).
+pub fn check_target_graph(graph: &str) -> Result<(), PackError> {
+    target_graph(graph).map(|_| ())
+}
+
+fn target_graph(graph: &str) -> Result<GraphName, PackError> {
+    if matches!(
+        graph,
+        PROVENANCE_GRAPH | SHAPES_GRAPH | "urn:graph:quarantine"
+    ) {
+        return Err(PackError::new(
+            PackErrorKind::Verify,
+            format!("graph <{graph}> is service structure and cannot be an install target"),
+        ));
+    }
+    if graph == DEFAULT_GRAPH {
+        return Ok(GraphName::DefaultGraph);
+    }
+    NamedNode::new(graph)
+        .map(GraphName::NamedNode)
+        .map_err(|error| {
+            PackError::new(
+                PackErrorKind::Verify,
+                format!("install target {graph:?} is not an absolute IRI: {error}"),
+            )
+        })
+}
+
+/// Where an entry's quads live: shapes entries form the shapes graph, everything else is data in
+/// the target graph.
+fn entry_graph(entry: &Entry, target: &GraphName) -> GraphName {
+    if entry.role.as_deref() == Some("shapes") {
+        GraphName::NamedNode(named(SHAPES_GRAPH))
+    } else {
+        target.clone()
+    }
+}
+
+fn first_with_graph(mut quad: Quad, entry: &Entry, target: &GraphName) -> Quad {
+    quad.graph_name = entry_graph(entry, target);
     quad
 }
 
 /// #54: warn-policy violation records on the pack activity, in `urn:graph:provenance`.
-fn pack_violation_quads(digest: &str, violations: &[crate::policy::Violation]) -> Vec<Quad> {
-    let activity = named(&format!("{ACTIVITY_IRI_PREFIX}{digest}"));
+fn pack_violation_quads(
+    activity: &NamedNode,
+    violations: &[crate::policy::Violation],
+) -> Vec<Quad> {
+    let activity = activity.clone();
     let provenance = GraphName::NamedNode(named(PROVENANCE_GRAPH));
     let mut quads = Vec::new();
     for violation in violations {
@@ -720,36 +844,42 @@ fn pack_violation_quads(digest: &str, violations: &[crate::policy::Violation]) -
     }
     quads
 }
-pub fn stored_pack_digest(store: &dyn Store) -> Result<Option<String>, PackError> {
-    let subject = oxrdf::NamedOrBlankNode::NamedNode(named(DEFAULT_GRAPH));
+/// Every graph binding in the provenance graph: graph name (with `urn:graph:default` for the
+/// unnamed graph) to the pack digest loaded into it.
+pub fn stored_pack_digests(store: &dyn Store) -> Result<BTreeMap<String, String>, PackError> {
     let provenance = GraphName::NamedNode(named(PROVENANCE_GRAPH));
-    let mut digest: Option<String> = None;
+    let mut digests: BTreeMap<String, String> = BTreeMap::new();
     for quad in store.snapshot()?.quads()? {
-        if quad.subject != subject
-            || quad.predicate.as_str() != PROV_DERIVED_FROM
-            || quad.graph_name != provenance
-        {
+        if quad.predicate.as_str() != PROV_DERIVED_FROM || quad.graph_name != provenance {
             continue;
         }
+        let oxrdf::NamedOrBlankNode::NamedNode(subject) = &quad.subject else {
+            continue;
+        };
         let Term::NamedNode(target) = &quad.object else {
             continue;
         };
         let Some(hex) = target.as_str().strip_prefix(PACK_IRI_PREFIX) else {
             continue;
         };
-        if let Some(previous) = &digest
+        if let Some(previous) = digests.get(subject.as_str())
             && previous != hex
         {
             return Err(PackError::new(
                 PackErrorKind::Verify,
                 format!(
-                    "store holds conflicting pack bindings for <{DEFAULT_GRAPH}>: {previous} and {hex}"
+                    "store holds conflicting pack bindings for <{}>: {previous} and {hex}",
+                    subject.as_str()
                 ),
             ));
         }
-        digest = Some(hex.to_owned());
+        digests.insert(subject.as_str().to_owned(), hex.to_owned());
     }
-    Ok(digest)
+    Ok(digests)
+}
+
+pub fn stored_pack_digest(store: &dyn Store) -> Result<Option<String>, PackError> {
+    Ok(stored_pack_digests(store)?.remove(DEFAULT_GRAPH))
 }
 
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackError> {

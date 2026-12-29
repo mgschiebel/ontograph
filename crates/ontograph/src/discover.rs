@@ -85,16 +85,7 @@ pub enum UndeclaredTerms {
     Flagged,
 }
 
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Default,
-    serde::Serialize,
-    serde::Deserialize,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WritePolicy {
     /// The installation refuses every transform.
@@ -198,12 +189,30 @@ pub struct DiscoverManifest {
     pub refusals: Vec<Refusal>,
 }
 
+/// One installed graph and the pack that seeded it (#101 W8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledGraph {
+    pub iri: String,
+    /// `schema` when the graph declares classes or properties, else `data`.
+    pub role: &'static str,
+    pub pack: PackIdentity,
+}
+
 /// #86: the attach mechanism a client reads from `server/discover`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManifestGraphs {
     /// The argument reads accept: `per-call` `graphs`, or `urn:graph:default` when omitted.
     pub scope: &'static str,
     pub default: &'static str,
+    /// #101 W8: every graph carrying a pack binding, with its pack identity.
+    pub installed: Vec<InstalledGraph>,
+}
+
+/// #101 W8: one graph's pack binding, as the deployment config records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphBinding {
+    pub graph: String,
+    pub pack: PackIdentity,
 }
 
 /// A manifest-declared import refusal: a loadable caveat, reported by install and discover.
@@ -223,6 +232,8 @@ pub struct DiscoverConfig {
     pub refusals: Vec<Refusal>,
     pub validation: Validation,
     pub violation_policy: ViolationPolicy,
+    /// #101 W8: the per-graph pack bindings; empty derives one default entry from `pack`.
+    pub graph_bindings: Vec<GraphBinding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,6 +392,34 @@ pub fn discover(store: &dyn Store, config: &DiscoverConfig) -> Result<DiscoverRe
     let quads = store.snapshot()?.quads()?;
     let counts = counts_from(&quads);
     let writes_enabled = config.writes == WritePolicy::Enabled;
+    let bindings: Vec<GraphBinding> = if config.graph_bindings.is_empty() {
+        // Older callers (and tests) pass only a single pack identity; treat it as the default
+        // graph's binding unless it is an unconfigured/mismatch sentinel.
+        if config.pack.digest.starts_with("sha256:")
+            && !matches!(
+                config.pack.digest.as_str(),
+                "sha256:unconfigured" | "sha256:mismatch"
+            )
+        {
+            vec![GraphBinding {
+                graph: crate::query::DEFAULT_GRAPH.to_owned(),
+                pack: config.pack.clone(),
+            }]
+        } else {
+            Vec::new()
+        }
+    } else {
+        config.graph_bindings.clone()
+    };
+    let mut installed: Vec<InstalledGraph> = bindings
+        .iter()
+        .map(|binding| InstalledGraph {
+            iri: binding.graph.clone(),
+            role: graph_role(&quads, &binding.graph),
+            pack: binding.pack.clone(),
+        })
+        .collect();
+    installed.sort_by(|left, right| left.iri.cmp(&right.iri));
     Ok(DiscoverResult {
         supported_versions: SUPPORTED_VERSIONS
             .iter()
@@ -417,11 +456,36 @@ pub fn discover(store: &dyn Store, config: &DiscoverConfig) -> Result<DiscoverRe
             graphs: ManifestGraphs {
                 scope: "per-call",
                 default: crate::query::DEFAULT_GRAPH,
+                installed,
             },
             validation: config.validation,
             refusals: config.refusals.clone(),
         },
     })
+}
+
+const TERM_KINDS: [&str; 10] = [
+    "http://www.w3.org/2000/01/rdf-schema#Class",
+    "http://www.w3.org/2002/07/owl#Class",
+    "http://www.w3.org/1999/02/22-rdf-syntax-ns#Property",
+    "http://www.w3.org/2002/07/owl#ObjectProperty",
+    "http://www.w3.org/2002/07/owl#DatatypeProperty",
+    "http://www.w3.org/2002/07/owl#AnnotationProperty",
+    "http://www.w3.org/2002/07/owl#FunctionalProperty",
+    "http://www.w3.org/2002/07/owl#InverseFunctionalProperty",
+    "http://www.w3.org/2002/07/owl#TransitiveProperty",
+    "http://www.w3.org/2002/07/owl#SymmetricProperty",
+];
+
+/// A graph's role for `graphs.installed`: `schema` when it declares classes or properties,
+/// else `data`.
+fn graph_role(quads: &[Quad], graph: &str) -> &'static str {
+    let declares = quads.iter().any(|quad| {
+        crate::query::graph_text(&quad.graph_name) == graph
+            && quad.predicate.as_str() == RDF_TYPE
+            && matches!(&quad.object, Term::NamedNode(kind) if TERM_KINDS.contains(&kind.as_str()))
+    });
+    if declares { "schema" } else { "data" }
 }
 
 fn counts_from(quads: &[Quad]) -> PackCounts {
