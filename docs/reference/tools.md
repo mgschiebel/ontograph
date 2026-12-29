@@ -1,7 +1,7 @@
 # Tools
 
-The service serves six tools today: `query`, `as_of`, `describe`, `trace`, `explain` and
-`transform`. `ask` and `validate` are named in the spec's eight-tool list but are **not served** and
+The service serves seven tools today: `query`, `as_of`, `describe`, `schema`, `trace`, `explain`
+and `transform`. `ask` and `validate` are named in the spec's eight-tool list but are **not served** and
 are not documented here as available. There is no Update tool. Source: `src/tools.rs`
 (`service_registry`); spec §3.2; ticket #80's served-set rule.
 
@@ -9,6 +9,7 @@ are not documented here as available. There is no Update tool. Source: `src/tool
 query
 as_of
 describe
+schema
 trace
 explain
 transform
@@ -113,6 +114,22 @@ transform resolves to the install snapshot.
 
 Returns its instances/predicate uses and the properties or domain/range it carries, with
 graph-level pack citations. An unknown term is `no_results`.
+
+## `schema`
+
+The declared vocabulary of the attach set: one fact per declared class or property, with its
+`rdf:type` and any `rdfs:domain` / `rdfs:range`, so a skill can learn the terms before querying.
+Paged like `query` and pinnable like `describe`; a store with no declarations is `no_results`.
+
+| Argument | Type | Meaning |
+|---|---|---|
+| `graphs` | array of string, optional | Attach set; omitted means `urn:graph:default` only. |
+| `version` / `at` | integer / string, optional | The pin; at most one, omitted means now. |
+| `handle` / `cursor` | string, optional | Continue a paged result. |
+
+Each fact is one term's statements joined by ` ; `, type first then domain and range, e.g.
+`<…/Component> <…/type> <…/Class> ; <…/Component> <…/domain> <…/Story>`. `ontology_terms` lists the
+term IRIs on the page. A term declared only in a graph outside the attach set is not listed.
 
 ## `trace`
 

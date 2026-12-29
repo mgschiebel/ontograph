@@ -62,8 +62,8 @@ const T0: &str = "2026-01-01T00:00:00Z";
 const T1: &str = "2026-01-02T00:00:00Z";
 /// The tools the server actually serves (settled 2026-12-13 on #76); the manifest advertises
 /// these and no others.
-const SERVED_TOOLS: [&str; 6] = [
-    "query", "as_of", "describe", "trace", "explain", "transform",
+const SERVED_TOOLS: [&str; 7] = [
+    "query", "as_of", "describe", "trace", "explain", "transform", "schema",
 ];
 
 // ---------------------------------------------------------------------------

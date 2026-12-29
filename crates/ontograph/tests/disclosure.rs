@@ -289,6 +289,7 @@ fn install_report_reports_write_mode_and_capabilities_honestly() {
             as_of: true,
             trace: true,
             transform: false,
+            schema: true,
         },
         "as_of and trace are served read-only, and transform is advertised only with writes on"
     );

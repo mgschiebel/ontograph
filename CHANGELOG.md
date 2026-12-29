@@ -14,6 +14,10 @@ default is unchanged: a fresh install still refuses every transform.
   predicate and leaves zero state.
 - A batch is all-or-nothing: one bad triple in a delta of many applies zero times. Already true of
   the single commit; now pinned by a mixed-batch test.
+- `schema` serves the declared vocabulary of the attach set: one paged fact per declared class or
+  property with its kind and `rdfs:domain`/`rdfs:range`, pinnable like `describe`. A skill learns
+  the terms without being refused by strict mode first; `capabilities.schema` is true and the
+  tool is in `tools/list`.
 - `MINUS` is evaluated as an anti-join with SPARQL's compatibility rule (a disjoint pattern
   removes nothing); `FILTER NOT EXISTS` is refused with a hint to write `MINUS`.
 - `STRSTARTS`, `STRENDS` and `CONTAINS` are evaluated in `FILTER` over string literals, so the
