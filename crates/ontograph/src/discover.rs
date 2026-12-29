@@ -155,6 +155,8 @@ pub struct ManifestCapabilities {
     pub as_of: bool,
     pub trace: bool,
     pub transform: bool,
+    /// #101 W4: the paged `schema` tool is served (declared classes and properties).
+    pub schema: bool,
 }
 
 /// One tool, its one-line semantics, and the JSON Schema `tools/list` publishes.
@@ -236,7 +238,7 @@ pub struct DiscoverResult {
 
 /// The served tools (settled 2026-12-13 on #76; `as_of` joined in #55); there is no Update
 /// tool. `ask`/`validate` join the list with their slices.
-pub(crate) const TOOLS: [ToolDescriptor; 6] = [
+pub(crate) const TOOLS: [ToolDescriptor; 7] = [
     ToolDescriptor {
         name: "query",
         semantics: "Bounded, read-only SPARQL query; no Update.",
@@ -266,6 +268,11 @@ pub(crate) const TOOLS: [ToolDescriptor; 6] = [
         name: "transform",
         semantics: "Opt-in write of assertions and retractions with actor, validity and policy.",
         input_schema: TRANSFORM_SCHEMA,
+    },
+    ToolDescriptor {
+        name: "schema",
+        semantics: "Declared classes and properties with their kind and rdfs:domain/rdfs:range; paged and pinnable.",
+        input_schema: SCHEMA_SCHEMA,
     },
 ];
 
@@ -347,6 +354,17 @@ const TRANSFORM_SCHEMA: &str = r#"{
     }
 }"#;
 
+const SCHEMA_SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "graphs": {"type": "array", "items": {"type": "string"}, "description": "Attach set; omitted means urn:graph:default only."},
+        "version": {"type": "integer", "description": "Commit version to pin."},
+        "at": {"type": "string", "description": "RFC3339 UTC instant to pin."},
+        "handle": {"type": "string"},
+        "cursor": {"type": "string"}
+    }
+}"#;
+
 const INSTRUCTIONS: &str = "This server answers from its RDF graph. Use the schema in two-step: \
 read the class and property counts in the discover manifest, then call describe on one class or \
 predicate before querying it. Every result carries a completeness marker: when complete is false, \
@@ -394,6 +412,7 @@ pub fn discover(store: &dyn Store, config: &DiscoverConfig) -> Result<DiscoverRe
                 as_of: true,
                 trace: true,
                 transform: writes_enabled,
+                schema: true,
             },
             graphs: ManifestGraphs {
                 scope: "per-call",

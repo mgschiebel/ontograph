@@ -17,13 +17,14 @@ use ontograph::transport;
 use serde_json::{Value, json};
 use std::path::Path;
 
-const SERVED: [&str; 6] = [
+const SERVED: [&str; 7] = [
     "query",
     "as_of",
     "describe",
     "trace",
     "explain",
     "transform",
+    "schema",
 ];
 
 fn fixture_store() -> (MemoryStore, DiscoverConfig) {

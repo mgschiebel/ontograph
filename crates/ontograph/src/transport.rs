@@ -462,6 +462,7 @@ fn manifest_value(manifest: &DiscoverManifest) -> Value {
             "as_of": manifest.capabilities.as_of,
             "trace": manifest.capabilities.trace,
             "transform": manifest.capabilities.transform,
+            "schema": manifest.capabilities.schema,
         },
         "graphs": {
             "scope": manifest.graphs.scope,
@@ -600,6 +601,7 @@ mod tests {
             "query",
             "as_of",
             "describe",
+            "schema",
             "trace",
             "explain",
             "transform",

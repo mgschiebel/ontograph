@@ -13,6 +13,7 @@ use crate::page::{PageError, PageStore};
 use crate::policy::PolicyChecks;
 use crate::query::{self, QueryConfig, QueryError, QueryErrorKind, QueryResult};
 use crate::response::{Completeness, ExtractionTrust, Fact, ResponseMeta, Status, ToolResponse};
+use crate::schema;
 use crate::scope::Scope;
 use crate::store::{Store, StoreError};
 use crate::trace;
@@ -80,6 +81,7 @@ pub fn service_registry<'a>(
     registry.register(QueryTool { store, mode, pages });
     registry.register(AsOfTool { store, mode, pages });
     registry.register(DescribeTool { store });
+    registry.register(SchemaTool { store, pages });
     registry.register(TraceTool { store, pages });
     registry.register(ExplainTool { store, pages });
     registry.register(TransformTool {
@@ -349,6 +351,66 @@ fn pinned(mut response: ToolResponse, pin: Option<&asof::Pin>) -> ToolResponse {
         response.meta = Some(ResponseMeta { as_of: pin.clone() });
     }
     response
+}
+
+/// `schema` (#101 W4): the declared classes and properties of the attach set with their kind and
+/// `rdfs:domain`/`rdfs:range`, paged like `query` and pinnable like `describe`. A skill learns the
+/// vocabulary here instead of being refused by strict mode first.
+struct SchemaTool<'a> {
+    store: &'a (dyn Store + Send + Sync),
+    pages: &'a Mutex<PageStore>,
+}
+
+#[derive(serde::Deserialize)]
+struct SchemaArguments {
+    /// #86: the attach set; omitted means `urn:graph:default` only.
+    #[serde(default)]
+    graphs: Option<Vec<String>>,
+    #[serde(default)]
+    version: Option<u64>,
+    #[serde(default)]
+    at: Option<String>,
+    #[serde(default)]
+    handle: Option<String>,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+impl ToolHandler for SchemaTool<'_> {
+    fn name(&self) -> &'static str {
+        "schema"
+    }
+
+    fn handle(&self, request: &ToolRequest) -> Result<ToolResponse, ToolError> {
+        let arguments: SchemaArguments = arguments(request)?;
+        if let (Some(handle), Some(cursor)) = (&arguments.handle, &arguments.cursor) {
+            return self
+                .pages
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .follow(handle, cursor, now_seconds())
+                .or_else(page_failure);
+        }
+        let scope = match Scope::parse(arguments.graphs) {
+            Ok(scope) => scope,
+            Err(error) => return query_failure(error),
+        };
+        let pin = match read_pin(self.store, arguments.version, arguments.at.as_deref()) {
+            Ok(ReadPin::Current) => None,
+            Ok(ReadPin::At(pin)) => Some(pin),
+            Ok(ReadPin::BeforeFirst) => return Ok(no_results()),
+            Err(error) => return query_failure(error),
+        };
+        match schema::schema(self.store, &scope, pin.as_ref()) {
+            Ok(response) => self
+                .pages
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .first(pinned(response, pin.as_ref()), now_seconds())
+                .or_else(page_failure),
+            Err(error) => query_failure(error),
+        }
+    }
 }
 
 /// `trace` takes `{"from": "<iri>"}` for an outgoing path or `{"to": "<iri>"}` for a reverse path,

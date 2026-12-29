@@ -82,13 +82,14 @@ fn seeded_store() -> MemoryStore {
 
 /// The tools the server actually serves (settled 2026-12-13 on #76, extended by #55): `discover`
 /// advertises only what the registry serves. `ask`/`validate` join the list with their slices.
-const SERVED_TOOLS: [&str; 6] = [
+const SERVED_TOOLS: [&str; 7] = [
     "query",
     "as_of",
     "describe",
     "trace",
     "explain",
     "transform",
+    "schema",
 ];
 
 fn assert_manifest_advertises_served_tools(manifest: &DiscoverManifest) {
@@ -266,6 +267,7 @@ fn manifest_capabilities_follow_the_served_tools() {
             as_of: true,
             trace: true,
             transform: false,
+            schema: true,
         },
         "a capability is true only while its tool is advertised and served: as_of and trace are \
          served, and transform is unavailable while writes are off"

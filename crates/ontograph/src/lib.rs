@@ -43,6 +43,7 @@ pub mod policy;
 pub mod query;
 pub(crate) mod ranking;
 pub mod response;
+pub mod schema;
 pub mod scope;
 pub mod store;
 pub mod tools;

@@ -1,7 +1,7 @@
 # Ontograph
 
 Ontograph is a local MCP service that owns an RDF graph and answers agent queries from it with
-citations. It loads a digest-pinned ontology pack, serves six tools over newline-delimited
+citations. It loads a digest-pinned ontology pack, serves seven tools over newline-delimited
 JSON-RPC on stdio, and discloses the pack, counts and policies in `server/discover`.
 
 A prebuilt static-musl binary and a self-contained tarball (binary, licence, `Containerfile`,
@@ -181,7 +181,7 @@ the six envelope fields (`status`, `facts`, `citations`, `path`, `ontology_terms
 object. A plain client reads the top level; a harness that expects the standard carrier reads
 `content`/`structuredContent`. A refusal is still a result (`status: "refused"`, no `isError`); a
 genuine fault stays a JSON-RPC error frame. Tools are listed through `tools/list`, which is all a
-`2026-07-28` client needs (OpenCode 2.6.6 lists the six tools and never handshakes). `initialize`
+`2026-07-28` client needs (OpenCode 2.6.6 lists the tools and never handshakes). `initialize`
 is answered only as the legacy fallback, with `2025-11-25` or `2025-06-18`, so a client whose
 `discover` returns nothing usable still attaches instead of dying.
 

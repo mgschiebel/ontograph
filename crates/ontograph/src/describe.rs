@@ -210,7 +210,7 @@ fn fact(text: String, extraction_trust: ExtractionTrust) -> Fact {
     }
 }
 
-fn statement_text(quad: &Quad) -> String {
+pub(crate) fn statement_text(quad: &Quad) -> String {
     format!(
         "{} <{}> {}",
         term_text(&Term::from(quad.subject.clone())),
@@ -238,7 +238,7 @@ pub(crate) fn term_text(term: &Term) -> String {
 /// 5): a graph whose supporting statements carry different trusts is split, never represented by
 /// its first statement's citation. A graph the store cannot cite fails the whole answer with
 /// `Uncited`, naming the graph: no invented digest and no uncited `ok`.
-fn citations(
+pub(crate) fn citations(
     support: &[Quad],
     provenance: &[Quad],
     assertions: &AssertionStatus,

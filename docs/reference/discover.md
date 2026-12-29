@@ -39,6 +39,7 @@ Published under `_meta["ontograph/manifest"]`. It is compact, not a full ontolog
 | `policies.violation_policy` | `fail`, `warn` or `quarantine`: the installation's policy for a batch that violates the shapes (default `fail`). A transform's request is bounded by this floor. |
 | `capabilities.as_of` | True when `as_of` is served. See [tools.md](tools.md). |
 | `capabilities.trace` | True when `trace` is served. |
+| `capabilities.schema` | True when `schema` is served (it always is). |
 | `capabilities.transform` | True only when writes are enabled; `transform` is served but refuses while writes are off. |
 | `graphs.scope` | `per-call`: every read takes a `graphs` attach set; the service holds no workspace. See [tools.md](tools.md). |
 | `graphs.default` | `urn:graph:default`: the graph a read sees when `graphs` is omitted. |
